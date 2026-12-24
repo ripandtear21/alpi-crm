@@ -7,6 +7,7 @@ import {
   type IntakeSourceSummary,
   type PipelineSummary,
   type RolePermissions,
+  type UnlinkedViewItem,
 } from '@alpi/shared'
 import { fakeField } from '../fields/fake-fields-api.ts'
 import { RolesApiError } from '../roles-api.ts'
@@ -23,6 +24,8 @@ import type { IntakeSourcesApi } from './intake-sources-api.ts'
 export interface FakeIntakeSourcesApi extends IntakeSourcesApi {
   sources: IntakeSourceSummary[]
   journal: Map<string, InboundRequestView[]>
+  /** Просмотры без клиента по источникам. */
+  unlinked: Map<string, UnlinkedViewItem[]>
   fields: FieldDefinitionSummary[]
   pipelineList: PipelineSummary[]
   keyNames: string[]
@@ -201,6 +204,7 @@ export function fakeIntakeSourcesApi({
     [webinar.id, sampleJournal(webinar.id)],
     [tilda.id, []],
   ])
+  const unlinked = new Map<string, UnlinkedViewItem[]>()
   const calls: FakeIntakeSourcesApi['calls'] = []
   const issuedKeys: string[] = []
   let replay: InboundReplayStatus = { latest: null }
@@ -221,6 +225,7 @@ export function fakeIntakeSourcesApi({
   return {
     sources,
     journal,
+    unlinked,
     fields,
     pipelineList,
     keyNames,
@@ -301,6 +306,7 @@ export function fakeIntakeSourcesApi({
       )
       return { data: rows, next_cursor: null }
     },
+    unlinkedViews: async (_projectId, id) => ({ data: unlinked.get(id) ?? [], next_cursor: null }),
     replayStatus: async () => {
       calls.push({ method: 'replayStatus' })
       if (replayStatusError !== null) throw new RolesApiError(replayStatusError, '')

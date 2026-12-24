@@ -1,6 +1,6 @@
 import type { Database } from '@alpi/db'
 import { namesCountry, phoneLinkKey, phoneTail } from '@alpi/shared'
-import { type Kysely, sql } from 'kysely'
+import { type Kysely, type RawBuilder, sql } from 'kysely'
 import { liveContacts, withPhoneTail } from './phones.ts'
 
 // Поиск совпадения контакта по ключам — телефону и email (тикет crm-deals/03). Сначала по
@@ -42,6 +42,14 @@ export interface LeavingEmail {
   contactId: string
   email: string
 }
+
+/** Название вебинара без регистра и лишних пробелов, в том числе неразрывных (тикет crm-intake/17). */
+const webinarKey = (value: RawBuilder<unknown>) =>
+  sql`lower(btrim(regexp_replace(${value}, '[\\s\\u00a0\\u202f]+', ' ', 'g')))`
+
+/** Вебинар в столбце `column` — тот же, что `webinar`. */
+export const sameWebinar = (column: string, webinar: string) =>
+  sql<boolean>`${webinarKey(sql.ref(column))} = ${webinarKey(sql`${webinar}::text`)}`
 
 /** Нулевой uuid: «исключить нечего» — такого id у контакта не бывает. */
 const NO_CONTACT = '00000000-0000-0000-0000-000000000000'
@@ -102,7 +110,7 @@ export async function findContactMatch(
             query.orderBy(
               sql`exists (
                 select 1 from registration r
-                where r.contact_id = contact.id and r.webinar = ${webinar}
+                where r.contact_id = contact.id and ${sameWebinar('r.webinar', webinar ?? '')}
               )`,
               'desc',
             ),
@@ -169,15 +177,11 @@ export async function findTailContact(db: Kysely<Database>, phone: string): Prom
  * Контакты, чей номер `phone` просмотра вебинара, в любой записи: ключ тот же или совпали последние
  * 9 цифр. Одинаковые 9 цифр с разными названными странами («+34…» и «+380…») — разные номера.
  * `email` просмотра есть у кого-то из них — остальные с этим номером другие люди (жена и муж) и не
- * возвращаются. Нет ни у кого — email ничего не решает.
+ * возвращаются. Нет ни у кого — email ничего не решает. `sure` — те, у кого тот же ключ или этот email.
  */
-export async function findPhoneOwners(
-  db: Kysely<Database>,
-  phone: string,
-  email: string | null,
-): Promise<string[]> {
+async function phoneOwners(db: Kysely<Database>, phone: string, email: string | null) {
   const key = phoneLinkKey(phone)
-  if (key === null) return []
+  if (key === null) return { ids: [], sure: [] }
   const rows = await liveContacts(db)
     .innerJoin('contact_phone as k', 'k.contact_id', 'contact.id')
     .select(['contact.id', 'k.phone', 'k.phone_key'])
@@ -190,8 +194,44 @@ export async function findPhoneOwners(
     .execute()
   const known = namesCountry(phone)
   const owners = rows.filter((row) => row.phone_key === key || !(known && namesCountry(row.phone)))
-  const sameEmail = owners.filter((row) => row.has_email)
-  return [...new Set((sameEmail.length > 0 ? sameEmail : owners).map((row) => row.id))]
+  const idsOf = (found: typeof rows) => [...new Set(found.map((row) => row.id))]
+  const sameEmail = idsOf(owners.filter((row) => row.has_email))
+  if (sameEmail.length > 0) return { ids: sameEmail, sure: sameEmail }
+  return { ids: idsOf(owners), sure: idsOf(owners.filter((row) => row.phone_key === key)) }
+}
+
+/** Контакты с номером `phone` просмотра вебинара — правило phoneOwners. */
+export async function findPhoneOwners(
+  db: Kysely<Database>,
+  phone: string,
+  email: string | null,
+): Promise<string[]> {
+  return (await phoneOwners(db, phone, email)).ids
+}
+
+/**
+ * Чей просмотр вебинара, если регистрация не нашлась (тикет crm-intake/17): единственный контакт с
+ * этим номером, а если номер ни у кого — единственный с этим email. Номер решает, email выбирает
+ * только среди тех, у кого он есть. Совпали лишь последние 9 цифр — не тот же клиент, если нет и
+ * общего email. Подходят двое — null: чужому просмотр не достаётся.
+ */
+export async function findViewOwner(
+  db: Kysely<Database>,
+  keys: { phone: string | null; email: string | null },
+): Promise<string | null> {
+  if (keys.phone !== null) {
+    const { sure } = await phoneOwners(db, keys.phone, keys.email)
+    if (sure.length > 0) return sure.length === 1 ? (sure[0] ?? null) : null
+  }
+  if (keys.email === null) return null
+  const rows = await liveContacts(db)
+    .select('contact.id')
+    .where('contact.id', 'in', (eb) =>
+      eb.selectFrom('contact_email').select('contact_id').where('email', '=', keys.email),
+    )
+    .limit(2)
+    .execute()
+  return rows.length === 1 ? (rows[0]?.id ?? null) : null
 }
 
 /** Единственный из контактов `ids` с заявкой на вебинар `webinar`; null — такого нет или их двое. */
@@ -206,7 +246,7 @@ export async function findWebinarContact(
     .select('contact_id')
     .distinct()
     .where('contact_id', 'in', ids)
-    .where('webinar', '=', webinar)
+    .where(sameWebinar('webinar', webinar))
     .limit(2)
     .execute()
   return rows.length === 1 ? (rows[0]?.contact_id ?? null) : null

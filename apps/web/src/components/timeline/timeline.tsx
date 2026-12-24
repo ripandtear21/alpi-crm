@@ -433,7 +433,13 @@ function History(
   )
 }
 
-const ICONS: Record<TimelineKind, string> = { note: '✎', file: '⎙', change: '↻', task: '✓' }
+const ICONS: Record<TimelineKind, string> = {
+  note: '✎',
+  file: '⎙',
+  change: '↻',
+  task: '✓',
+  webinar_view: '▷',
+}
 
 function TimelineRow(
   props: TimelineProps & {
@@ -477,6 +483,9 @@ function TimelineRow(
           </div>
         )}
         {item.kind === 'task' && item.task && <TaskBody task={item.task} />}
+        {item.kind === 'webinar_view' && item.webinarView && (
+          <WebinarViewBody view={item.webinarView} />
+        )}
         {item.kind === 'change' && item.change?.operation?.kind === 'undo' && (
           <UndoMark operation={item.change.operation} />
         )}
@@ -522,6 +531,40 @@ function TaskBody({ task }: { task: NonNullable<TimelineItem['task']> }) {
         <p className="timeline__task-result">
           {t('task.result', { result: tTasks(`result.${task.result}`) })}
         </p>
+      )}
+    </>
+  )
+}
+
+/** Просмотр вебинара: название, когда и сколько смотрел, остальные поля — под «Усі дані». */
+function WebinarViewBody({ view }: { view: NonNullable<TimelineItem['webinarView']> }) {
+  const { t } = useTranslation('timeline')
+  const format = useFormat()
+  const facts = [
+    view.startedAt && t('webinarView.started', { at: format.formatDateTime(view.startedAt) }),
+    view.finishedAt && t('webinarView.finished', { at: format.formatDateTime(view.finishedAt) }),
+    view.minutes !== null && t('webinarView.minutes', { n: format.formatNumber(view.minutes) }),
+    !view.registered && t('webinarView.noRegistration'),
+  ].filter((fact) => typeof fact === 'string')
+  const extra = Object.entries(view.extra ?? {})
+  return (
+    <>
+      <p className="timeline__view">
+        {t('kind.webinar_view')}: <b>{view.webinar}</b>
+      </p>
+      {facts.length > 0 && <p className="timeline__task-result">{facts.join(' · ')}</p>}
+      {extra.length > 0 && (
+        <details className="timeline__view-data">
+          <summary>{t('webinarView.data')}</summary>
+          <dl>
+            {extra.map(([key, value]) => (
+              <div key={key}>
+                <dt>{key}:</dt>
+                <dd>{typeof value === 'string' ? value : JSON.stringify(value)}</dd>
+              </div>
+            ))}
+          </dl>
+        </details>
       )}
     </>
   )

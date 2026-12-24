@@ -2,7 +2,9 @@ import type { Database } from '@alpi/db'
 import { normalizeEmail, phoneText } from '@alpi/shared'
 import { type Kysely, sql, type Transaction } from 'kysely'
 import { z } from 'zod'
+import { lockContactKeys } from '../contacts/contacts.ts'
 import { MAX_KEYS, phoneRow } from '../contacts/phones.ts'
+import { linkWebinarViews } from '../intake/webinar-link.ts'
 import { applySourceTimes, withSyncProject } from './context.ts'
 import {
   fillCustomValues,
@@ -823,6 +825,10 @@ export async function upsertContact(
           STANDARD_FIELDS_KEY,
           pd.unmapped,
         )
+      // До строки контакта, как у приёма: иначе разминулись бы с просмотром вебинара, который
+      // приходит сейчас (intake/webinar-link.ts).
+      const phones = pd.phones.map((key) => key.phone)
+      await lockContactKeys({ db: trx, projectId }, phones, pd.emails)
       const { row } = await linkedRow(trx, 'contact', pd.pipedriveId)
       if (pd.deleted) return deletedInPipedrive(trx, 'contact', projectId, pd, row, issues)
       if (row && !isNewer(pd.updatedAt, row.updated_at)) {
@@ -832,7 +838,10 @@ export async function upsertContact(
           await fillCustomValues(trx, own, raw, ctx.fields, issues)
           // Прежняя загрузка писала номера в E.164 без подписи, а непривычные — в служебную
           // таблицу (тикет 35).
-          if (await writePhones(trx, projectId, row.id, pd)) await writeStandard()
+          if (await writePhones(trx, projectId, row.id, pd)) {
+            await writeStandard()
+            await linkWebinarViews(trx, projectId, row.id)
+          }
         }
         // Та же версия, но организации в проекте раньше не было (PENDING_LINK) — досвязать.
         if (row.organization_id === null && pd.organizationPipedriveId !== null) {
@@ -879,6 +888,7 @@ export async function upsertContact(
       }
       await writePhones(trx, projectId, id, pd)
       await replaceEmails(trx, projectId, id, pd)
+      await linkWebinarViews(trx, projectId, id)
       await writeStandard()
       await applySourceTimes(trx, 'contact', id, {
         created_at: pd.createdAt,

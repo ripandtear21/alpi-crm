@@ -91,6 +91,10 @@
   color: var(--ink);
 }
 
+.notifications__meta {
+  overflow-wrap: anywhere;
+}
+
 .notifications__meta,
 .notifications__time,
 .notifications__note {
@@ -110,7 +114,9 @@
   color: var(--accent-text);
   font: inherit;
   text-align: left;
+  text-decoration: none;
   cursor: pointer;
+  overflow-wrap: anywhere;
 }
 
 .notifications__task:hover,

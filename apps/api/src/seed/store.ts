@@ -717,7 +717,12 @@ export async function resetProjects(
         select l.entity_id::uuid from external_link l
         where l.project_id = ${pid} and l.source = ${SEED_SOURCE} and l.entity_type = 'intake_source'
       )`
-      for (const table of ['inbound_request', 'intake_event', 'registration'] as const) {
+      for (const table of [
+        'inbound_request',
+        'intake_event',
+        'webinar_view',
+        'registration',
+      ] as const) {
         await sql`
           delete from ${sql.table(table)}
           where project_id = ${pid} and intake_source_id in ${seedSources}

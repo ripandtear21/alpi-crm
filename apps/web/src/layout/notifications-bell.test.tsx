@@ -76,6 +76,8 @@ function item(fields: Partial<NotificationItem> & Pick<NotificationItem, 'id'>):
     kind: 'task_assigned',
     count: 1,
     task: null,
+    deal: null,
+    form: null,
     taskStartAt: null,
     actor: null,
     createdAt: '2026-12-03T09:00:00.000Z',

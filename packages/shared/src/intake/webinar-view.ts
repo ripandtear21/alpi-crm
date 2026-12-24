@@ -10,11 +10,15 @@ import {
 // Просмотр вебинара (тикет crm-intake/08; .scratch/crm-intake/spec.md, «Просмотры вебинара»;
 // GLOSSARY.md, «Просмотр вебинара»): тело `POST /api/intake/webinar-views` и ответ.
 //
+// Просмотр хранится всегда, с регистрацией или без (тикет crm-intake/17, таблица webinar_view).
+//
 // Платформа вебинаров ещё не выбрана (пункт 17): до неё — общий формат ниже, имена полей
 // решены без владельца — подтвердить. Любые другие ключи верхнего уровня (процент, нажатые
-// кнопки и т. п.) идут в `view_extra` регистрации как есть (решено без владельца —
-// подтвердить). Тело отклоняется (400) только без `event_id`, без телефона (от 9 цифр) и верного
+// кнопки и т. п.) хранятся как есть (решено без владельца — подтвердить). Тело отклоняется (400) только без `event_id`, без телефона (от 9 цифр) и верного
 // email или без `webinar`; неверные «начал», «вышел» и «минут» — в `view_extra` как прислано.
+
+/** Через сколько дней удаляется просмотр, для которого клиент так и не нашёлся. */
+export const UNLINKED_VIEW_RETENTION_DAYS = 365
 
 /** Наибольшее число минут просмотра (столбец registration.view_minutes, миграция 0030). */
 export const MAX_VIEW_MINUTES = 100_000
@@ -49,8 +53,8 @@ export type WebinarViewErrorCode =
 
 /**
  * Ответ на просмотр — всегда 200. `matched: true` — просмотр записан в регистрацию
- * `registration_id`; `matched: false` — контакт или его регистрация на этот вебинар не найдены,
- * ничего не записано (решено без владельца — подтвердить). Повтор `event_id` — тот же ответ.
+ * `registration_id`; `matched: false` — контакт или его регистрация на этот вебинар не найдены:
+ * просмотр хранится без регистрации (тикет crm-intake/17). Повтор `event_id` — тот же ответ.
  */
 export interface WebinarViewAccepted {
   registration_id: string | null
@@ -67,6 +71,8 @@ export interface ParsedWebinarView {
   phone: string | null
   /** Email в нижнем регистре; null — не прислан или не разобран. */
   email: string | null
+  /** Телефон, код страны и email, как пришли: их хранит просмотр, для которого нет клиента. */
+  sent: { phone: string | null; dialCode: string | null; email: string | null }
   webinar: string
   /** ISO 8601; null — не прислано или не разобрано (тогда как прислано — в `extra`). */
   startedAt: string | null
@@ -98,6 +104,28 @@ function minutesOf(value: unknown): number | null {
   return Math.round(number)
 }
 
+/** Номер просмотра `raw` с кодом страны `dialCode`; null — не прислан или по нему не найти контакт. */
+export function viewPhone(raw: string | null, dialCode: string | null): string | null {
+  const phone = raw === null ? null : registrationPhone(raw, dialCode)
+  return phone !== null && phoneLinkKey(phone) !== null ? phone : null
+}
+
+/** Просмотр, для которого нет клиента, в ответе `GET /api/v1/intake-sources/:id/unlinked-views`. */
+export interface UnlinkedViewItem {
+  id: string
+  receivedAt: string
+  webinar: string
+  startedAt: string | null
+  finishedAt: string | null
+  minutes: number | null
+  extra: Record<string, unknown>
+  /** Как пришли от источника. */
+  phone: string | null
+  dialCode: string | null
+  email: string | null
+  eventId: string | null
+}
+
 /** Тело просмотра (уже разобранный JSON): значения или код ошибки 400. */
 export function parseWebinarView(body: unknown): WebinarViewParse {
   if (!isObject(body)) return { ok: false, code: 'INVALID_WEBINAR_VIEW' }
@@ -122,8 +150,7 @@ export function parseWebinarView(body: unknown): WebinarViewParse {
   const emailRaw = field('email')
   // Номер короче 9 цифр контакт не находит (contacts/match.ts): просмотр не к кому привязать.
   const dialCode = field('dial_code')
-  const sent = phoneRaw === null ? null : registrationPhone(phoneRaw, dialCode)
-  const phone = sent !== null && phoneLinkKey(sent) !== null ? sent : null
+  const phone = viewPhone(phoneRaw, dialCode)
   const email = emailRaw === null ? null : normalizeEmail(emailRaw)
   if (phone === null && email === null) return { ok: false, code: 'CONTACT_KEYS_REQUIRED' }
   const webinar = field('webinar')
@@ -146,6 +173,7 @@ export function parseWebinarView(body: unknown): WebinarViewParse {
       eventId,
       phone,
       email,
+      sent: { phone: phoneRaw, dialCode, email: emailRaw },
       webinar,
       startedAt: time('started_at'),
       finishedAt: time('finished_at'),

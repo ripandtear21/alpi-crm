@@ -10,7 +10,7 @@ import type {
 import { sql } from 'kysely'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { createApp } from '../app.ts'
-import { purgeInboundJournal } from '../jobs/inbound-purge.ts'
+import { purgeInbound } from '../jobs/inbound-purge.ts'
 import {
   type ApiHarness,
   ORIGIN,
@@ -270,7 +270,7 @@ describe('журнал входящих', () => {
       await sql`
         update inbound_request set received_at = now() - interval '31 days' where id = ${old?.id}
       `.execute(h.owner)
-      expect(await purgeInboundJournal(h.appDb)).toBeGreaterThanOrEqual(1)
+      expect((await purgeInbound(h.appDb)).requests).toBeGreaterThanOrEqual(1)
       const left = await journalOf(own.source.id)
       expect(left).toHaveLength(1)
       // Регистрации и пары «источник, event_id» очистка не трогает.

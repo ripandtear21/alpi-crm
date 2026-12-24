@@ -21,7 +21,7 @@ import type { Task, TaskOwner } from '../task-form/tasks-api.ts'
 /** Вид записи — сегмент пути API. */
 export type TimelineEntity = 'deals' | 'contacts' | 'organizations'
 
-export const TIMELINE_KINDS = ['note', 'file', 'change', 'task'] as const
+export const TIMELINE_KINDS = ['note', 'file', 'change', 'task', 'webinar_view'] as const
 export type TimelineKind = (typeof TIMELINE_KINDS)[number]
 
 /** Наибольший файл — как в API (apps/api/src/files/files.ts, MAX_FILE_BYTES). */
@@ -38,12 +38,12 @@ export interface TimelineOperation {
   undoOf: { id: string; action: string | null } | null
 }
 
-/** Строка ленты, как её отдаёт API: поля вида — в `change`, `note`, `file` или `task`. */
+/** Строка ленты, как её отдаёт API: поля вида — в `change`, `note`, `file`, `task`, `webinarView`. */
 export interface TimelineItem {
   kind: TimelineKind
   id: string
   occurredAt: string
-  /** Кто сделал; null — система или ключ API. */
+  /** Кто сделал; null — система, ключ API или источник (тогда `actorName` — его название). */
   actorId: string | null
   /** Сделал ключ API (тикет crm-api/04): `actorName` — название ключа. */
   actorApiKeyId?: string | null
@@ -55,6 +55,19 @@ export interface TimelineItem {
   /** `url` — файл-ссылка на внешний адрес `https` (тикет crm-deals/23): без типа и размера. */
   file?: { name: string; url: string | null; contentType: string | null; size: number | null }
   task?: TimelineTask
+  webinarView?: TimelineWebinarView
+}
+
+/** Просмотр вебинара (тикет crm-intake/17); время строки — когда он пришёл. */
+export interface TimelineWebinarView {
+  webinar: string
+  startedAt: string | null
+  finishedAt: string | null
+  minutes: number | null
+  /** Найдена ли регистрация на этот вебинар. */
+  registered: boolean
+  /** Остальные поля просмотра; null — контакт пользователю не виден. */
+  extra: Record<string, unknown> | null
 }
 
 /**

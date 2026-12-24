@@ -153,10 +153,10 @@ export async function customFieldItems(
 }
 
 /** Записи, привязанные к контакту или сделке столбцом `contact_id` или `deal_id`. */
-type AttachedKind = 'note' | 'file' | 'registration'
+type AttachedKind = 'note' | 'file' | 'registration' | 'webinar_view'
 
 /**
- * Строка реестра для заметок, файлов и регистраций (тикет crm-intake/06) записи: переходят к
+ * Строка реестра для заметок, файлов, регистраций и просмотров вебинара записи: переходят к
  * оставшейся по столбцу `column` и возвращаются, если ещё у неё.
  */
 export function attachedRow(

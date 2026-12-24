@@ -1,7 +1,8 @@
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { Link } from '@tanstack/react-router'
 import { createContext, type ReactNode, use, useEffect, useId, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { projectQueryKey } from '../components/project-switcher/current-project.tsx'
+import { projectQueryKey, useProjectCode } from '../components/project-switcher/current-project.tsx'
 import { projectHeaders } from '../components/project-switcher/projects-api.ts'
 import { TaskDialog } from '../components/task-form/task-dialog.tsx'
 import { useFormat } from '../format/format-provider.tsx'
@@ -14,12 +15,13 @@ import './notifications-bell.css'
 // время; «Позначити все прочитаним»; выбор «Нагадувати за: 0 / 5 / 10 / 15 / 30 / 60 хв» прямо в
 // списке — отдельной страницы личных настроек нет. Запросы — `/api/v1/notifications`
 // (apps/api/src/notifications/routes.ts), по сессии, в контексте текущего проекта.
+// «Повторна реєстрація» (тикет crm-intake/17) ведёт в сделку; сделка не видна — «Угода недоступна».
 //
 // Клиент — из контекста, как клиент задач (task-form/tasks-api-context.tsx): по умолчанию
 // настоящий, тесты подставляют свой провайдером.
 
 /** Виды уведомлений — NotificationKind в apps/api/src/notifications/notifications.ts. */
-export type NotificationKind = 'task_reminder' | 'task_assigned'
+export type NotificationKind = 'task_reminder' | 'task_assigned' | 'repeat_registration'
 
 /** За сколько минут напоминать — REMINDER_MINUTES там же. */
 export const REMINDER_MINUTES = [0, 5, 10, 15, 30, 60] as const
@@ -42,6 +44,10 @@ export interface NotificationItem {
     startDate: string | null
     startTime: string | null
   } | null
+  /** Сделка повторной регистрации; null — другой вид, или она удалена либо не видна пользователю. */
+  deal: { id: string; title: string } | null
+  /** Форма повторной регистрации. */
+  form: string | null
   taskStartAt: string | null
   actor: { type: 'user' | 'api_key'; id: string; name: string } | null
   createdAt: string
@@ -246,7 +252,13 @@ export function NotificationsBell({
     if (item.readAt === null) markRead.mutate([item.id])
   }
 
+  function openedDeal(item: NotificationItem) {
+    setOpen(false)
+    if (item.readAt === null) markRead.mutate([item.id])
+  }
+
   function text(item: NotificationItem): string {
+    if (item.kind === 'repeat_registration') return t('notifications.repeatRegistration')
     if (item.kind === 'task_reminder') return t('notifications.reminder')
     return item.count > 1
       ? t('notifications.assignedMany', { count: item.count })
@@ -346,7 +358,16 @@ export function NotificationsBell({
                       {t('notifications.by', { name: item.actor.name })}
                     </span>
                   )}
-                  {item.task ? (
+                  {item.form && (
+                    <span className="notifications__meta">
+                      {t('notifications.form', { form: item.form })}
+                    </span>
+                  )}
+                  {item.deal ? (
+                    <DealLink deal={item.deal} onOpen={() => openedDeal(item)} />
+                  ) : item.kind === 'repeat_registration' ? (
+                    <span className="notifications__meta">{t('notifications.dealHidden')}</span>
+                  ) : item.task ? (
                     <button
                       type="button"
                       className="notifications__task"
@@ -386,6 +407,19 @@ export function NotificationsBell({
         {...(taskId === null ? {} : { taskId })}
       />
     </div>
+  )
+}
+
+function DealLink({ deal, onOpen }: { deal: { id: string; title: string }; onOpen: () => void }) {
+  return (
+    <Link
+      to="/p/$code/deals/$dealId"
+      params={{ code: useProjectCode(), dealId: deal.id }}
+      className="notifications__task"
+      onClick={onOpen}
+    >
+      {deal.title}
+    </Link>
   )
 }
 

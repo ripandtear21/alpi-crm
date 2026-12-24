@@ -31,6 +31,7 @@ import { DEAL_CONTACT_DEPENDENTS, deletable } from '../deals/dependents.ts'
 import { dealInScope, ownerAllowed } from '../deals/scope.ts'
 import { type DealView, dealViews, lockDeals, reloadDeals } from '../deals/store.ts'
 import { emitEvent } from '../events/emit.ts'
+import { linkWebinarViews } from '../intake/webinar-link.ts'
 import { type PermissionsEnv, requestAccess, requirePermission } from '../middleware/permissions.ts'
 import { CONTACT_MERGE_REGISTRY, movedDealIds } from './contact-registry.ts'
 import {
@@ -604,6 +605,8 @@ async function mergeLocked(
     })
     .where('id', '=', pair.mergedId)
     .execute()
+  // Общий номер двух дублей теперь у одного: просмотры вебинара, ждавшие клиента, — его.
+  await linkWebinarViews(ctx.db, ctx.projectId, pair.survivorId)
   await insertMovedItems(ctx, record.id, items)
   await recordChanges(ctx, { type: 'contact', id: pair.survivorId }, [
     ...changesOf(survivorBefore, await snapshot(ctx, pair.survivorId), LOGGED_FIELDS),
