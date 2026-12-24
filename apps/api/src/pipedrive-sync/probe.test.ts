@@ -126,6 +126,24 @@ describe('пробный прогон', () => {
     expect(result.products?.notVariants).toEqual(['Бронь'])
   })
 
+  it('раскладывает поля по группам таблицы: группа, число полей, поля без пары (тикет 34)', async () => {
+    const { report, summary } = await probe()
+    expect(summary).toContain('Группы полей, сделка: Вебинар 1, Pipedrive 2')
+    expect(summary).toContain('Группы полей, контакт: Pipedrive 1')
+    expect(summary).toContain('Группы полей, организация: Pipedrive 1')
+    // «Страница оплаты» есть в таблице, но с другим типом.
+    expect(summary).toContain(
+      'Полей без пары в таблице групп: 4 — сделка «Страница оплаты» (varchar), сделка «Місто клієнта» (varchar), контакт «Другий телефон» (phone), организация «Тип франшизи» (enum)',
+    )
+    expect(report).toContain('| сделка | Вебинар | 1 | 1 | Сделка WFP |')
+    expect(report).toContain('| сделка | Pipedrive | 2 | 1 | Страница оплаты, Місто клієнта |')
+    expect(report).toContain('лягут в «Pipedrive»: 4.')
+    expect(report).toContain(`| сделка | Місто клієнта | varchar | \`${FIELD_KEYS.city}\` | 1 |`)
+    // Поля брони и пакетов полями не заводятся: группы у них нет.
+    expect(report).toContain('с типом, которого нет в CRM): 4.')
+    expect(report).toContain(`| сделка | Пакет | enum | \`${FIELD_KEYS.package}\` | 2 |`)
+  })
+
   it('читает начало changelog на сделках разных лет — имена полей без значений', async () => {
     const { result, report, fake } = await probe()
     const changelogCalls = fake.requests.filter((r) => r.url.pathname.endsWith('/changelog'))
@@ -297,6 +315,9 @@ describe('пробный прогон', () => {
     expect(result.changelog).toBeUndefined()
     expect(fake.requests.some((r) => r.url.pathname.endsWith('/changelog'))).toBe(false)
     expect(report).not.toContain('## Поля брони, пакетов и оплаты')
+    // Группы — только у прочитанных полей.
+    expect(report).toContain('| контакт | Pipedrive | 1 | 1 | Другий телефон |')
+    expect(report).not.toMatch(/\| сделка \| (Вебинар|Pipedrive) \|/)
     // Остальные шаги идут дальше.
     expect(result.notes?.total).toBe(4)
   })

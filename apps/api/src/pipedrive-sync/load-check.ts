@@ -1,4 +1,5 @@
 import { withProject } from '@alpi/db'
+import type { FieldEntity } from '@alpi/shared'
 import { sql } from 'kysely'
 import { ARCHIVE_LISTS, type ArchiveList } from './archive.ts'
 import { isOpenDeal, NO_CONTACT, NO_ROUTE, UNKNOWN_CURRENCY } from './deals.ts'
@@ -12,6 +13,7 @@ import {
   ownerOf,
   recordId,
 } from './entities.ts'
+import { tableGroup } from './field-groups.ts'
 import { filledFieldKeys, isPurchaseField, UNMAPPED_FIELD } from './fields.ts'
 import { PENDING_LINK, REJECTED_ISSUES } from './issues.ts'
 import { LABEL_FIELD_KEY } from './labels.ts'
@@ -40,7 +42,8 @@ import { NO_OWNER } from './tasks.ts'
 //   `waiting`; не записанная из-за связи — `skipped` с этим кодом. Отложенного без следа нет.
 // - Повтор id в списке — та же запись: считается в `repeated`, а не второй раз.
 // - Поле Pipedrive записывается, только когда у него есть значения (entities.ts, filledByProject).
-// - Тем же проходом считаются записанные задачи по вариантам важности (тикет 38).
+// - Тем же проходом считаются записанные задачи по вариантам важности (тикет 38) и записанные поля,
+//   которым не нашлась группа в таблице (тикет 34).
 // - Итог — числа и id Pipedrive, без данных записей.
 
 /** Номеров записей в итоге на список и причину. */
@@ -202,6 +205,8 @@ export interface LoadCheck {
   pipelines: PipelineCheck[]
   /** Записанных задач по вариантам важности Pipedrive; null — задачи не записаны. */
   priorities: PriorityCheck[] | null
+  /** Записанные поля без пары в таблице групп (field-groups.ts): ключи Pipedrive. */
+  ungrouped: { entity: FieldEntity; keys: string[] }[]
 }
 
 /** Вариант важности из справочника или из задач и сколько с ним записанных задач. */
@@ -659,6 +664,8 @@ export async function checkLists(
     priorities.set(variant.id, known)
   }
 
+  const ungrouped = new Map<FieldEntity, string[]>()
+
   async function check(list: ArchiveList, entity: LoadEntity): Promise<ListCheck> {
     const out: ListCheck = {
       list,
@@ -709,6 +716,13 @@ export async function checkLists(
       }
       out[verdict] += 1
       if (verdict === 'written' && list === 'activities') countPriority(raw.priority)
+      if (verdict === 'written' && has(FIELD_ISSUES, list)) {
+        const [owner] = FIELD_ISSUES[list]
+        const field = { name: String(raw.name), type: String(raw.type) }
+        if (tableGroup(owner, field) === null) {
+          ungrouped.set(owner, [...(ungrouped.get(owner) ?? []), id])
+        }
+      }
       if (verdict === 'written' && waits(id)) out.waiting += 1
       if (verdict === 'missing' && out.missingIds.length < MAX_IDS) out.missingIds.push(id)
     }
@@ -744,5 +758,6 @@ export async function checkLists(
     lists: ARCHIVE_LISTS.flatMap((list) => checks.get(list) ?? []),
     pipelines: [...pipelines.values()].sort((a, b) => a.id - b.id),
     priorities: state.written.has('task') ? [...priorities.values()] : null,
+    ungrouped: [...ungrouped].map(([entity, keys]) => ({ entity, keys })),
   }
 }

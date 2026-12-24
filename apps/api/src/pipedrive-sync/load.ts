@@ -46,6 +46,7 @@ import {
   recordId,
   type WritePlace,
 } from './entities.ts'
+import { FIELD_ENTITY_NAMES, PIPEDRIVE_FIELD_GROUP } from './field-groups.ts'
 import { closeFilledFields, syncFieldPipelines } from './fields.ts'
 import { PENDING_LINK } from './issues.ts'
 import { type LoadArchive, loadArchive } from './load-archive.ts'
@@ -54,6 +55,7 @@ import {
   type CheckCase,
   checkLists,
   type ListCheck,
+  type LoadCheck,
   type PipelineCheck,
   type PriorityCheck,
   reasonOf,
@@ -109,6 +111,8 @@ import { listRoutes, listSkippedPipelines, wrongRoutes } from './routes.ts'
 //   решает человек, — отдельно (loadReviews).
 // - Важность задач (тикет 38): итог называет, какой вариант Pipedrive стал какой важностью CRM и
 //   какие не перенесены, с числом задач (prioritySummary); код выхода от этого не меняется.
+// - Группы полей (тикет 34): итог называет ключи полей без пары в таблице групп и их число
+//   (ungroupedSummary); код выхода от этого не меняется.
 // - Память не растёт с числом записей: длинные списки выгружаются сразу в файл и читаются из него
 //   по записи (load-archive.ts), в памяти — часть записи (PLACE_STEP) и наборы id.
 // - `--dry-run` — та же запись одной транзакцией роли приложения, которая в конце откатывается
@@ -205,6 +209,8 @@ export interface LoadResult {
    * полей задач в архиве есть. null — задачи не записаны.
    */
   priorities: { dictionary: boolean; variants: PriorityCheck[] } | null
+  /** Записанные поля без пары в таблице групп (field-groups.ts): ключи Pipedrive. */
+  ungrouped: LoadCheck['ungrouped']
   pipelines: PipelineRow[]
   /** Открытые проблемы: код проекта (`account` — без проекта), код проблемы, число. */
   issues: { project: string; code: string; open: number }[]
@@ -1452,6 +1458,7 @@ export async function runLoad(options: LoadOptions): Promise<LoadResult> {
       dictionary: await hasList(root, run, 'activity_fields'),
       variants: check.priorities,
     },
+    ungrouped: check.ungrouped,
     pipelines: await pipelineRows(ctx),
     issues: await openIssues(db, options.projects),
     pendingJobs,
@@ -1666,6 +1673,16 @@ function prioritySection(result: LoadResult): string[] {
   return lines
 }
 
+/** Поля без пары в таблице групп: сколько и какие — ключами, без названий. */
+export function ungroupedSummary({ ungrouped }: LoadResult): string[] {
+  if (ungrouped.length === 0) return []
+  const total = ungrouped.reduce((sum, { keys }) => sum + keys.length, 0)
+  const keys = ungrouped.map((u) => `${FIELD_ENTITY_NAMES[u.entity]}: ${u.keys.join(', ')}`)
+  return [
+    `Полей без пары в таблице групп: ${total} (${keys.join('; ')}). Новые из них — в группе «${PIPEDRIVE_FIELD_GROUP}»`,
+  ]
+}
+
 /**
  * Итог `load-<папка>.md`: только числа, коды, id воронок и этапов Pipedrive, коды проектов и
  * названия вариантов важности — без имён, других названий, телефонов и email.
@@ -1722,6 +1739,10 @@ export function renderLoadReport(result: LoadResult): string {
     for (const e of result.relink.entities) lines.push(`| ${e.name} | ${outcomes(e.outcomes)} |`)
   }
   lines.push(...checkTable(result.checks), ...caseTable(result), ...prioritySection(result))
+  const ungrouped = ungroupedSummary(result)
+  if (ungrouped.length > 0) {
+    lines.push('', '## Группы полей', '', ...ungrouped.map((line) => `- ${line}.`))
+  }
   lines.push(
     '',
     '## Сделки по воронкам и этапам',
@@ -1778,6 +1799,7 @@ export function loadSummary(result: LoadResult): string[] {
     ...result.unrouted.filter((p) => p.skipped).map(unroutedLine),
     ...casesOf(result, 'note').map(caseLine),
     ...prioritySummary(result),
+    ...ungroupedSummary(result),
   )
   return lines
 }

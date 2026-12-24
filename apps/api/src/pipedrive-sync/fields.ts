@@ -14,6 +14,7 @@ import {
 import { type Kysely, sql, type Transaction } from 'kysely'
 import type { PipedriveSyncClient } from '../pipedrive-filters/client.ts'
 import { withSyncProject } from './context.ts'
+import { groupsForNewFields } from './field-groups.ts'
 import type { PendingIssues } from './issues.ts'
 import {
   currentProject,
@@ -34,8 +35,8 @@ import { emptyCopies } from './routes.ts'
 // - Поле заводится в проекте, где у него есть непустые значения в записях проекта
 //   (заполненность считает вызывающий — `filledFieldKeys` по записям проекта, тикет 15).
 //   Название, порядок, порядок вариантов, «важное», видимость по воронкам — как в Pipedrive.
-//   Группы полей Pipedrive в API нет (ни v1, ни v2): все поля сущности ложатся в группу
-//   PIPEDRIVE_FIELD_GROUP.
+//   Группу ставит таблица «поле → группа» и только новому полю (field-groups.ts, тикет 34): в
+//   API Pipedrive её нет. Прежнее «все поля — в группу Pipedrive» отменено 2026-12-24, 13.0.5.
 // - Ссылки: `field` — ключ-хэш поля, `field_option` — `<ключ>:<id варианта>` (десятичный).
 // - Поля брони и пакетов (PURCHASE_FIELDS, ответ владельца B 2026-12-04) не заводятся: их
 //   значения — в `pipedrive_unmapped`, строки товаров из них делает тикет 27. Поля оплаты
@@ -83,9 +84,6 @@ export const PURCHASE_FIELDS = ['Пакет', 'Пакет послуг', BOOKING
 export function isPurchaseField(entity: FieldEntity, name: string): boolean {
   return entity === 'deal' && PURCHASE_FIELDS.some((n) => n === name.trim())
 }
-
-/** Группа полей CRM, в которую ложатся поля из Pipedrive. */
-export const PIPEDRIVE_FIELD_GROUP = 'Pipedrive'
 
 /** Проблема: значению поля нет места в CRM. */
 export const UNMAPPED_FIELD = 'UNMAPPED_FIELD'
@@ -230,6 +228,8 @@ export interface FieldSyncReport {
   retyped: string[]
   /** Поля с данными в проекте, которым нет типа в CRM (UNMAPPED_FIELD). */
   unmapped: string[]
+  /** Новые поля, оставленные в группе «Pipedrive» из-за прав роли (field-groups.ts). */
+  groupRestricted: string[]
 }
 
 const fieldName = (name: string, fallback: string) =>
@@ -256,6 +256,7 @@ export async function syncProjectFields(
     deleted: [],
     retyped: [],
     unmapped: [],
+    groupRestricted: [],
   }
   let open: { pipedrive_id: string; code: string }[] = []
   await withSyncProject(db, projectId, async (trx) => {
@@ -266,7 +267,7 @@ export async function syncProjectFields(
         ? []
         : await trx
             .selectFrom('field_definition')
-            .select(['id', 'code', 'type', 'name_uk', 'position', 'is_important'])
+            .select(['id', 'code', 'type', 'name_uk', 'position', 'is_important', 'group_id'])
             .where('entity', '=', entity)
             .where('id', 'in', linkedIdsSet)
             .execute()
@@ -282,15 +283,30 @@ export async function syncProjectFields(
           .execute()
       ).map((r) => r.code),
     )
-    let groupId: string | null = null
+    const crmField = (pd: PdField) => crmById.get(fieldLinks.get(pd.key) ?? '')
+    const isNew = (pd: PdField) =>
+      !crmField(pd) &&
+      filled.has(pd.key) &&
+      !isPurchaseField(entity, pd.name) &&
+      crmFieldType(pd.type) !== null
+    const { groupOf, restricted } = await groupsForNewFields(
+      trx,
+      projectId,
+      entity,
+      fields.filter(isNew),
+      fields.flatMap((pd) => {
+        const groupId = crmField(pd)?.group_id
+        return groupId ? [{ ...pd, groupId }] : []
+      }),
+    )
+    report.groupRestricted = restricted
 
     const seen = new Set<string>()
     for (const [index, pd] of fields.entries()) {
       seen.add(pd.key)
       if (isPurchaseField(entity, pd.name)) continue
       const pdType = crmFieldType(pd.type)
-      const linkedId = fieldLinks.get(pd.key)
-      const existing = linkedId === undefined ? undefined : crmById.get(linkedId)
+      const existing = crmField(pd)
       // Тип связанного поля — его тип в CRM: смена типа в Pipedrive не переносится (база не даёт
       // вариантов полю без списка, field_option_type), значения нового вида mapCustomValues кладёт
       // в pipedrive_unmapped.
@@ -300,13 +316,13 @@ export async function syncProjectFields(
         if (filled.has(pd.key)) report.unmapped.push(pd.key)
         continue
       }
-      if (!existing && !filled.has(pd.key)) continue
       const name = fieldName(pd.name, pd.key)
       const position = index + 1
       let fieldId: string
       const code = existing?.code ?? freeCode(entity, name, takenCodes)
       if (!existing) {
-        groupId ??= await pipedriveGroup(trx, projectId, entity)
+        const groupId = groupOf.get(pd.key)
+        if (groupId === undefined) continue // значений в проекте нет
         takenCodes.add(code)
         const row = await trx
           .insertInto('field_definition')
@@ -388,38 +404,6 @@ export async function syncProjectFields(
     })
   }
   return report
-}
-
-/** Группа PIPEDRIVE_FIELD_GROUP сущности в текущем проекте; нет — заводит последней. */
-async function pipedriveGroup(
-  trx: Transaction<Database>,
-  projectId: string,
-  entity: FieldEntity,
-): Promise<string> {
-  const found = await trx
-    .selectFrom('field_group')
-    .select('id')
-    .where('entity', '=', entity)
-    .where('name_uk', '=', PIPEDRIVE_FIELD_GROUP)
-    .orderBy('position')
-    .executeTakeFirst()
-  if (found) return found.id
-  const max = await trx
-    .selectFrom('field_group')
-    .select((eb) => eb.fn.max('position').as('max'))
-    .where('entity', '=', entity)
-    .executeTakeFirst()
-  const row = await trx
-    .insertInto('field_group')
-    .values({
-      project_id: projectId,
-      entity,
-      name_uk: PIPEDRIVE_FIELD_GROUP,
-      position: Number(max?.max ?? 0) + 1,
-    })
-    .returning('id')
-    .executeTakeFirstOrThrow()
-  return row.id
 }
 
 /** Код из названия, как у конструктора полей: первый свободный из base, base_2, base_3… */
