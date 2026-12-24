@@ -200,6 +200,8 @@ interface World {
   taskType: string
   endpoint: string
   undo: string
+  /** Слияние закрытой сделки с открытой. */
+  merge: string
   filter: string
   apiKey: string
   manager: string
@@ -280,7 +282,10 @@ const READS: Checks = {
     { path: `/v1/deals/${w.open.deal}/history`, status: 200 },
   ],
   'GET /v1/deals/:id/stage-entries': closedDeal(() => '/stage-entries'),
-  'GET /v1/deals/:id/merges': closedDeal(() => '/merges'),
+  'GET /v1/deals/:id/merges': (w) => [
+    ...closedDeal(() => '/merges')(w),
+    { path: `/v1/deals/${w.open.deal}/merges`, status: 200 },
+  ],
   'GET /v1/deals/:id/notes': closedDeal(() => '/notes'),
   'GET /v1/deals/:id/notes/:noteId': closedDeal((w) => `/notes/${w.hidden.note}`),
   'GET /v1/deals/:id/notes/:noteId/history': closedDeal((w) => `/notes/${w.hidden.note}/history`),
@@ -1039,7 +1044,19 @@ describe('воронка, закрытая роли, не видна ни в о�
     expect(byKey.status).toBe(200)
     // Отчёт отмены, где скрытая сделка вернулась, а открытая и слияние ссылаются на неё: операция —
     // того, кто смотрит.
-    const undo = await undoReport(chief.id, hidden.deal, openDeal.id)
+    const merge = await h.owner
+      .insertInto('merge_record')
+      .values({
+        project_id: project,
+        entity_type: 'deal',
+        survivor_id: openDeal.id,
+        merged_id: hidden.deal,
+        merged_by: admin.id,
+        undo_until: new Date(Date.now() + 86_400_000),
+      })
+      .returning('id')
+      .executeTakeFirstOrThrow()
+    const undo = await undoReport(chief.id, hidden.deal, openDeal.id, merge.id)
     // Открытая сделка ссылается на скрытую всеми связями «сделка → сделка».
     await h.owner
       .insertInto('change_log')
@@ -1068,11 +1085,19 @@ describe('воронка, закрытая роли, не видна ни в о�
         ],
       },
     })
-    world = { ...base, hidden, undo, filter: filter.id }
+    world = { ...base, hidden, undo, merge: merge.id, filter: filter.id }
   })
 
-  /** Отмена от имени `actorId`: сделка `dealId` вернулась, `mergedId` слита в неё. */
-  async function undoReport(actorId: string, dealId: string, mergedId: string): Promise<string> {
+  /**
+   * Отмена от имени `actorId`: сделка `dealId` вернулась, `mergedId` слита в неё; в разделе слияний —
+   * слияние `mergeId` в `mergedId`.
+   */
+  async function undoReport(
+    actorId: string,
+    dealId: string,
+    mergedId: string,
+    mergeId: string,
+  ): Promise<string> {
     const job = await h.owner
       .insertInto('bulk_job')
       .values({
@@ -1116,8 +1141,8 @@ describe('воронка, закрытая роли, не видна ни в о�
       .insertInto('history_undo_item')
       .values(
         [
-          { entity_type: 'deal', entity_id: mergedId },
-          { entity_type: 'merge', entity_id: randomUUID() },
+          { entity_type: 'deal', entity_id: mergedId, merged_into_id: dealId },
+          { entity_type: 'merge', entity_id: mergeId, merged_into_id: mergedId },
         ].map((row) => ({
           ...row,
           project_id: project,
@@ -1125,7 +1150,6 @@ describe('воронка, закрытая роли, не видна ни в о�
           field: null,
           outcome: 'skipped' as const,
           reason: 'MERGED',
-          merged_into_id: dealId,
         })),
       )
       .execute()
@@ -1153,6 +1177,7 @@ describe('воронка, закрытая роли, не видна ни в о�
       'строка товара': hidden.line,
       заявка: hidden.registration,
       источник: hidden.source,
+      слияние: world.merge,
     }
   }
 
