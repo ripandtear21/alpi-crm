@@ -34,7 +34,7 @@ export interface ProjectTable {
 }
 
 /**
- * Настройки проекта (migrations/0074_lost_without_reason.ts), строка на проект; строки нет —
+ * Настройки проекта (migrations/0073_lost_without_reason.ts), строка на проект; строки нет —
  * значения по умолчанию. Видна только в контексте своего проекта.
  */
 export interface ProjectSettingTable {
@@ -622,7 +622,7 @@ export interface DealTable {
   /**
    * Причина проигрыша свободным вводом, до 200 символов (migrations/0048_deal_lost_comment.ts):
    * у проигранной сделки не больше одного из `lost_reason_id` и `lost_reason_text`; оба null —
-   * причина не указана (migrations/0074_lost_without_reason.ts).
+   * причина не указана (migrations/0073_lost_without_reason.ts).
    */
   lost_reason_text: string | null
   /** Комментарий к проигрышу, до 2000 символов; у открытой и выигранной — null. */

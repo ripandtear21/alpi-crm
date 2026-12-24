@@ -427,6 +427,69 @@ describe('канбан воронки', () => {
     await waitFor(() => expect(screen.queryByRole('article', { name: 'Програшна' })).toBeNull())
   })
 
+  describe('«Програно»: окно ждёт ответа', () => {
+    /** Окно с набранным комментарием; `answer` отвечает на запрос о проигрыше. */
+    async function sent() {
+      const api = await renderKanban({ deals: [fakeDeal({ title: 'Програшна' })] })
+      // Настройка неизвестна: окно считает причину необязательной, решает API.
+      const setting = { answers: false }
+      api.lostReasonRequired = async () => {
+        if (!setting.answers) throw new Error('нет ответа')
+        return true
+      }
+      let answer: (error?: Error) => void = () => {}
+      api.lose = () =>
+        new Promise((resolve, reject) => {
+          answer = (error) => (error ? reject(error) : resolve())
+        })
+      fireEvent.dragStart(await cardIn('Новий лід', 'Програшна'))
+      fireEvent.drop(screen.getByText('Програно'))
+      const dialog = await screen.findByRole('dialog', { name: 'Позначити як програну' })
+      const comment = (await within(dialog).findByRole('textbox', {
+        name: "Коментар (необов'язково)",
+      })) as HTMLTextAreaElement
+      fireEvent.change(comment, { target: { value: 'Обрали інший курс' } })
+      const submit = within(dialog).getByRole('button', {
+        name: 'Позначити як програну',
+      }) as HTMLButtonElement
+      fireEvent.click(submit)
+      // Карточка ушла сразу, окно на месте, кнопка занята.
+      await waitFor(() => expect(within(column('Новий лід')).queryByText('Програшна')).toBeNull())
+      expect(submit.disabled).toBe(true)
+      return { setting, dialog, comment, submit, answer: (error?: Error) => answer(error) }
+    }
+    const refusal = () => new DealsApiError(422, 'LOST_REASON_REQUIRED')
+
+    it('отказ — в окне, комментарий на месте, карточка вернулась; повтор закрывает окно', async () => {
+      const { setting, dialog, comment, submit, answer } = await sent()
+      setting.answers = true
+      answer(refusal())
+      expect((await within(dialog).findByRole('alert')).textContent).toBe(
+        'Виберіть причину програшу.',
+      )
+      expect(comment.value).toBe('Обрали інший курс')
+      await cardIn('Новий лід', 'Програшна')
+      // Настройка перечитана: теперь окно само требует причину.
+      const reason = await within(dialog).findByRole('combobox', { name: 'Причина програшу' })
+      expect(submit.disabled).toBe(true)
+      fireEvent.change(reason, { target: { value: 'дорого' } })
+      fireEvent.mouseDown(within(dialog).getByRole('option', { name: 'Якість ліда | Дорого' }))
+      fireEvent.click(submit)
+      await waitFor(() => expect(submit.disabled).toBe(true))
+      answer()
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    })
+
+    it('окно закрыли до ответа — отказ сообщением над доской', async () => {
+      const { dialog, answer } = await sent()
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Скасувати' }))
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+      answer(refusal())
+      expect((await screen.findByRole('alert')).textContent).toBe('Виберіть причину програшу.')
+      await cardIn('Новий лід', 'Програшна')
+    })
+  })
+
   it('«Виграно» — выигрыш; проект требует причину: «Програно» без неё не отправляется, с причиной — проигрыш', async () => {
     const won = fakeDeal({ title: 'Виграшна' })
     const lost = fakeDeal({ title: 'Програшна' })

@@ -2,7 +2,7 @@ import type { Database } from '@alpi/db'
 import type { ProjectSettings } from '@alpi/shared'
 import { type Kysely, sql } from 'kysely'
 
-// Настройки проекта (тикет crm-deals/25, migrations/0074_lost_without_reason.ts): строка
+// Настройки проекта (тикет crm-deals/25, migrations/0073_lost_without_reason.ts): строка
 // project_setting на проект, строки нет — значения по умолчанию. Читает каждый участник
 // (`GET /project`), меняет — право «доступ к настройкам проекта» (`PUT /project/settings`,
 // projects.ts). Все запросы — в транзакции проекта.

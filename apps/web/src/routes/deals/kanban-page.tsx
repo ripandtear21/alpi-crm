@@ -1169,13 +1169,15 @@ function BoardView({
 
   /**
    * Действие с карточкой: `onMissing` — что делать с отказом о незаполненных обязательных
-   * полях (открыть форму заполнения); без него отказ — сообщением.
+   * полях (открыть форму заполнения); `onRefused` — куда показать остальные отказы, без него —
+   * сообщением над доской.
    */
   async function perform(
     change: () => Promise<void>,
     optimistic: () => void,
     done: string,
     onMissing?: (missing: RequiredFieldsMissing) => void,
+    onRefused = (text: string) => setNotice({ kind: 'alert', text }),
   ) {
     setNotice(null)
     await queryClient.cancelQueries({ queryKey: columnsKey })
@@ -1191,7 +1193,7 @@ function BoardView({
       const missing =
         error instanceof DealsApiError ? readRequiredFieldsMissing(error.code, error.details) : null
       if (missing && onMissing) onMissing(missing)
-      else setNotice({ kind: 'alert', text: errorText(error) })
+      else onRefused(errorText(error))
     } finally {
       void queryClient.invalidateQueries({ queryKey: boardKey(projectId) })
     }
@@ -1238,13 +1240,19 @@ function BoardView({
     )
   }
 
-  function loseDeal(deal: BoardDeal, input: LoseInput) {
-    setLosing(null)
-    void perform(
+  /** Карточка уходит с доски сразу; ответ — null или текст отказа: его показывает окно. */
+  async function loseDeal(deal: BoardDeal, input: LoseInput): Promise<string | null> {
+    let refused: string | null = null
+    await perform(
       () => api.lose(projectId, deal.id, input),
       () => editColumns(withoutDeal(deal.id)),
       t('kanban.lost', { title: deal.title }),
+      undefined,
+      (text) => {
+        refused = text
+      },
     )
+    return refused
   }
 
   function takeDeal(deal: BoardDeal) {
@@ -1373,7 +1381,8 @@ function BoardView({
           projectId={projectId}
           groups={lostReasons.data}
           onClose={() => setLosing(null)}
-          onSubmit={(input) => loseDeal(losing, input)}
+          lose={(input) => loseDeal(losing, input)}
+          onLateRefusal={(text) => setNotice({ kind: 'alert', text })}
         />
       )}
       {sidePanel}
@@ -1381,17 +1390,68 @@ function BoardView({
   )
 }
 
-/** Окно проигрыша канбана: требует ли проект причину — спрашивается при каждом открытии. */
+/**
+ * Окно проигрыша канбана: требует ли проект причину — спрашивается при каждом открытии. Окно ждёт
+ * ответа API: успех его закрывает, отказ виден в нём, а набранное остаётся.
+ */
 function KanbanLostDialog({
   api,
   projectId,
-  ...dialog
-}: Omit<ComponentProps<typeof LostDialog>, 'reasonRequired'> & {
+  groups,
+  onClose,
+  lose,
+  onLateRefusal,
+}: Pick<ComponentProps<typeof LostDialog>, 'groups' | 'onClose'> & {
   api: DealsApi
   projectId: string
+  /** Проиграть; ответ — null или текст отказа. */
+  lose: (input: LoseInput) => Promise<string | null>
+  /** Отказ пришёл, когда окно уже закрыли. */
+  onLateRefusal: (text: string) => void
 }) {
   const required = useLostReasonRequired(projectId, api.lostReasonRequired)
-  return <LostDialog {...dialog} reasonRequired={required.data === true} />
+  const [busy, setBusy] = useState(false)
+  const [refused, setRefused] = useState<string | null>(null)
+  const open = useRef(true)
+  useEffect(() => {
+    open.current = true
+    return () => {
+      open.current = false
+    }
+  }, [])
+
+  async function submit(input: LoseInput) {
+    setBusy(true)
+    setRefused(null)
+    const text = await lose(input)
+    // Окно закрыли, не дождавшись ответа: на его месте может быть окно другой сделки.
+    if (!open.current) {
+      if (text !== null) onLateRefusal(text)
+      return
+    }
+    setBusy(false)
+    if (text === null) return onClose()
+    setRefused(text)
+    // Требование могли включить, пока окно открыто.
+    void required.refetch()
+  }
+
+  return (
+    <LostDialog
+      groups={groups}
+      reasonRequired={required.data === true}
+      busy={busy}
+      error={
+        refused !== null && (
+          <p className="ui-notice" role="alert">
+            {refused}
+          </p>
+        )
+      }
+      onClose={onClose}
+      onSubmit={(input) => void submit(input)}
+    />
+  )
 }
 
 /** Цель перетаскивания: dragover с preventDefault разрешает бросить сюда. */

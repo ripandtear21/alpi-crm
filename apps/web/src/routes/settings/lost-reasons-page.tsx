@@ -72,20 +72,6 @@ function LostReasonsEditor({ api, projectId }: { api: PipelinesApi; projectId: s
       ]),
   })
 
-  if (groups.isPending || (rights.pending && !groups.isError))
-    return <p>{t('lostReasons.loading')}</p>
-  if (loadFailed(groups)) {
-    const denied = groups.error instanceof RolesApiError && groups.error.status === 403
-    return (
-      <section>
-        <h1>{t('lostReasons.title')}</h1>
-        <p className="ui-notice" role="alert">
-          {denied ? t('lostReasons.noAccess') : t('roles.errors.unknown')}
-        </p>
-      </section>
-    )
-  }
-
   /** Выполняет изменение; true — API принял его (формы создания очищаются только тогда). */
   const run = (action: () => Promise<unknown>): Promise<boolean> => {
     setNotice(null)
@@ -95,15 +81,8 @@ function LostReasonsEditor({ api, projectId }: { api: PipelinesApi; projectId: s
       () => false,
     )
   }
-  const ids = groups.data.map((g) => g.id)
-
-  return (
-    <section className="directory">
-      <h1>{t('lostReasons.title')}</h1>
-      <p className="directory__hint">{t('lostReasons.hint')}</p>
-      <RightsFailed rights={rights} />
-      <NoticeLine notice={notice} />
-      <StaleNotice queryKey={key} />
+  const setting = (
+    <>
       {!loadFailed(required) && required.data !== undefined && (
         <div className="directory__card">
           {rights.has('project_settings') ? (
@@ -135,6 +114,39 @@ function LostReasonsEditor({ api, projectId }: { api: PipelinesApi; projectId: s
           {t('lostReasons.requiredFailed')}
         </p>
       )}
+    </>
+  )
+
+  if (groups.isPending || (rights.pending && !groups.isError))
+    return <p>{t('lostReasons.loading')}</p>
+  if (loadFailed(groups)) {
+    const denied = groups.error instanceof RolesApiError && groups.error.status === 403
+    return (
+      <section className="directory">
+        <h1>{t('lostReasons.title')}</h1>
+        <p className="ui-notice" role="alert">
+          {denied ? t('lostReasons.noAccess') : t('roles.errors.unknown')}
+        </p>
+        {/* Настройка не зависит от права видеть сделки, как и в API: справочник закрыт, она — нет. */}
+        {rights.has('project_settings') && (
+          <>
+            <NoticeLine notice={notice} />
+            {setting}
+          </>
+        )}
+      </section>
+    )
+  }
+  const ids = groups.data.map((g) => g.id)
+
+  return (
+    <section className="directory">
+      <h1>{t('lostReasons.title')}</h1>
+      <p className="directory__hint">{t('lostReasons.hint')}</p>
+      <RightsFailed rights={rights} />
+      <NoticeLine notice={notice} />
+      <StaleNotice queryKey={key} />
+      {setting}
       {groups.data.length === 0 && <p>{t('lostReasons.empty')}</p>}
       {groups.data.map((group, index) => (
         <GroupCard

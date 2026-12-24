@@ -8,7 +8,7 @@ import { migrationsAfter, startTestDatabase, type TestDatabase } from './testing
 
 // Проигрыш с комментарием и причиной свободным вводом (тикет crm-pipedrive-look/23, миграция
 // 0048_deal_lost_comment): проверки базы — у проигранной сделки не больше одного из lost_reason_id и
-// lost_reason_text (без причины — 0074_lost_without_reason, lost-without-reason.test.ts), у открытой и выигранной причины и комментария нет, длины; роль приложения
+// lost_reason_text (без причины — 0073_lost_without_reason, lost-without-reason.test.ts), у открытой и выигранной причины и комментария нет, длины; роль приложения
 // меняет новые столбцы только у сделок своего проекта (RLS); откат и повторное применение. Пути
 // API — apps/api/src/deals/deals.test.ts и api-key.test.ts. Названия — выдуманные.
 

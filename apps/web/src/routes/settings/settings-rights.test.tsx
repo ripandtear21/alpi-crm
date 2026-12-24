@@ -160,6 +160,7 @@ describe('плитки настроек', () => {
       expect(await tiles()).toEqual([
         'Журнал дій',
         'Історія операцій',
+        'Причини програшу',
         'Ключі API',
         'Вебхуки',
         'Джерела',
@@ -488,6 +489,20 @@ describe('прямой переход в закрытый раздел', () => {
   ])('роль без права чтения, %s — понятный отказ', async (path, text) => {
     open(path, custom({}))
     expect((await screen.findByRole('alert')).textContent).toMatch(text)
+  })
+
+  it('причини програшу: право «налаштування проєкту» без «Угоди: бачити» — переключатель есть, справочник закрыт', async () => {
+    open('/settings/lost-reasons', custom({}, ['project_settings']))
+    const toggle = await screen.findByRole('switch', { name: 'Вимагати причину програшу' })
+    expect(screen.getByRole('alert').textContent).toMatch(/Немає права «Угоди: бачити»/)
+    expect(toggle.getAttribute('aria-checked')).toBe('false')
+    fireEvent.click(toggle)
+    expect((await screen.findByRole('status')).textContent).toBe('Збережено.')
+    expect(
+      screen
+        .getByRole('switch', { name: 'Вимагати причину програшу' })
+        .getAttribute('aria-checked'),
+    ).toBe('true')
   })
 
   it('мітки: право менять воронки без «Угоди: бачити» — нет доступа', async () => {

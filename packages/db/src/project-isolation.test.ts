@@ -91,7 +91,7 @@ const migrationNames = [
   '0069_external_link_record_idx',
   '0070_pipedrive_pipeline_skip',
   '0071_task_note_length',
-  '0074_lost_without_reason',
+  '0073_lost_without_reason',
 ]
 
 /**
@@ -246,7 +246,7 @@ const tablesOfMigration = [
   'known_device',
   // 0070_pipedrive_pipeline_skip
   'pipedrive_pipeline_skip',
-  // 0074_lost_without_reason
+  // 0073_lost_without_reason
   'project_setting',
 ]
 
@@ -470,7 +470,7 @@ describe('схема и изоляция проектов', () => {
         const down = await createMigrator(scratch).migrateTo('0021_webhook_events')
         expect(down.error).toBeUndefined()
         expect(down.results?.map((r) => [r.migrationName, r.direction, r.status])).toEqual([
-          ['0074_lost_without_reason', 'Down', 'Success'],
+          ['0073_lost_without_reason', 'Down', 'Success'],
           ['0071_task_note_length', 'Down', 'Success'],
           ['0070_pipedrive_pipeline_skip', 'Down', 'Success'],
           ['0069_external_link_record_idx', 'Down', 'Success'],
@@ -579,7 +579,7 @@ describe('схема и изоляция проектов', () => {
           ['0069_external_link_record_idx', 'Success'],
           ['0070_pipedrive_pipeline_skip', 'Success'],
           ['0071_task_note_length', 'Success'],
-          ['0074_lost_without_reason', 'Success'],
+          ['0073_lost_without_reason', 'Success'],
         ])
       } finally {
         await scratch.destroy()
@@ -3420,7 +3420,7 @@ describe('схема и изоляция проектов', () => {
           ['0069_external_link_record_idx', 'Success'],
           ['0070_pipedrive_pipeline_skip', 'Success'],
           ['0071_task_note_length', 'Success'],
-          ['0074_lost_without_reason', 'Success'],
+          ['0073_lost_without_reason', 'Success'],
         ])
         const { rows } = await sql<{
           pipedrive_mirror: boolean

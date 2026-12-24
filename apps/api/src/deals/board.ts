@@ -587,7 +587,7 @@ const DEAL_SORT_SPECS: Record<Exclude<SortableColumn<'deals'>, 'nextTask'>, Deal
   wonAt: timeSpec('deal.won_at', true),
   lostAt: timeSpec('deal.lost_at', true),
   // Причина из справочника — по названию, свободная (тикет crm-pipedrive-look/47) — по тексту:
-  // у проигранной сделки не больше одной из них (0074_lost_without_reason); без причины — null.
+  // у проигранной сделки не больше одной из них (0073_lost_without_reason); без причины — null.
   lostReason: textSpec(
     sql`coalesce(
       (select r.name from lost_reason r where r.id = deal.lost_reason_id),

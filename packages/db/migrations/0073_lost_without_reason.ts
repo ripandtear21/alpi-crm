@@ -60,7 +60,7 @@ export async function down(db: Kysely<unknown>): Promise<void> {
   const without = rows[0]?.n ?? 0
   if (without > 0) {
     throw new Error(
-      `откат 0074_lost_without_reason невозможен: проигранных сделок без причины — ${without}. Укажите им причину или откройте их заново; данные не изменены.`,
+      `откат 0073_lost_without_reason невозможен: проигранных сделок без причины — ${without}. Укажите им причину или откройте их заново; данные не изменены.`,
     )
   }
   await sql`drop table project_setting`.execute(db)

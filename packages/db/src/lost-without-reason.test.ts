@@ -6,17 +6,17 @@ import { createMigrator, migrateToLatest } from './migrate.ts'
 import { createProject, withProject } from './project.ts'
 import { startTestDatabase, type TestDatabase } from './testing/index.ts'
 
-// Проигрыш без причины (тикет crm-deals/25, миграция 0074_lost_without_reason): прежние сделки не
+// Проигрыш без причины (тикет crm-deals/25, миграция 0073_lost_without_reason): прежние сделки не
 // меняются, проверка базы пускает проигранную без причины, откат с такой сделкой отказывает и
 // ничего не меняет; настройки проекта (project_setting) — только своего проекта. Названия —
 // выдуманные.
 
-// Последняя миграция перед 0074 в этой ветке: номера соседних тикетов сливаются отдельно.
-const MIGRATION = '0074_lost_without_reason'
+// Последняя миграция перед 0073 в этой ветке: номера соседних тикетов сливаются отдельно.
+const MIGRATION = '0073_lost_without_reason'
 const APP_USER = 'alpi_test_lost_without_reason'
 const CHECK_VIOLATION = '23514'
 
-describe('проигрыш без причины (0074_lost_without_reason)', () => {
+describe('проигрыш без причины (0073_lost_without_reason)', () => {
   let testDb: TestDatabase
   let owner: Kysely<Database>
   let app: Kysely<Database>

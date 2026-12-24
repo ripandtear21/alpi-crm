@@ -9,7 +9,7 @@ Kind: pr · Epic: crm-deals · Ticket: 25 · PR: - · Language: ru
 
 ## 2. База: причин не больше одной, настройки проекта — отдельная таблица
 
-Code: `packages/db/migrations/0074_lost_without_reason.ts:18-39` · key lines: 24, 31, 37
+Code: `packages/db/migrations/0073_lost_without_reason.ts:18-39` · key lines: 24, 31, 37
 ```ts
 export async function up(db: Kysely<unknown>): Promise<void> {
   await sql`
@@ -42,7 +42,7 @@ export async function up(db: Kysely<unknown>): Promise<void> {
 
 ## 3. Откат отказывает, пока есть сделки без причины
 
-Code: `packages/db/migrations/0074_lost_without_reason.ts:52-66` · key lines: 55, 61
+Code: `packages/db/migrations/0073_lost_without_reason.ts:52-66` · key lines: 55, 61
 ```ts
 export async function down(db: Kysely<unknown>): Promise<void> {
   // Без записи в сделки до конца миграции: иначе сделка без причины могла бы появиться после
@@ -55,7 +55,7 @@ export async function down(db: Kysely<unknown>): Promise<void> {
   const without = rows[0]?.n ?? 0
   if (without > 0) {
     throw new Error(
-      `откат 0074_lost_without_reason невозможен: проигранных сделок без причины — ${without}. Укажите им причину или откройте их заново; данные не изменены.`,
+      `откат 0073_lost_without_reason невозможен: проигранных сделок без причины — ${without}. Укажите им причину или откройте их заново; данные не изменены.`,
     )
   }
   await sql`drop table project_setting`.execute(db)
@@ -170,4 +170,4 @@ Code: `apps/web/src/routes/deals/lost-dialog.tsx:99-111` · key lines: 99, 106
    - Строки: `apps/api/src/deals/deals.ts:972-986`
 3. Почему требование проверяет API, а не база?
    - Ответ: база знает только верхний предел — не больше одной причины. Настройка не действует на уже проигранные сделки и на загрузку из Pipedrive, а проверка таблицы сработала бы и для них.
-   - Строки: `packages/db/migrations/0074_lost_without_reason.ts:18-39`
+   - Строки: `packages/db/migrations/0073_lost_without_reason.ts:18-39`
