@@ -1,6 +1,7 @@
 import type { Database } from '@alpi/db'
 import { type FieldEntity, fieldGroupAccess, fieldGroupAccessRank } from '@alpi/shared'
-import type { Transaction } from 'kysely'
+import { sql, type Transaction } from 'kysely'
+import { listGroups } from '../fields/groups.ts'
 import { effectivePermissions } from '../roles/access.ts'
 
 // Группы полей как в Pipedrive (тикет crm-pipedrive-sync/34; решение владельца 2026-12-24, пункт 9).
@@ -14,8 +15,8 @@ import { effectivePermissions } from '../roles/access.ts'
 //   PIPEDRIVE_FIELD_GROUP; итог загрузки и пробный прогон называют такие поля.
 // - Группа ставится только новому полю (fields.ts): поле, которое человек перенёс, остаётся на месте.
 // - Группу в CRM переименовали — новые поля идут в неё, вторая не создаётся: groupsForNewFields.
-// - Права ролей загрузка не меняет. Роли, которой ограничили группу «Pipedrive», новое поле в
-//   другой группе стало бы доступнее, поэтому оно остаётся в «Pipedrive» (`restricted`).
+// - Права ролей загрузка не меняет. Роли, которой ограничили «Pipedrive» или все группы записи,
+//   новое поле в своей группе стало бы доступнее, поэтому оно остаётся в уже имеющейся (`restricted`).
 
 /** Группа для полей, которых нет в таблице. */
 export const PIPEDRIVE_FIELD_GROUP = 'Pipedrive'
@@ -232,120 +233,100 @@ export function tableGroup(
   table: FieldGroupTable = FIELD_GROUPS,
 ): string | null {
   const name = sameName(field.name)
-  const found = Object.entries(table[entity]).flatMap(([group, types]) =>
-    Object.hasOwn(types, field.type)
-      ? (types[field.type] ?? []).filter((n) => n === name).map(() => group)
-      : [],
-  )
-  return found.length === 1 ? (found[0] ?? null) : null
-}
-
-interface NamedField {
-  key: string
-  name: string
-  type: string
+  const [group, ...others] = Object.entries(table[entity])
+    .filter(([, types]) =>
+      Object.entries(types).some(([type, names]) => type === field.type && names.includes(name)),
+    )
+    .map(([found]) => found)
+  return group !== undefined && others.length === 0 ? group : null
 }
 
 /** Группы новых полей: ключ поля Pipedrive → id группы CRM. */
-export interface NewFieldGroups {
+interface NewFieldGroups {
   groupOf: ReadonlyMap<string, string>
-  /** Поля, оставленные в «Pipedrive»: в своей группе они стали бы доступнее роли. */
+  /** Поля, оставленные не в своей группе: в ней они стали бы доступнее роли. */
   restricted: string[]
 }
 
+/** Группа, которой ещё нет: записей о ней в правах ролей нет, доступ — как у новой. */
+const NEW_GROUP = ''
+
 /**
  * Группы для полей `fresh`, которые сейчас заведёт синхронизация; недостающие создаёт — в порядке
- * таблицы, «Pipedrive» последней. `placed` — поля, уже связанные с CRM, и их группы.
+ * таблицы, «Pipedrive» последней.
  *
- * Группа ищется по названию. Такой нет — возможно, её переименовали: берётся группа, где сейчас
- * больше всего её полей, кроме других групп таблицы и «Pipedrive» (в проекте, загруженном до тикета
- * 34, все поля лежат там). Новая группа с прежним названием открыла бы поле роли, которой закрыли
+ * Группа ищется по названию, а если такой нет — по прежнему названию из журнала проекта: её
+ * переименовали. Вторая группа с прежним названием открыла бы поле роли, которой закрыли
  * переименованную.
+ *
+ * Новое поле не доступнее роли, чем «Pipedrive», а если её нет — чем самая открытая из имеющихся
+ * групп: закрыли все — открытая новая группа показала бы поле. Иначе поле ложится в имеющуюся
+ * группу, самую закрытую для ролей, которым ограничены все; при равенстве — в «Pipedrive».
  */
 export async function groupsForNewFields(
   trx: Transaction<Database>,
   projectId: string,
   entity: FieldEntity,
-  fresh: readonly NamedField[],
-  placed: readonly (NamedField & { groupId: string })[],
+  fresh: readonly { key: string; name: string; type: string }[],
 ): Promise<NewFieldGroups> {
   const groupOf = new Map<string, string>()
   const restricted: string[] = []
   if (fresh.length === 0) return { groupOf, restricted }
-  const rows = await trx
-    .selectFrom('field_group')
-    .select(['id', 'name_uk', 'position'])
-    .where('entity', '=', entity)
-    .orderBy('position')
-    .orderBy('created_at')
-    .orderBy('id')
+  const groups = await listGroups(trx, entity)
+  const renames = await trx
+    .selectFrom('audit_log')
+    .select(['entity_id', sql<string | null>`details -> 'before' ->> 'nameUk'`.as('before')])
+    .where('action', '=', 'field_group.updated')
+    .where('entity_type', '=', 'field_group')
     .execute()
-  const names = [...Object.keys(FIELD_GROUPS[entity]), PIPEDRIVE_FIELD_GROUP]
-  const nameOf = (field: NamedField) => tableGroup(entity, field) ?? PIPEDRIVE_FIELD_GROUP
-
-  const find = (name: string, except?: string): string | undefined => {
-    const named = rows.find((row) => row.name_uk === name)
-    if (named) return named.id
-    const own = placed.filter((field) => nameOf(field) === name)
-    let renamed: { id: string; fields: number } | undefined
-    for (const { id, name_uk } of rows) {
-      if (id === except || names.includes(name_uk)) continue
-      const fields = own.filter((field) => field.groupId === id).length
-      if (fields > (renamed?.fields ?? 0)) renamed = { id, fields }
-    }
-    return renamed?.id
-  }
+  const find = (name: string) =>
+    groups.find((g) => g.nameUk === name) ??
+    groups.find((g) => renames.some((r) => r.entity_id === g.id && r.before === name))
   const common = find(PIPEDRIVE_FIELD_GROUP)
-  const existing = new Map<string, string>()
-  for (const name of names) {
-    const id = name === PIPEDRIVE_FIELD_GROUP ? common : find(name, common)
-    if (id) existing.set(name, id)
-  }
 
-  const roles = common
-    ? (await trx.selectFrom('role').select(['is_admin', 'permissions']).execute()).map(
-        effectivePermissions,
-      )
-    : []
-  /** Есть роль, у которой к группе `name` доступ больше, чем к «Pipedrive». */
-  const opens = (name: string) =>
-    roles.some((permissions) => {
-      const rank = (id: string) =>
-        fieldGroupAccessRank(fieldGroupAccess(permissions, { id, entity }))
-      // Группы ещё нет — доступ, с которым она появится: без записи в правах роли.
-      return rank(existing.get(name) ?? '') > rank(common ?? '')
-    })
+  // Групп ещё нет — ограничивать нечего: первая загрузка.
+  const rows =
+    groups.length === 0
+      ? []
+      : await trx.selectFrom('role').select(['is_admin', 'permissions']).execute()
+  const roles = rows.map((row) => {
+    const permissions = effectivePermissions(row)
+    const access = (id: string) =>
+      fieldGroupAccessRank(fieldGroupAccess(permissions, { id, entity }))
+    const most = Math.max(...groups.map((g) => access(g.id)))
+    return {
+      access,
+      limit: common ? access(common.id) : most,
+      allRestricted: most < access(NEW_GROUP),
+    }
+  })
+  const fits = (id: string) => roles.every((role) => role.access(id) <= role.limit)
+  const openness = (id: string) =>
+    roles.reduce((sum, role) => sum + (role.allRestricted ? role.access(id) : 0), 0)
+  const [holder] = [...(common ? [common] : []), ...groups]
+    .filter((g) => fits(g.id))
+    .sort((a, b) => openness(a.id) - openness(b.id))
 
-  const wanted = new Map<string, string>()
-  const closed = new Map(names.map((name) => [name, common !== undefined && opens(name)]))
-  for (const field of fresh) {
-    const name = nameOf(field)
-    if (closed.get(name)) restricted.push(field.key)
-    wanted.set(field.key, closed.get(name) ? PIPEDRIVE_FIELD_GROUP : name)
-  }
-
-  const used = new Set(wanted.values())
-  const missing = names.filter((name) => used.has(name) && !existing.has(name))
-  if (missing.length > 0) {
-    const last = Math.max(0, ...rows.map((row) => row.position))
-    const created = await trx
-      .insertInto('field_group')
-      .values(
-        missing.map((name, i) => ({
-          project_id: projectId,
-          entity,
-          name_uk: name,
-          position: last + i + 1,
-        })),
-      )
-      .returning(['id', 'name_uk'])
-      .execute()
-    for (const row of created) existing.set(row.name_uk, row.id)
-  }
-  for (const [key, name] of wanted) {
-    const id = existing.get(name)
-    if (id === undefined) throw new Error(`группа полей «${name}» не создана`)
-    groupOf.set(key, id)
+  let position = Math.max(0, ...groups.map((g) => g.position))
+  for (const name of [...Object.keys(FIELD_GROUPS[entity]), PIPEDRIVE_FIELD_GROUP]) {
+    const fields = fresh.filter((f) => (tableGroup(entity, f) ?? PIPEDRIVE_FIELD_GROUP) === name)
+    if (fields.length === 0) continue
+    const found = find(name)
+    let id = found?.id
+    if (holder && !fits(found?.id ?? NEW_GROUP)) {
+      id = holder.id
+      restricted.push(...fields.map((f) => f.key))
+    }
+    if (id === undefined) {
+      position += 1
+      const created = await trx
+        .insertInto('field_group')
+        .values({ project_id: projectId, entity, name_uk: name, position })
+        .returning('id')
+        .executeTakeFirstOrThrow()
+      id = created.id
+    }
+    for (const { key } of fields) groupOf.set(key, id)
   }
   return { groupOf, restricted }
 }

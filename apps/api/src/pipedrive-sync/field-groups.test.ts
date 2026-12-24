@@ -145,10 +145,10 @@ describe('группы новых полей', () => {
     expect(res.status, `${method} ${path}: ${text}`).toBeLessThan(300)
     return (text ? JSON.parse(text) : undefined) as T
   }
-  const groupsOf = (who: SignedInUser, projectId: string) =>
-    api<FieldGroupSummary[]>(who, projectId, 'GET', '/v1/field-groups?entity=deal')
-  const fieldsOf = (who: SignedInUser, projectId: string) =>
-    api<FieldDefinitionSummary[]>(who, projectId, 'GET', '/v1/fields?entity=deal')
+  const groupsOf = (who: SignedInUser, projectId: string, entity: Entity = 'deal') =>
+    api<FieldGroupSummary[]>(who, projectId, 'GET', `/v1/field-groups?entity=${entity}`)
+  const fieldsOf = (who: SignedInUser, projectId: string, entity: Entity = 'deal') =>
+    api<FieldDefinitionSummary[]>(who, projectId, 'GET', `/v1/fields?entity=${entity}`)
   const groupId = async (projectId: string, name: string) =>
     (await groupsOf(admin, projectId)).find((g) => g.nameUk === name)?.id ?? ''
   /** Администратор переносит поле `name` в группу `group`. */
@@ -158,6 +158,9 @@ describe('группы новых полей', () => {
       groupId: await groupId(projectId, group),
     })
   }
+  /** Администратор переименовывает группу `from`. */
+  const rename = async (projectId: string, from: string, nameUk: string) =>
+    api(admin, projectId, 'PUT', `/v1/field-groups/${await groupId(projectId, from)}`, { nameUk })
   /** Участник проекта с ролью менеджера, у которой доступ к группам — `fieldGroups`. */
   async function memberWith(projectId: string, fieldGroups: Record<string, 'read' | 'hidden'>) {
     const user = await h.signIn()
@@ -325,30 +328,171 @@ describe('группы новых полей', () => {
     'права: «Pipedrive» ограничена роли (%s) — новое поле остаётся в «Pipedrive» и не становится доступнее',
     async (access) => {
       const id = await project(`Групи, обмежено ${access}`)
-      const old = [field('Колір авто', 'varchar'), field('Score', 'double')]
+      const old = [
+        field('Колір авто', 'varchar'),
+        field('Score', 'double'),
+        field('Bitrix ID', 'double'),
+      ]
       await sync(id, 'deal', old)
       const common = await groupId(id, 'Pipedrive')
       const member = await memberWith(id, {
         [common]: access,
         [await groupId(id, 'Franch AI')]: 'hidden',
       })
-      // «Метки» ещё нет; «Franch AI» закрыта роли не меньше, чем «Pipedrive».
+      // «Метки» ещё нет; «Franch AI» закрыта роли не меньше, чем «Pipedrive»; «Разное» открыта.
       const [form, city] = [field('Форма', 'text'), field('Город', 'varchar')]
       const report = await sync(id, 'deal', [...old, form, city])
       expect(report.groupRestricted).toEqual([form.key])
       expect(await layout(id)).toEqual([
         ['Franch AI', ['Score', 'Город']],
+        ['Разное', ['Bitrix ID']],
         ['Pipedrive', ['Колір авто', 'Форма']],
       ])
       const seen = (await fieldsOf(member, id)).map((f) => f.nameUk).sort()
-      expect(seen).toEqual(access === 'hidden' ? [] : ['Колір авто', 'Форма'])
+      expect(seen).toEqual(['Bitrix ID', ...(access === 'hidden' ? [] : ['Колір авто', 'Форма'])])
 
       // Группу переименовали: права роли на неё те же, и новое поле по-прежнему под ними.
       await api(admin, id, 'PUT', `/v1/field-groups/${common}`, { nameUk: 'Інше' })
       const url = field('URL', 'text')
       const renamed = await sync(id, 'deal', [...old, form, city, url])
       expect(renamed.groupRestricted).toEqual([url.key])
-      expect((await layout(id))[1]).toEqual(['Інше', ['Колір авто', 'Форма', 'URL']])
+      expect((await layout(id))[2]).toEqual(['Інше', ['Колір авто', 'Форма', 'URL']])
     },
   )
+
+  it.each(
+    (['hidden', 'read'] as const).flatMap((access) => [
+      {
+        access,
+        entity: 'deal' as const,
+        old: [field('Форма', 'text'), field('Score', 'double')],
+        fresh: field('Девайс', 'varchar'),
+        groups: ['Franch AI', 'Метки'],
+      },
+      {
+        access,
+        entity: 'organization' as const,
+        old: [field('VIP', 'enum')],
+        fresh: field('rs_utm_term', 'varchar'),
+        groups: ['Компания'],
+      },
+    ]),
+  )(
+    'права: роли ограничены все группы ($entity, $access), «Pipedrive» нет — новые поля в уже имеющейся группе',
+    async ({ access, entity, old, fresh, groups }) => {
+      const id = await project(`Групи, закрито все ${entity} ${access}`)
+      await sync(id, entity, old)
+      const ids = (await groupsOf(admin, id, entity)).map((g) => g.id)
+      const member = await memberWith(id, Object.fromEntries(ids.map((g) => [g, access])))
+      const strange = field('Розмір', 'varchar')
+      const report = await sync(id, entity, [...old, fresh, strange])
+      expect(report.created).toHaveLength(2)
+      expect(report.groupRestricted).toEqual([fresh.key, strange.key])
+      expect((await layout(id, entity)).map(([name]) => name)).toEqual(groups)
+      expect((await groupsOf(member, id, entity)).map((g) => g.id)).toEqual(
+        access === 'hidden' ? [] : ids,
+      )
+      expect(await fieldsOf(member, id, entity)).toHaveLength(
+        access === 'hidden' ? 0 : old.length + 2,
+      )
+    },
+  )
+
+  it('права: у ролей закрыты разные группы — поле в самой закрытой для них; открыта хоть одна — своя группа', async () => {
+    const id = await project('Групи, різні ролі')
+    const old = [field('Score', 'double'), field('Форма', 'text')]
+    await sync(id, 'deal', old)
+    const [franch, tags] = [await groupId(id, 'Franch AI'), await groupId(id, 'Метки')]
+    await memberWith(id, {})
+    await memberWith(id, { [tags]: 'hidden' })
+    const device = field('Девайс', 'varchar')
+    expect((await sync(id, 'deal', [...old, device])).groupRestricted).toEqual([])
+    const course = await groupId(id, 'Курс')
+    expect(course).not.toBe('')
+
+    await memberWith(id, { [franch]: 'read', [tags]: 'read', [course]: 'hidden' })
+    const reader = await memberWith(id, { [franch]: 'read', [tags]: 'hidden', [course]: 'hidden' })
+    const [other, strange] = [field('Bitrix ID', 'double'), field('Розмір', 'varchar')]
+    const report = await sync(id, 'deal', [...old, device, other, strange])
+    expect(report.groupRestricted).toEqual([other.key, strange.key])
+    expect(await layout(id)).toEqual([
+      ['Franch AI', ['Score']],
+      ['Метки', ['Форма']],
+      ['Курс', ['Девайс', 'Bitrix ID', 'Розмір']],
+    ])
+    expect((await fieldsOf(reader, id)).map((f) => f.nameUk)).toEqual(['Score'])
+  })
+
+  it('права: ограничены все группы и есть «Pipedrive» — новое поле в самой закрытой', async () => {
+    const id = await project('Групи, закрито з Pipedrive')
+    const old = [field('Score', 'double'), field('Колір авто', 'varchar')]
+    await sync(id, 'deal', old)
+    await memberWith(id, {
+      [await groupId(id, 'Franch AI')]: 'hidden',
+      [await groupId(id, 'Pipedrive')]: 'read',
+    })
+    const [form, strange] = [field('Форма', 'text'), field('Розмір', 'varchar')]
+    const report = await sync(id, 'deal', [...old, form, strange])
+    expect(report.groupRestricted).toEqual([form.key])
+    expect(await layout(id)).toEqual([
+      ['Franch AI', ['Score', 'Форма']],
+      ['Pipedrive', ['Колір авто', 'Розмір']],
+    ])
+
+    // Другой роли «Pipedrive» ограничена, а «Franch AI» открыта: туда поле уже нельзя.
+    await memberWith(id, { [await groupId(id, 'Pipedrive')]: 'read' })
+    const url = field('URL', 'text')
+    const next = await sync(id, 'deal', [...old, form, strange, url])
+    expect(next.groupRestricted).toEqual([url.key])
+    expect((await layout(id))[1]).toEqual(['Pipedrive', ['Колір авто', 'Розмір', 'URL']])
+  })
+
+  it('переименованная «Pipedrive» без полей без пары находится, вторая не создаётся', async () => {
+    const id = await project('Групи, Pipedrive інакше')
+    const old = [field('Форма', 'text'), field('Колір авто', 'varchar')]
+    await sync(id, 'deal', old)
+    await move(id, 'Колір авто', 'Метки')
+    await rename(id, 'Pipedrive', 'Інше')
+    const fields = [...old, field('Розмір', 'varchar')]
+    await sync(id, 'deal', fields)
+    expect(await layout(id)).toEqual([
+      ['Метки', ['Форма', 'Колір авто']],
+      ['Інше', ['Розмір']],
+    ])
+    // Второе переименование: прежнее название — в журнале.
+    await rename(id, 'Інше', 'Решта')
+    await sync(id, 'deal', [...fields, field('Вага', 'varchar')])
+    expect((await layout(id))[1]).toEqual(['Решта', ['Розмір', 'Вага']])
+  })
+
+  it('загруженный до тикета проект с переименованной «Pipedrive»: новые поля — в своих группах и в ней', async () => {
+    const id = await project('Групи, раніше інакше')
+    const old = [field('Форма', 'text'), field('URL', 'text')]
+    await sync(id, 'deal', old)
+    await h.owner
+      .updateTable('field_group')
+      .set({ name_uk: PIPEDRIVE_FIELD_GROUP })
+      .where('project_id', '=', id)
+      .execute()
+    await rename(id, 'Pipedrive', 'Інше')
+    await sync(id, 'deal', [...old, field('fbp', 'text'), field('Розмір', 'varchar')])
+    expect(await layout(id)).toEqual([
+      ['Інше', ['Форма', 'URL', 'Розмір']],
+      ['Метки', ['fbp']],
+    ])
+  })
+
+  it('«Pipedrive» не занимает переименованную группу таблицы', async () => {
+    const id = await project('Групи, чужа')
+    const form = field('Форма', 'text')
+    await sync(id, 'deal', [form])
+    await rename(id, 'Метки', 'Маркетинг')
+    // В Pipedrive поле переименовали: пары у него больше нет.
+    const renamed = { ...form, name: 'Форма заявки' }
+    await sync(id, 'deal', [renamed, field('Розмір', 'varchar'), field('URL', 'text')])
+    expect(await layout(id)).toEqual([
+      ['Маркетинг', ['Форма заявки', 'URL']],
+      ['Pipedrive', ['Розмір']],
+    ])
+  })
 })

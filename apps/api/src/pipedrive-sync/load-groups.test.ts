@@ -47,7 +47,7 @@ async function layout({ owner }: Base): Promise<string[]> {
   return rows.map((row) => row.line)
 }
 
-/** То, что администратор делает в настройках полей проекта ALPI. */
+/** То, что администратор делает в настройках полей проекта ALPI; переименование — и в журнале. */
 async function arrange({ owner }: Base) {
   await sql`
     update field_definition f set group_id = g.id
@@ -56,8 +56,15 @@ async function arrange({ owner }: Base) {
       and l.entity_type = 'field' and l.entity_id = f.id::text and l.external_id = ${LINK}
   `.execute(owner)
   await sql`
-    update field_group g set name_uk = 'Мітки заявок'
-    from project p where p.id = g.project_id and p.code = 'alpi' and g.name_uk = 'Метки'
+    with renamed as (
+      update field_group g set name_uk = 'Мітки заявок'
+      from project p where p.id = g.project_id and p.code = 'alpi' and g.name_uk = 'Метки'
+      returning g.id, g.project_id
+    )
+    insert into audit_log (project_id, action, entity_type, entity_id, details)
+    select project_id, 'field_group.updated', 'field_group', id::text,
+      '{"before": {"nameUk": "Метки"}, "after": {"nameUk": "Мітки заявок"}}'::jsonb
+    from renamed
   `.execute(owner)
 }
 

@@ -85,6 +85,11 @@ export function isPurchaseField(entity: FieldEntity, name: string): boolean {
   return entity === 'deal' && PURCHASE_FIELDS.some((n) => n === name.trim())
 }
 
+/** Заводится ли поле Pipedrive полем CRM: тип в CRM есть, и это не поле брони или пакета. */
+export function becomesField(entity: FieldEntity, pd: { name: string; type: string }): boolean {
+  return crmFieldType(pd.type) !== null && !isPurchaseField(entity, pd.name)
+}
+
 /** Проблема: значению поля нет места в CRM. */
 export const UNMAPPED_FIELD = 'UNMAPPED_FIELD'
 /** Проблема: связанного поля больше нет в Pipedrive; в CRM поле остаётся. */
@@ -228,7 +233,7 @@ export interface FieldSyncReport {
   retyped: string[]
   /** Поля с данными в проекте, которым нет типа в CRM (UNMAPPED_FIELD). */
   unmapped: string[]
-  /** Новые поля, оставленные в группе «Pipedrive» из-за прав роли (field-groups.ts). */
+  /** Новые поля, оставленные не в своей группе из-за прав роли (field-groups.ts). */
   groupRestricted: string[]
 }
 
@@ -267,7 +272,7 @@ export async function syncProjectFields(
         ? []
         : await trx
             .selectFrom('field_definition')
-            .select(['id', 'code', 'type', 'name_uk', 'position', 'is_important', 'group_id'])
+            .select(['id', 'code', 'type', 'name_uk', 'position', 'is_important'])
             .where('entity', '=', entity)
             .where('id', 'in', linkedIdsSet)
             .execute()
@@ -284,20 +289,12 @@ export async function syncProjectFields(
       ).map((r) => r.code),
     )
     const crmField = (pd: PdField) => crmById.get(fieldLinks.get(pd.key) ?? '')
-    const isNew = (pd: PdField) =>
-      !crmField(pd) &&
-      filled.has(pd.key) &&
-      !isPurchaseField(entity, pd.name) &&
-      crmFieldType(pd.type) !== null
+    const isNew = (pd: PdField) => !crmField(pd) && filled.has(pd.key) && becomesField(entity, pd)
     const { groupOf, restricted } = await groupsForNewFields(
       trx,
       projectId,
       entity,
       fields.filter(isNew),
-      fields.flatMap((pd) => {
-        const groupId = crmField(pd)?.group_id
-        return groupId ? [{ ...pd, groupId }] : []
-      }),
     )
     report.groupRestricted = restricted
 

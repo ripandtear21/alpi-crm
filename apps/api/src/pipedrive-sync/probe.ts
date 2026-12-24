@@ -55,7 +55,7 @@ import {
   PIPEDRIVE_FIELD_GROUP,
   tableGroup,
 } from './field-groups.ts'
-import { crmFieldType, isPurchaseField } from './fields.ts'
+import { becomesField, crmFieldType } from './fields.ts'
 import { pdLabelIds } from './labels.ts'
 import type { PipedriveRoute } from './routes.ts'
 import { TASK_FIELDS_PATH, taskPriorities } from './task-priority.ts'
@@ -1552,14 +1552,14 @@ interface FieldGroupStat {
   groups: { name: string; fields: FieldStat[] }[]
   /** Поля «Pipedrive»: в таблице групп строки нет или подходят две. */
   unpaired: FieldStat[]
-  /** Поля, которые загрузка полями не заводит: брони и пакетов, с типом, которого нет в CRM. */
-  notFields: FieldStat[]
+  /** Поля, которые загрузка не заводит: их типа нет в CRM. Бронь и пакеты — в своём разделе. */
+  untyped: FieldStat[]
 }
 
 const filledCount = (f: FieldStat) => [...f.nonEmpty.values()].reduce((s, n) => s + n, 0)
 
 /** Поля по группам, как их разложит загрузка. Поля не прочитаны — записи нет в списке. */
-export function fieldGroupStats(result: ProbeResult): FieldGroupStat[] {
+function fieldGroupStats(result: ProbeResult): FieldGroupStat[] {
   const read: [FieldEntity, FieldStat[] | undefined][] = [
     ['deal', result.dealFields],
     ['contact', result.personFields],
@@ -1567,9 +1567,7 @@ export function fieldGroupStats(result: ProbeResult): FieldGroupStat[] {
   ]
   return read.flatMap(([entity, all]) => {
     if (!all) return []
-    const isField = (f: FieldStat) =>
-      crmFieldType(f.type) !== null && !isPurchaseField(entity, f.name)
-    const fields = all.filter(isField)
+    const fields = all.filter((f) => becomesField(entity, f))
     const unpaired = fields.filter((f) => tableGroup(entity, f) === null)
     const groups = Object.keys(FIELD_GROUPS[entity]).map((name) => ({
       name,
@@ -1581,7 +1579,7 @@ export function fieldGroupStats(result: ProbeResult): FieldGroupStat[] {
         entity,
         groups: groups.filter((g) => g.fields.length > 0),
         unpaired,
-        notFields: all.filter((f) => !isField(f)),
+        untyped: all.filter((f) => crmFieldType(f.type) === null),
       },
     ]
   })
@@ -1642,7 +1640,7 @@ function fieldGroupSection(result: ProbeResult): string[] {
     `Без пары в таблице групп (строки нет или подходят две), лягут в «${PIPEDRIVE_FIELD_GROUP}»`,
     (s) => s.unpaired,
   )
-  table('Не заводятся полями (брони и пакетов, с типом, которого нет в CRM)', (s) => s.notFields)
+  table('Не заводятся полями: их типа нет в CRM', (s) => s.untyped)
   return [...lines, '']
 }
 
@@ -1793,8 +1791,7 @@ export function renderProbeReport(result: ProbeResult): string {
       '|---|---|---|',
     )
     for (const f of fields) {
-      const total = [...f.nonEmpty.values()].reduce((s, n) => s + n, 0)
-      lines.push(`| ${cell(f.name)} | ${cell(f.type)} | ${total} |`)
+      lines.push(`| ${cell(f.name)} | ${cell(f.type)} | ${filledCount(f)} |`)
     }
     lines.push('')
   }

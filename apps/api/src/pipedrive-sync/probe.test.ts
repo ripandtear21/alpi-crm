@@ -127,7 +127,17 @@ describe('пробный прогон', () => {
   })
 
   it('раскладывает поля по группам таблицы: группа, число полей, поля без пары (тикет 34)', async () => {
-    const { report, summary } = await probe()
+    const strange = {
+      field_code: '9'.repeat(40),
+      field_name: 'Невідоме',
+      field_type: 'picture',
+      is_custom_field: true,
+    }
+    const { report, summary } = await probeWith(async (path, real) =>
+      path === '/api/v2/dealFields'
+        ? editData(await real(), (fields) => [...fields, strange])
+        : undefined,
+    )
     expect(summary).toContain('Группы полей, сделка: Вебинар 1, Pipedrive 2')
     expect(summary).toContain('Группы полей, контакт: Pipedrive 1')
     expect(summary).toContain('Группы полей, организация: Pipedrive 1')
@@ -139,9 +149,10 @@ describe('пробный прогон', () => {
     expect(report).toContain('| сделка | Pipedrive | 2 | 1 | Страница оплаты, Місто клієнта |')
     expect(report).toContain('лягут в «Pipedrive»: 4.')
     expect(report).toContain(`| сделка | Місто клієнта | varchar | \`${FIELD_KEYS.city}\` | 1 |`)
-    // Поля брони и пакетов полями не заводятся: группы у них нет.
-    expect(report).toContain('с типом, которого нет в CRM): 4.')
-    expect(report).toContain(`| сделка | Пакет | enum | \`${FIELD_KEYS.package}\` | 2 |`)
+    expect(report).toContain('Не заводятся полями: их типа нет в CRM: 1.')
+    expect(report).toContain(`| сделка | Невідоме | picture | \`${strange.field_code}\` | 0 |`)
+    // Поля брони и пакетов полями не заводятся: группы у них нет, а раздел свой.
+    expect(report).not.toContain('| сделка | Пакет |')
   })
 
   it('читает начало changelog на сделках разных лет — имена полей без значений', async () => {
