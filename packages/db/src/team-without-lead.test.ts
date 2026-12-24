@@ -55,11 +55,10 @@ describe('команда без тимлида (0076_team_without_lead)', () => 
         .values({ project_id: project, name: 'Північ', lead_user_id: 'lead' })
         .returning('id')
         .executeTakeFirstOrThrow()
-      await trx
-        .updateTable('project_member')
-        .set({ team_id: id })
-        .where('user_id', 'in', ['lead', 'manager'])
-        .execute()
+      // Состав до 0082_several_teams — столбцом.
+      await sql`update project_member set team_id = ${id} where user_id in ('lead', 'manager')`.execute(
+        trx,
+      )
     })
   })
 
@@ -71,7 +70,13 @@ describe('команда без тимлида (0076_team_without_lead)', () => 
   const up = () => createMigrator(db).migrateTo(MIGRATION)
   const down = () => createMigrator(db).migrateTo(BEFORE)
   const teams = () => db.selectFrom('team').selectAll().orderBy('id').execute()
-  const members = () => db.selectFrom('project_member').selectAll().orderBy('user_id').execute()
+  const members = () =>
+    db
+      .selectFrom('project_member')
+      .selectAll()
+      .select(sql<string | null>`team_id`.as('team_id'))
+      .orderBy('user_id')
+      .execute()
   const disable = (user: string, disabled = true) =>
     db
       .updateTable('project_member')

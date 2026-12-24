@@ -109,10 +109,8 @@ describe('«Обране» и закреплённые фильтры', () => {
         .returning('id')
         .executeTakeFirstOrThrow()
       await trx
-        .updateTable('project_member')
-        .set({ team_id: team.id })
-        .where('project_id', '=', projectA)
-        .where('user_id', '=', head.id)
+        .insertInto('team_member')
+        .values({ project_id: projectA, team_id: team.id, user_id: head.id })
         .execute()
       return team.id
     })

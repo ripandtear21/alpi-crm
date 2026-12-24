@@ -94,6 +94,51 @@
   margin-top: var(--s-1);
 }
 
+/* Команды участника: по одной в строке, длинное название переносится внутри столбца. */
+.members__teams {
+  display: grid;
+  gap: var(--s-1);
+  min-width: 9rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  overflow-wrap: anywhere;
+}
+
+/* Предупреждение перед ещё одной командой — отдельной строкой и в форме. */
+.members__several-teams {
+  flex-basis: 100%;
+  margin: 0;
+}
+
+.member-teams__list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-2) var(--s-4);
+  flex-basis: 100%;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.member-teams__list legend {
+  margin-bottom: var(--s-2);
+  font-size: var(--fs-body);
+  font-weight: 500;
+}
+
+.member-teams .member-teams__list {
+  flex-direction: column;
+  margin-bottom: var(--s-4);
+}
+
+/* Что выбирают, уже сказано в заголовке окна. */
+.member-teams .member-teams__list legend {
+  position: absolute;
+  clip-path: inset(50%);
+}
+
 /* Диалог передачи записей: рамку, затемнение и заголовок даёт общий Dialog (ui/dialog.tsx). */
 .transfer-dialog .ui-dialog__title {
   overflow-wrap: anywhere;

@@ -370,6 +370,7 @@ function member(userId: string, name: string): MemberSummary {
     name,
     roleId: 'role-1',
     teamId: null,
+    teamIds: [],
     acceptsNewDeals: true,
     disabled: false,
   }

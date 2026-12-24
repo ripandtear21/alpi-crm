@@ -804,6 +804,7 @@ function BoardView({
           customFields={customFields}
           fieldLabels={nextTask.fieldLabels}
           visibilities={visibilities}
+          ownTeams={access.data?.teams ?? []}
           onSaved={(filter) => {
             setQuickKey((n) => n + 1)
             changeMenu({
@@ -984,6 +985,7 @@ function BoardView({
           onClose={() => setEditor(null)}
           saved={editor.saved}
           visibilities={visibilities}
+          ownTeams={access.data?.teams ?? []}
           onSave={saveFilter}
           onDelete={deleteFilter}
           userId={userId}

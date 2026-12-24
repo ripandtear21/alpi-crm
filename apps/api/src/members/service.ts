@@ -26,6 +26,7 @@ import {
 } from '../roles/guard.ts'
 import { inSavepoint, sqlState } from '../roles/roles.ts'
 import { lockActiveMember } from './active-member.ts'
+import { memberTeams, teamIdsOf } from './member-teams.ts'
 
 // Все изменения участников проекта — здесь (тикет crm-foundation/06): добавить существующего
 // пользователя, завести нового с временным паролем, назначить роль и команду, флаг «принимает
@@ -37,8 +38,12 @@ import { lockActiveMember } from './active-member.ts'
 // Каждая функция: блокирует строку участия цели, проверяет правила guard.ts (кто кого может
 // менять), пишет в точке сохранения. Правила, не зависящие от того, кто меняет (тимлид в своей
 // команде, тимлид не отключён, последний администратор), держит база
-// (packages/db/migrations/0004_roles.ts, 0006_teams.ts, 0076_team_without_lead.ts); её отказы
-// становятся 409.
+// (packages/db/migrations/0004_roles.ts, 0006_teams.ts, 0076_team_without_lead.ts,
+// 0082_several_teams.ts); её отказы становятся 409.
+//
+// Команд у участника может быть несколько (тикет crm-build/30). Состав меняется по одной паре
+// «команда — участник»: добавить и убрать (changeMemberTeams), а не «теперь команды такие» — два
+// администратора с открытым экраном не стирают правку друг друга.
 //
 // Порядок блокировок у всех: учётная запись, роль, команда, участники по id (lockTarget).
 
@@ -69,32 +74,28 @@ export function record(
   return audit.record(ctx.db, ctx.projectId, { ...event, actorId: ctx.actor.userId, ip: ctx.ip })
 }
 
-/** Название команды для журнала; null — без команды. */
-export async function teamName(
-  db: Kysely<Database>,
-  teamId: string | null,
-): Promise<string | null> {
-  if (teamId === null) return null
-  const row = await db.selectFrom('team').select('name').where('id', '=', teamId).executeTakeFirst()
-  return row?.name ?? null
-}
-
-/** Смена команды участника в журнал: было → стало (id и название). */
-export async function recordTeamChange(
+/** Добавление участника в команды и выход из них — в журнал: запись на каждую команду. */
+async function recordTeams(
   ctx: MemberContext,
   userId: string,
-  from: string | null,
-  to: string | null,
+  { added = [], removed = [] }: { added?: readonly string[]; removed?: readonly string[] },
 ): Promise<void> {
-  if (from === to) return
-  await record(ctx, {
-    action: 'member.team_changed',
-    entity: { type: 'user', id: userId },
-    details: {
-      before: { teamId: from, teamName: await teamName(ctx.db, from) },
-      after: { teamId: to, teamName: await teamName(ctx.db, to) },
-    },
-  })
+  const ids = [...added, ...removed]
+  if (ids.length === 0) return
+  const rows = await ctx.db
+    .selectFrom('team')
+    .select(['id', 'name'])
+    .where('id', 'in', ids)
+    .execute()
+  const names = new Map(rows.map((team) => [team.id, team.name]))
+  for (const teamId of ids) {
+    const team = { teamId, teamName: names.get(teamId) ?? null }
+    await record(ctx, {
+      action: added.includes(teamId) ? 'member.team_added' : 'member.team_removed',
+      entity: { type: 'user', id: userId },
+      details: added.includes(teamId) ? { after: team } : { before: team },
+    })
+  }
 }
 
 export type MemberErrorCode = RolesErrorCode | MembersErrorCode | GuardFailure
@@ -136,7 +137,7 @@ function noPermissions(): RolePermissions {
 
 /**
  * Ответ на отказ базы; другие ошибки пробрасываются (500). Имена ограничений — из
- * migrations/0001_project_isolation.ts и 0006_teams.ts.
+ * migrations/0001_project_isolation.ts, 0006_teams.ts и 0082_several_teams.ts.
  */
 export function dbRefusal(error: unknown): Outcome<never> {
   const constraint = (error as { constraint?: unknown }).constraint
@@ -147,11 +148,10 @@ export function dbRefusal(error: unknown): Outcome<never> {
       return refuse(409, 'TEAM_LEAD_DISABLED')
     case FOREIGN_KEY_VIOLATION:
       if (constraint === 'team_lead_in_team') return refuse(409, 'MEMBER_IS_TEAM_LEAD')
-      if (constraint === 'project_member_team_fkey') return refuse(404, 'TEAM_NOT_FOUND')
+      if (constraint === 'team_member_team_fkey') return refuse(404, 'TEAM_NOT_FOUND')
       break
     case UNIQUE_VIOLATION:
       if (constraint === 'team_project_id_name_key') return refuse(409, 'TEAM_NAME_TAKEN')
-      if (constraint === 'team_project_id_lead_user_id_key') return refuse(409, 'LEADS_OTHER_TEAM')
       if (constraint === 'project_member_project_id_user_id_key') {
         return refuse(409, 'MEMBER_EXISTS')
       }
@@ -258,7 +258,7 @@ export async function listMembers(
       'u.email',
       'u.name',
       'm.role_id',
-      'm.team_id',
+      teamIdsOf('m').as('team_ids'),
       'm.accepts_new_deals',
       'm.disabled_at',
       hasPassword('m.user_id').as('has_password'),
@@ -272,7 +272,8 @@ export async function listMembers(
     email: row.email,
     name: row.name,
     roleId: row.role_id,
-    teamId: row.team_id,
+    teamId: row.team_ids[0] ?? null,
+    teamIds: row.team_ids,
     acceptsNewDeals: row.accepts_new_deals,
     disabled: row.disabled_at !== null,
     hasPassword: Boolean(row.has_password),
@@ -285,11 +286,10 @@ async function memberSummary(db: Kysely<Database>, userId: string): Promise<Memb
   return member
 }
 
-/** Участник, которого меняют: роль, команда, отключён ли. */
+/** Участник, которого меняют: роль, отключён ли. */
 export interface LockedMember extends GuardTarget {
   roleId: string
   roleName: string
-  teamId: string | null
   disabled: boolean
 }
 
@@ -304,15 +304,7 @@ export async function lockMember(
     .innerJoin('role as r', (join) =>
       join.onRef('r.id', '=', 'm.role_id').onRef('r.project_id', '=', 'm.project_id'),
     )
-    .select([
-      'm.user_id',
-      'm.team_id',
-      'm.disabled_at',
-      'r.id',
-      'r.name',
-      'r.is_admin',
-      'r.permissions',
-    ])
+    .select(['m.user_id', 'm.disabled_at', 'r.id', 'r.name', 'r.is_admin', 'r.permissions'])
     .where('m.project_id', '=', projectId)
     .where('m.user_id', '=', userId)
     .forUpdate('m')
@@ -324,7 +316,6 @@ export async function lockMember(
     roleName: row.name,
     roleIsAdmin: row.is_admin,
     permissions: effectivePermissions(row),
-    teamId: row.team_id,
     disabled: row.disabled_at !== null,
   }
 }
@@ -342,37 +333,30 @@ export async function lockTarget(ctx: MemberContext, userId: string): Promise<Lo
   return target
 }
 
-/** Команда, которую ведёт `userId`; null — не тимлид. */
-export async function ledTeam(db: Kysely<Database>, userId: string): Promise<string | null> {
-  const row = await db
-    .selectFrom('team')
-    .select('id')
-    .where('lead_user_id', '=', userId)
-    .executeTakeFirst()
-  return row?.id ?? null
-}
-
 /**
- * Блокирует команду, которую ведёт `userId`, до его строки участия: отключение снимает его с
- * команды (триггер 0076_team_without_lead), а правка и удаление команды (teams/teams.ts) берут
- * блокировки в этом же порядке — команда, потом участник. null — не тимлид.
+ * Блокирует команды, которые ведёт `userId`, до его строки участия: отключение снимает его с
+ * команд (триггер 0076_team_without_lead), а правка и удаление команды (teams/teams.ts) берут
+ * блокировки в этом же порядке — команда, потом участник. Несколько команд — по порядку id. Пусто —
+ * не тимлид.
  */
-export async function lockLedTeam(
+export async function lockLedTeams(
   db: Kysely<Database>,
   userId: string,
-): Promise<{ id: string; name: string } | null> {
-  const row = await db
+): Promise<{ id: string; name: string }[]> {
+  return db
     .selectFrom('team')
     .select(['id', 'name'])
     .where('lead_user_id', '=', userId)
+    .orderBy('id')
     .forUpdate()
-    .executeTakeFirst()
-  return row ?? null
+    .execute()
 }
 
-async function teamExists(db: Kysely<Database>, teamId: string): Promise<boolean> {
-  const row = await db.selectFrom('team').select('id').where('id', '=', teamId).executeTakeFirst()
-  return row !== undefined
+/** Все ли команды `teamIds` есть в проекте. */
+async function teamsExist(db: Kysely<Database>, teamIds: readonly string[]): Promise<boolean> {
+  if (teamIds.length === 0) return true
+  const rows = await db.selectFrom('team').select('id').where('id', 'in', teamIds).execute()
+  return rows.length === new Set(teamIds).size
 }
 
 /** `lock` — роль не изменят и не удалят до конца транзакции (roles/roles.ts, FOR UPDATE). */
@@ -387,18 +371,40 @@ async function loadRole(db: Kysely<Database>, roleId: string, lock = false) {
     : null
 }
 
-/** Перевод участника в команду (null — из команды) без проверок: их делает вызывающий. */
-export async function putIntoTeam(
+/**
+ * Добавляет участника в команды, где его ещё нет; остальные его команды не меняются. Проверки
+ * делает вызывающий. Возвращает команды, в которые добавил.
+ */
+async function insertIntoTeams(
   ctx: MemberContext,
   userId: string,
-  teamId: string | null,
-): Promise<void> {
-  await ctx.db
-    .updateTable('project_member')
-    .set({ team_id: teamId, updated_at: sql`now()` })
-    .where('project_id', '=', ctx.projectId)
-    .where('user_id', '=', userId)
+  teamIds: readonly string[],
+): Promise<string[]> {
+  if (teamIds.length === 0) return []
+  const rows = await ctx.db
+    .insertInto('team_member')
+    .values(
+      // По id: в том же порядке команды блокирует lockLedTeams, иначе два запроса ждут друг друга.
+      [...teamIds].sort().map((teamId) => ({
+        project_id: ctx.projectId,
+        team_id: teamId,
+        user_id: userId,
+        created_by: ctx.actor.userId,
+      })),
+    )
+    .onConflict((oc) => oc.columns(['project_id', 'team_id', 'user_id']).doNothing())
+    .returning('team_id')
     .execute()
+  return rows.map((row) => row.team_id)
+}
+
+/** Новый тимлид входит в свою команду (остальные его команды остаются), с записью в журнал. */
+export async function joinTeamAsLead(
+  ctx: MemberContext,
+  userId: string,
+  teamId: string,
+): Promise<void> {
+  await recordTeams(ctx, userId, { added: await insertIntoTeams(ctx, userId, [teamId]) })
 }
 
 /** Назначить участнику роль. */
@@ -440,12 +446,12 @@ export async function assignRole(
 
 export interface NewMemberInput {
   roleId: string
-  teamId: string | null
+  teamIds: readonly string[]
 }
 
 /**
  * Проверки до добавления участника: роль и команда есть в проекте, тот, кто добавляет, может
- * выдать эту роль и привести участника в эту команду. `userId` — id будущего участника
+ * выдать эту роль и привести участника в эти команды. `userId` — id будущего участника
  * (пусто, пока учётной записи нет).
  */
 async function checkNewMember(
@@ -455,15 +461,13 @@ async function checkNewMember(
 ): Promise<Outcome<null>> {
   const role = await loadRole(ctx.db, input.roleId)
   if (!role) return refuse(404, 'ROLE_NOT_FOUND')
-  if (input.teamId !== null && !(await teamExists(ctx.db, input.teamId))) {
-    return refuse(404, 'TEAM_NOT_FOUND')
-  }
+  if (!(await teamsExist(ctx.db, input.teamIds))) return refuse(404, 'TEAM_NOT_FOUND')
   const target = { userId, roleIsAdmin: false, permissions: noPermissions() }
-  // Команду новому участнику выбирает только администратор (guard.ts, правило (д)): иначе
+  // Команды новому участнику выбирает только администратор (guard.ts, правило (д)): иначе
   // не-администратор завёл бы учётную запись, пароль которой знает, сразу в чужую команду.
   const failure =
     checkAssignment(ctx.actor, target, role, await guardGroups(ctx)) ??
-    (input.teamId === null ? null : checkTeamChange(ctx.actor))
+    (input.teamIds.length === 0 ? null : checkTeamChange(ctx.actor))
   if (failure) return refuse(403, failure)
   return ok(null)
 }
@@ -474,24 +478,25 @@ async function insertMember(
   input: NewMemberInput,
   action: 'member.added' | 'member.created',
 ): Promise<Outcome<MemberSummary>> {
+  let added: string[]
   try {
-    await inSavepoint(ctx.db, () =>
-      ctx.db
+    added = await inSavepoint(ctx.db, async () => {
+      await ctx.db
         .insertInto('project_member')
         .values({
           project_id: ctx.projectId,
           user_id: userId,
           role_id: input.roleId,
-          team_id: input.teamId,
           created_by: ctx.actor.userId,
         })
-        .execute(),
-    )
+        .execute()
+      return insertIntoTeams(ctx, userId, input.teamIds)
+    })
   } catch (error) {
     return dbRefusal(error)
   }
   const role = await loadRole(ctx.db, input.roleId)
-  // Временный пароль в журнал не попадает: только роль и команда.
+  // Временный пароль в журнал не попадает: только роль; команды — своими записями.
   await record(ctx, {
     action,
     entity: { type: 'user', id: userId },
@@ -499,11 +504,10 @@ async function insertMember(
       after: {
         roleId: input.roleId,
         roleName: role?.name ?? null,
-        teamId: input.teamId,
-        teamName: await teamName(ctx.db, input.teamId),
       },
     },
   })
+  await recordTeams(ctx, userId, { added })
   return ok(await memberSummary(ctx.db, userId))
 }
 
@@ -708,40 +712,105 @@ export async function issueTemporaryPassword(
   return ok({ member: await memberSummary(ctx.db, userId), temporaryPassword: password })
 }
 
-/** Перевести участника в команду `teamId` (null — вывести из команды). */
-export async function setMemberTeam(
+/** В какие команды добавить участника и из каких вывести. */
+export interface TeamsChange {
+  add: readonly string[]
+  remove: readonly string[]
+}
+
+/**
+ * Общая часть смены команд участника: блокировки, проверки, запись и журнал. `plan` решает по
+ * командам, в которых участник состоит сейчас, — строка участия уже заблокирована, и другой запрос
+ * их до конца транзакции не изменит.
+ */
+async function changeTeams(
   ctx: MemberContext,
   userId: string,
-  teamId: string | null,
+  named: readonly string[],
+  plan: (current: string[]) => Outcome<TeamsChange>,
 ): Promise<Outcome<MemberSummary>> {
-  // Обе команды — новая и та, которую он ведёт, — до строки участия, как у отключения (lockLedTeam)
-  // и у правки команды. Без этого строку команды взяла бы проверка ссылки уже после участника.
+  // Названные команды и те, в которых он состоит (тимлид — в каждой своей), — до строки участия,
+  // как у отключения (lockLedTeams) и у правки команды. Без этого строку команды взяла бы проверка
+  // ссылки уже после участника.
   await ctx.db
     .selectFrom('team')
     .select('id')
     .where((eb) =>
-      eb.or([eb('lead_user_id', '=', userId), ...(teamId === null ? [] : [eb('id', '=', teamId)])]),
+      eb.or([
+        eb(
+          'id',
+          'in',
+          eb.selectFrom('team_member').select('team_id').where('user_id', '=', userId),
+        ),
+        ...(named.length === 0 ? [] : [eb('id', 'in', named)]),
+      ]),
     )
     .orderBy('id')
     .forKeyShare()
     .execute()
   const target = await lockTarget(ctx, userId)
   if (!target) return refuse(404, 'MEMBER_NOT_FOUND')
-  if (teamId !== null && !(await teamExists(ctx.db, teamId))) return refuse(404, 'TEAM_NOT_FOUND')
+  if (!(await teamsExist(ctx.db, named))) return refuse(404, 'TEAM_NOT_FOUND')
   const failure = checkTeamChange(ctx.actor)
   if (failure) return refuse(403, failure)
-  if (target.teamId === teamId) return ok(await memberSummary(ctx.db, userId))
+  const current = (await memberTeams(ctx.db, userId)).map((team) => team.id)
+  const change = plan(current)
+  if (!change.ok) return change
+  const removed = current.filter((id) => change.value.remove.includes(id))
+  let added: string[]
   try {
-    await inSavepoint(ctx.db, async () => {
-      await putIntoTeam(ctx, userId, teamId)
+    added = await inSavepoint(ctx.db, async () => {
+      if (removed.length > 0) {
+        await ctx.db
+          .deleteFrom('team_member')
+          .where('project_id', '=', ctx.projectId)
+          .where('user_id', '=', userId)
+          .where('team_id', 'in', removed)
+          .execute()
+      }
+      const inserted = await insertIntoTeams(ctx, userId, change.value.add)
       // Тимлида из его команды не выпускает база (team_lead_in_team) — 409 MEMBER_IS_TEAM_LEAD.
       await checkTeamLeads(ctx.db)
+      return inserted
     })
   } catch (error) {
     return dbRefusal(error)
   }
-  await recordTeamChange(ctx, userId, target.teamId, teamId)
+  await recordTeams(ctx, userId, { added, removed })
   return ok(await memberSummary(ctx.db, userId))
+}
+
+/**
+ * Добавить участника в команды `add` и вывести из `remove`; о командах, которых запрос не называет,
+ * — ничего. Уже состоит или уже не состоит — не ошибка: повтор запроса даёт тот же состав.
+ */
+export function changeMemberTeams(
+  ctx: MemberContext,
+  userId: string,
+  change: TeamsChange,
+): Promise<Outcome<MemberSummary>> {
+  return changeTeams(ctx, userId, [...change.add, ...change.remove], () => ok(change))
+}
+
+/**
+ * Прежний запрос «команда участника — `teamId`» (null — ни одной), для внешних программ, которые
+ * знают одну команду. Пока команда у участника не больше одной, ведёт себя как раньше: прежняя
+ * меняется на названную. Команд несколько — такая программа видит только первую, и «перевести»
+ * молча вывело бы человека из остальных: отказ 409 MEMBER_IN_SEVERAL_TEAMS с их списком, ничего не
+ * меняется. Названа та, что программа и видит (первая), — менять нечего, 200.
+ */
+export function setMemberTeam(
+  ctx: MemberContext,
+  userId: string,
+  teamId: string | null,
+): Promise<Outcome<MemberSummary>> {
+  return changeTeams(ctx, userId, teamId === null ? [] : [teamId], (current) => {
+    if (teamId === (current[0] ?? null)) return ok({ add: [], remove: [] })
+    if (current.length > 1) {
+      return refuse(409, 'MEMBER_IN_SEVERAL_TEAMS', { teamIds: current })
+    }
+    return ok({ add: teamId === null ? [] : [teamId], remove: current })
+  })
 }
 
 /** Флаг «принимает новые сделки». */
@@ -766,7 +835,7 @@ export async function setAcceptsNewDeals(
 /**
  * Отключить участие: пользователь больше не входит в проект, но остаётся в истории (строки
  * участия и учётные записи не удаляются). Его записи остаются за ним, пока их не передадут
- * (transfer.ts), команда, которую он вёл, — без тимлида. Отказ — последний администратор.
+ * (transfer.ts), команды, которые он вёл, — без тимлида. Отказ — последний администратор.
  */
 export async function disableMember(
   ctx: MemberContext,
@@ -776,7 +845,7 @@ export async function disableMember(
   const [member] = await listMembers(ctx.db, userId)
   if (!member) return refuse(404, 'MEMBER_NOT_FOUND')
   await lockAccount(ctx.db, { id: userId })
-  const team = await lockLedTeam(ctx.db, userId)
+  const ledTeams = await lockLedTeams(ctx.db, userId)
   const target = await lockTarget(ctx, userId)
   if (!target) return refuse(404, 'MEMBER_NOT_FOUND')
   const failure = checkMemberChange(ctx.actor, target, await guardGroups(ctx))
@@ -806,7 +875,7 @@ export async function disableMember(
   await record(ctx, {
     action: 'member.disabled',
     entity: { type: 'user', id: userId },
-    ...(team ? { details: { ledTeam: team } } : {}),
+    ...(ledTeams.length > 0 ? { details: { ledTeams } } : {}),
   })
   return ok(await memberSummary(ctx.db, userId))
 }

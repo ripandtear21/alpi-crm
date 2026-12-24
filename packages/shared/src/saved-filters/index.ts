@@ -130,7 +130,7 @@ export interface CreateSavedFilterInput {
   type: SavedFilterType
   name: string
   visibility: SavedFilterVisibility
-  /** Только у видимости team; без него — команда того, кто сохраняет. */
+  /** Только у видимости team; без него — первая команда того, кто сохраняет. */
   teamId?: string
   conditions: FilterGroup
   /** Столбцы списка (parseFilterColumns); нет или null — фильтр столбцы не меняет. */

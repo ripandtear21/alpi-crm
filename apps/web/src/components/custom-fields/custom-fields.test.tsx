@@ -40,6 +40,7 @@ const ME: MemberSummary = {
   name: 'Власник',
   roleId: 'role-admin',
   teamId: null,
+  teamIds: [],
   acceptsNewDeals: true,
   disabled: false,
 }

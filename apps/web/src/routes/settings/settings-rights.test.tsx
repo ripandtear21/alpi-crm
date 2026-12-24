@@ -373,7 +373,7 @@ describe('кнопки — по каждому действию отдельно
     await waitFor(() =>
       expect(members.calls).toContainEqual({
         method: 'addExisting',
-        args: [{ email: 'nova@example.test', name: null, roleId: MANAGER_ROLE_ID, teamId: null }],
+        args: [{ email: 'nova@example.test', name: null, roleId: MANAGER_ROLE_ID, teamIds: [] }],
       }),
     )
   })

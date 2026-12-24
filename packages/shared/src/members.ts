@@ -6,8 +6,10 @@ export interface MemberSummary {
   email: string
   name: string
   roleId: string
-  /** Команда участника; null — ни в одной команде. */
+  /** Первая из `teamIds` (для прежних внешних сервисов); null — ни в одной команде. */
   teamId: string | null
+  /** Все команды участника, в порядке добавления (тикет crm-build/30). */
+  teamIds: string[]
   /** «Принимает новые сделки». */
   acceptsNewDeals: boolean
   /** Участие отключено: пользователь не входит в проект. */
@@ -44,8 +46,10 @@ export type MemberRecords = Partial<Record<TransferKind, number>>
 export interface ProjectUser {
   id: string
   name: string
-  /** Команда участника; null — ни в одной команде. */
+  /** Первая из `teamIds` (для прежних внешних сервисов); null — ни в одной команде. */
   teamId: string | null
+  /** Все команды участника, в порядке добавления (тикет crm-build/30). */
+  teamIds: string[]
   /** Участие не отключено. */
   active: boolean
   /** Только если у роли есть «пользователи и роли: смотреть» (персональные данные). */
@@ -97,13 +101,16 @@ export type MembersErrorCode =
   | 'MEMBER_EXISTS'
   /** Учётная запись с таким email уже есть: добавьте существующего пользователя. */
   | 'EMAIL_TAKEN'
-  /** Участника, который ведёт команду, не перевести в другую: сначала назначьте другого тимлида. */
+  /** Тимлида из команды, которую он ведёт, не вывести: сначала назначьте ей другого тимлида. */
   | 'MEMBER_IS_TEAM_LEAD'
+  /**
+   * Прежний запрос «команда участника — эта» (`PUT /members/:userId/team`), а команд у него
+   * несколько: из остальных он бы молча вышел. Состав меняет `POST /members/:userId/teams`.
+   */
+  | 'MEMBER_IN_SEVERAL_TEAMS'
   | 'INVALID_TEAM'
   | 'TEAM_NOT_FOUND'
   | 'TEAM_NAME_TAKEN'
-  /** Пользователь уже ведёт другую команду. */
-  | 'LEADS_OTHER_TEAM'
   /** Тимлидом назначен отключённый участник. */
   | 'TEAM_LEAD_DISABLED'
   /** Получатель записей не участник проекта или его участие отключено (тикет crm-deals/09). */

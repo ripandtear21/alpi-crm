@@ -1537,6 +1537,7 @@ function member(userId: string, name: string, disabled = false): MemberSummary {
     name,
     roleId: 'role-1',
     teamId: null,
+    teamIds: [],
     acceptsNewDeals: true,
     disabled,
   }

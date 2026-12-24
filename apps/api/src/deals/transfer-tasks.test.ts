@@ -647,10 +647,14 @@ describe('открытые задачи идут за сделкой', () => {
             .returning('id')
             .executeTakeFirstOrThrow()
           await trx
-            .updateTable('project_member')
-            .set({ team_id: team.id })
-            .where('project_id', '=', project)
-            .where('user_id', 'in', [lead.id, seller.id, taker.id])
+            .insertInto('team_member')
+            .values(
+              [lead.id, seller.id, taker.id].map((userId) => ({
+                project_id: project,
+                team_id: team.id,
+                user_id: userId,
+              })),
+            )
             .execute()
         })
         await h.owner

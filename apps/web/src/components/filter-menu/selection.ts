@@ -90,20 +90,20 @@ export function selectionTree(
 /**
  * Видимости, с которыми пользователь может сохранить фильтр (как проверяет API,
  * apps/api/src/saved-filters/service.ts): «Тільки я» — всегда; «Моя команда» — с правом «общие
- * фильтры» и своей командой (`teamId` из `GET /project/access`; тикет crm-filters/31 — список
+ * фильтры» и своей командой (`teams` из `GET /project/access`; тикет crm-filters/31 — список
  * команд проекта менеджеру и тимлиду не отдаётся); «Увесь проєкт» — только администратору
  * (`isAdmin` оттуда же: все права можно включить и обычной роли, сервер ей откажет; тикеты
  * crm-filters/41 и 42, решение владельца 2026-12-05).
  */
 export function allowedVisibilities({
   permissions,
-  teamId,
+  teams,
   isAdmin,
-}: Pick<ProjectAccess, 'permissions' | 'teamId' | 'isAdmin'>): SavedFilterVisibility[] {
+}: Pick<ProjectAccess, 'permissions' | 'teams' | 'isAdmin'>): SavedFilterVisibility[] {
   if (!hasStandalone(permissions, 'shared_filters')) return ['personal']
   return [
     'personal',
-    ...(teamId !== null ? (['team'] as const) : []),
+    ...(teams.length > 0 ? (['team'] as const) : []),
     ...(isAdmin ? (['project'] as const) : []),
   ]
 }

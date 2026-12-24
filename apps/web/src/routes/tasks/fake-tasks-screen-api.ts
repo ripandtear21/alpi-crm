@@ -252,6 +252,7 @@ export function fakeTasksScreenApi(
       return {
         userId: context.me,
         teamId: null,
+        teams: [],
         isAdmin: false,
         permissions: structuredClone(api.permissions),
       }

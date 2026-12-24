@@ -350,10 +350,8 @@ describe('перенос из Pipedrive обновляет стартовый ф
         .returning('id')
         .executeTakeFirstOrThrow()
       await trx
-        .updateTable('project_member')
-        .set({ team_id: team.id })
-        .where('project_id', '=', projectId)
-        .where('user_id', '=', 'u-olena')
+        .insertInto('team_member')
+        .values({ project_id: projectId, team_id: team.id, user_id: 'u-olena' })
         .execute()
       return team.id
     })

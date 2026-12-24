@@ -17,7 +17,13 @@ import { projectAccess, RolesApiError } from './roles-api.ts'
 export interface NewMemberInput {
   email: string
   roleId: string
-  teamId: string | null
+  teamIds: string[]
+}
+
+/** В какие команды добавить человека и из каких вывести; остальные его команды не трогаются. */
+export interface TeamsChange {
+  add: string[]
+  remove: string[]
 }
 
 export interface MembersApi {
@@ -34,7 +40,7 @@ export interface MembersApi {
     input: NewMemberInput & { name: string },
   ): Promise<CreatedMemberResponse>
   setRole(projectId: string, userId: string, roleId: string): Promise<MemberSummary>
-  setTeam(projectId: string, userId: string, teamId: string | null): Promise<MemberSummary>
+  changeTeams(projectId: string, userId: string, change: TeamsChange): Promise<MemberSummary>
   setAcceptsNewDeals(projectId: string, userId: string, value: boolean): Promise<MemberSummary>
   disable(projectId: string, userId: string): Promise<MemberSummary>
   enable(projectId: string, userId: string): Promise<MemberSummary>
@@ -95,8 +101,8 @@ export function createMembersApi(
     create: (projectId, input) => send(projectId, 'POST', '/members/new', input),
     setRole: (projectId, userId, roleId) =>
       send(projectId, 'PUT', `${member(userId)}/role`, { roleId }),
-    setTeam: (projectId, userId, teamId) =>
-      send(projectId, 'PUT', `${member(userId)}/team`, { teamId }),
+    changeTeams: (projectId, userId, change) =>
+      send(projectId, 'POST', `${member(userId)}/teams`, change),
     setAcceptsNewDeals: (projectId, userId, value) =>
       send(projectId, 'PUT', `${member(userId)}/accepts-new-deals`, { acceptsNewDeals: value }),
     disable: (projectId, userId) => send(projectId, 'POST', `${member(userId)}/disable`),
