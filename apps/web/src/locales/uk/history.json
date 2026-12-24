@@ -154,6 +154,8 @@
       "product": "Товар каталогу",
       "field_option": "Варіант списку",
       "deal_label": "Мітка",
+      "task_result": "Результат задачі",
+      "contact_language": "Мова контакту",
       "other": "Запис"
     },
     "unknownField": "інше поле",

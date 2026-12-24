@@ -9,6 +9,8 @@ import type { PreferencesApi } from '../../format/preferences-api.ts'
 import { createI18n } from '../../i18n/index.ts'
 import { typePart, typeWhole } from '../date-input/type-date.ts'
 import { axeViolations } from '../filter-menu/axe.ts'
+import { fakeValueListsApi, listValue } from '../value-lists/fake-value-lists-api.ts'
+import { type ValueListsApi, ValueListsApiProvider } from '../value-lists/value-lists-api.tsx'
 import {
   type FakeTasksApi,
   fakeTask,
@@ -29,6 +31,7 @@ function renderForm(
   api: FakeTasksApi,
   props: Partial<TaskFormProps> = {},
   preferences?: PreferencesApi,
+  values: ValueListsApi = fakeValueListsApi(),
 ) {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   const saved: unknown[] = []
@@ -36,15 +39,17 @@ function renderForm(
     <I18nextProvider i18n={createI18n('uk')}>
       <QueryClientProvider client={queryClient}>
         <FormatProvider api={preferences} userId={ids.me} projectId="project-1">
-          <TasksApiProvider api={api}>
-            <TaskForm
-              projectId="project-1"
-              currentUserId={ids.me}
-              anchor={{ entity: 'deals', id: ids.deal }}
-              onSaved={(task) => saved.push(task)}
-              {...props}
-            />
-          </TasksApiProvider>
+          <ValueListsApiProvider api={values}>
+            <TasksApiProvider api={api}>
+              <TaskForm
+                projectId="project-1"
+                currentUserId={ids.me}
+                anchor={{ entity: 'deals', id: ids.deal }}
+                onSaved={(task) => saved.push(task)}
+                {...props}
+              />
+            </TasksApiProvider>
+          </ValueListsApiProvider>
         </FormatProvider>
       </QueryClientProvider>
     </I18nextProvider>,
@@ -214,6 +219,7 @@ describe('Форма задачи: запрос создания', () => {
     await form()
     setValue('Дата початку', '2026-12-10')
     await userEvent.click(screen.getByLabelText('Позначити як виконане'))
+    await screen.findByRole('option', { name: 'Не відповідає' })
     await userEvent.selectOptions(screen.getByLabelText('Результат'), 'no_answer')
     await save(api)
 
@@ -222,6 +228,32 @@ describe('Форма задачи: запрос создания', () => {
     expect(api.calls.complete[0]).toEqual({ taskId: created?.id, result: 'no_answer' })
     expect(created?.doneAt).not.toBeNull()
     await waitFor(() => expect(saved).toHaveLength(1))
+  })
+
+  it('архивный результат стоит у своей задачи, а новой не предлагается (тикет crm-tasks/19)', async () => {
+    const values = fakeValueListsApi({
+      taskResults: [
+        listValue({ code: 'completed', nameUk: 'Готово', position: 1 }),
+        listValue({ code: 'old', nameUk: 'Старе', position: 2, archivedAt: '2026-12-01T10:00Z' }),
+      ],
+    })
+    const offered = () =>
+      within(screen.getByLabelText('Результат'))
+        .getAllByRole('option')
+        .map((option) => option.textContent)
+    const api = fakeTasksApi()
+    const task = fakeTask({ doneAt: '2026-12-09T10:00:00.000Z', result: 'old' })
+    renderForm(api, { task }, undefined, values)
+    await screen.findByRole('option', { name: 'Готово' })
+    expect(offered()).toEqual(['Не вказано', 'Готово', 'Старе'])
+    expect(fieldValue('Результат')).toBe('old')
+    cleanup()
+
+    renderForm(api, {}, undefined, values)
+    await form()
+    await userEvent.click(screen.getByLabelText('Позначити як виконане'))
+    await screen.findByRole('option', { name: 'Готово' })
+    expect(offered()).toEqual(['Не вказано', 'Готово'])
   })
 
   it('без галочки «виконано» задача остаётся открытой', async () => {

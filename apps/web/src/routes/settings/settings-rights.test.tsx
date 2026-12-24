@@ -121,7 +121,14 @@ const button = (root: HTMLElement, name: string | RegExp) =>
   within(root).queryByRole('button', { name })
 
 const EVERYONE = ['Історія операцій']
-const VIEW_ONLY = ['Історія операцій', 'Воронки', 'Причини програшу', 'Типи задач', 'Товари']
+const VIEW_ONLY = [
+  'Історія операцій',
+  'Воронки',
+  'Причини програшу',
+  'Типи задач',
+  'Списки значень',
+  'Товари',
+]
 
 describe('плитки настроек', () => {
   it.each<[RoleTemplateKey, string[]]>([
@@ -140,6 +147,7 @@ describe('плитки настроек', () => {
         'Причини програшу',
         'Мітки',
         'Типи задач',
+        'Списки значень',
         'Товари',
         'Ключі API',
         'Вебхуки',
@@ -171,7 +179,9 @@ describe('плитки настроек', () => {
 
   it('право менять воронки без права видеть сделки: справочники сделок закрыты', async () => {
     open('/settings', custom({ pipelines: ALL, tasks: ['view'] }))
-    await waitFor(async () => expect(await tiles()).toEqual([...EVERYONE, 'Типи задач']))
+    await waitFor(async () =>
+      expect(await tiles()).toEqual([...EVERYONE, 'Типи задач', 'Списки значень']),
+    )
   })
 
   it('пока права грузятся — только открытое всем, личные настройки доступны', async () => {

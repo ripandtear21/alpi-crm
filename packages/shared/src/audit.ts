@@ -65,6 +65,18 @@ export const PROJECT_AUDIT_ACTIONS = [
   /** Название, значок, архив или возврат из архива. */
   'task_type.updated',
   'task_type.reordered',
+  // Тикет crm-tasks/19: справочники «результаты задач» и «языки контакта» (entity — task_result,
+  // contact_language; details — название, код, было/стало).
+  'task_result.created',
+  /** Название, архив или возврат из архива. */
+  'task_result.updated',
+  'task_result.reordered',
+  /** Удалено значение, которое ни разу не использовали. */
+  'task_result.deleted',
+  'contact_language.created',
+  'contact_language.updated',
+  'contact_language.reordered',
+  'contact_language.deleted',
   // Тикет crm-pipedrive-look/41: метки сделок (entity — deal_label; details — название и цвет,
   // было/стало; у удаления — со скольких сделок метка снята; у порядка — новый порядок id).
   'deal_label.created',

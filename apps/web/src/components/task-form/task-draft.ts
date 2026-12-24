@@ -1,4 +1,4 @@
-import type { TaskBusy, TaskPriority, TaskResult } from '@alpi/shared'
+import type { TaskBusy, TaskPriority } from '@alpi/shared'
 import type { Task, TaskChange, TaskInput, TaskLinkRef, TaskLinks } from './tasks-api.ts'
 
 // Черновик формы задачи и его перевод в тело запроса. Дата — YYYY-MM-DD, время — HH:MM в часовом
@@ -32,7 +32,8 @@ export interface TaskDraft {
   contacts: TaskLinkRef[]
   organization: TaskLinkRef | null
   done: boolean
-  result: TaskResult | ''
+  /** Код из справочника результатов; '' — не указан. */
+  result: string
 }
 
 const pad = (value: number, digits = 2) => String(value).padStart(digits, '0')

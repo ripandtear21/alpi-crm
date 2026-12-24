@@ -1,4 +1,3 @@
-import type { TaskResult } from '@alpi/shared'
 import { type UseMutationResult, useMutation, useQueryClient } from '@tanstack/react-query'
 import { projectQueryKey } from '../project-switcher/current-project.tsx'
 import { useOfferNextTask } from './next-task-offer.ts'
@@ -12,7 +11,7 @@ import { tasksQueryKey, useTasksApi } from './tasks-api-context.tsx'
 export interface CompleteTaskVariables {
   taskId: string
   /** «Результат»; null — не указан. Повторный вызов у выполненной задачи меняет результат. */
-  result: TaskResult | null
+  result: string | null
   /**
    * Предложить следующую задачу (по умолчанию — да, если задача привязана к сделке, человеку
    * или организации). false — массовое «виконано» экрана «Задачі» и смена «Результату» уже

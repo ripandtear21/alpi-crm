@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { STARTER_VALUES } from '../value-lists/index.ts'
 import {
   type ConditionEntity,
   FILTER_ENTITIES,
@@ -219,7 +220,7 @@ function sample(spec: FilterFieldSpec, op: FilterOperator): unknown {
       case 'user':
         return 'user-1'
       case 'enum':
-        return spec.values?.[0] ?? ''
+        return (spec.list ? STARTER_VALUES[spec.list][0]?.code : spec.values?.[0]) ?? ''
       case 'number':
         return 10
       case 'date':

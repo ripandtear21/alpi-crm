@@ -1441,6 +1441,20 @@ describe('запись', () => {
     expect(issues).toEqual([{ pipedrive_id: 'birthday', code: 'UNMAPPED_FIELD', blocking: false }])
   })
 
+  it('неизвестный язык у персоны записи не мешает: контакт записан без языка (тикет crm-tasks/19)', async () => {
+    const values = () =>
+      sync.owner.selectFrom('contact_language').select(['project_id', 'code']).execute()
+    const before = await values()
+    const raw = { ...persons[0], id: 962, org_id: null, language: 'Есперанто' }
+    const written = await upsertContact(ctxContacts, raw, targets(alpi))
+    expect(written).toMatchObject([{ outcome: 'created' }])
+    expect(await contactRow(await copyIn('contact', 962, alpi))).toMatchObject({
+      first_name: 'Вигадана',
+      language: null,
+    })
+    expect(await values()).toEqual(before)
+  })
+
   it('исходящих событий нет, change_log пуст, пометок «возможный дубль» нет', async () => {
     const events = await sync.owner.selectFrom('webhook_event').select('id').execute()
     expect(events).toEqual([])

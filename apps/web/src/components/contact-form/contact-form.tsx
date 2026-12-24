@@ -34,10 +34,9 @@ import {
 import { DateInput, useDateProblem } from '../date-input/date-input.tsx'
 import { PhoneField } from '../phone-field/phone-field.tsx'
 import { projectQueryKey, useProjectCode } from '../project-switcher/current-project.tsx'
+import { ValueListOptions } from '../value-lists/value-lists-api.tsx'
 import {
-  CONTACT_LANGUAGES,
   type ContactInput,
-  type ContactLanguage,
   type ContactRecord,
   type ContactsApi,
   ContactsApiError,
@@ -174,7 +173,7 @@ export function ContactFormDialog({
 
   const [firstName, setFirstName] = useState(contact?.firstName ?? '')
   const [lastName, setLastName] = useState(contact?.lastName ?? '')
-  const [language, setLanguage] = useState<ContactLanguage | ''>(contact?.language ?? '')
+  const [language, setLanguage] = useState(contact?.language ?? '')
   const [jobTitle, setJobTitle] = useState(contact?.jobTitle ?? '')
   const [birthday, setBirthday] = useState(contact?.birthday ?? '')
   const [birthdayError, setBirthdayError] = useState<string | null>(null)
@@ -403,16 +402,13 @@ export function ContactFormDialog({
           newRow={() => ({ key: nextKey.current++, value: '' })}
         />
         <Field label={t('form.language')}>
-          <Select
-            value={language}
-            onChange={(e) => setLanguage(e.target.value as ContactLanguage | '')}
-          >
+          <Select value={language} onChange={(e) => setLanguage(e.target.value)}>
             <option value="">{t('form.noLanguage')}</option>
-            {CONTACT_LANGUAGES.map((code) => (
-              <option key={code} value={code}>
-                {t(`languages.${code}`)}
-              </option>
-            ))}
+            <ValueListOptions
+              projectId={projectId}
+              list="contactLanguages"
+              current={contact?.language ?? null}
+            />
           </Select>
         </Field>
         {shownOrganization ? (

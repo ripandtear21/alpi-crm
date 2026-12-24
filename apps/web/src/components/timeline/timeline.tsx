@@ -40,6 +40,7 @@ import { NoteHtml } from '../note-editor/note-html.tsx'
 import { uploadNoteImage } from '../note-editor/note-image.ts'
 import { projectQueryKey, useProjectCode } from '../project-switcher/current-project.tsx'
 import { TaskForm } from '../task-form/task-form.tsx'
+import { ValueName, useValueList } from '../value-lists/value-lists-api.tsx'
 import { rawValue } from './raw-value.ts'
 import {
   MAX_FILE_BYTES,
@@ -496,7 +497,9 @@ function TimelineRow(
             )}
           </div>
         )}
-        {item.kind === 'task' && item.task && <TaskBody task={item.task} />}
+        {item.kind === 'task' && item.task && (
+          <TaskBody projectId={props.projectId} task={item.task} />
+        )}
         {item.kind === 'webinar_view' && item.webinarView && (
           <WebinarViewBody view={item.webinarView} />
         )}
@@ -528,9 +531,14 @@ function TimelineRow(
 }
 
 /** Выполненная или удалённая задача: что с ней, тема со значком типа, результат. */
-function TaskBody({ task }: { task: NonNullable<TimelineItem['task']> }) {
+function TaskBody({
+  projectId,
+  task,
+}: {
+  projectId: string
+  task: NonNullable<TimelineItem['task']>
+}) {
   const { t } = useTranslation('timeline')
-  const { t: tTasks } = useTranslation('tasks')
   return (
     <>
       <p className="timeline__task">
@@ -542,12 +550,16 @@ function TaskBody({ task }: { task: NonNullable<TimelineItem['task']> }) {
         </span>
         <b>{task.subject}</b>
       </p>
-      {task.result && (
-        <p className="timeline__task-result">
-          {t('task.result', { result: tTasks(`result.${task.result}`) })}
-        </p>
-      )}
+      {task.result && <TaskResult projectId={projectId} code={task.result} />}
     </>
+  )
+}
+
+function TaskResult({ projectId, code }: { projectId: string; code: string }) {
+  const { t } = useTranslation('timeline')
+  const results = useValueList(projectId, 'taskResults')
+  return (
+    <p className="timeline__task-result">{t('task.result', { result: results.name(code) })}</p>
   )
 }
 
@@ -681,7 +693,9 @@ function RawChange({
         // Список целиком: rawValue обрезает длинные списки.
         return Array.isArray(value) ? value.map(rawValue).join(', ') || '—' : rawValue(value)
       case 'language':
-        return value === 'uk' || value === 'ru' ? t(`values.languages.${value}`) : rawValue(value)
+        return (
+          <ValueName projectId={context.projectId} list="contactLanguages" code={rawValue(value)} />
+        )
       case 'birthday':
         return format.formatDate(String(value))
       case 'organizationId':

@@ -154,6 +154,8 @@
       "product": "Товар каталога",
       "field_option": "Вариант списка",
       "deal_label": "Метка",
+      "task_result": "Результат задачи",
+      "contact_language": "Язык контакта",
       "other": "Запись"
     },
     "unknownField": "другое поле",

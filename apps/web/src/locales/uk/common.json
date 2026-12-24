@@ -25,6 +25,7 @@
     "PHONE_SHARED": "номер у кількох клієнтів",
     "CONTACT_KEYS_MISSING": "без контактів",
     "OWNER_NOT_FOUND": "відповідального не знайдено",
+    "LANGUAGE_UNKNOWN": "невідома мова",
     "STAGE_DELETED": "етап джерела видалено",
     "DEAL_FIELDS_SKIPPED": "не всі поля угоди заповнено",
     "RECORDS_DELETED": "записи вже видалено"

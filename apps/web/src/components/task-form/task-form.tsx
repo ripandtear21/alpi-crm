@@ -3,7 +3,6 @@ import {
   MAX_TASK_NOTE_LENGTH,
   MAX_TASK_SUBJECT_LENGTH,
   TASK_PRIORITIES,
-  TASK_RESULTS,
 } from '@alpi/shared'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { type FormEvent, useId, useRef, useState } from 'react'
@@ -21,6 +20,7 @@ import { useLengthLimit } from '../note-editor/use-length-limit.ts'
 import { projectQueryKey } from '../project-switcher/current-project.tsx'
 import { DayColumn, type DayColumnTask } from '../task-calendar/day-column.tsx'
 import { TaskTypeChips } from '../task-type-chips/task-type-chips.tsx'
+import { ValueListOptions } from '../value-lists/value-lists-api.tsx'
 import { LinkField } from './link-field.tsx'
 import {
   changedFields,
@@ -476,18 +476,13 @@ function TaskFormBody({
           />
           {draft.done && (
             <Field label={t('form.result')}>
-              <Select
-                value={draft.result}
-                onChange={(event) =>
-                  set('result', TASK_RESULTS.find((value) => value === event.target.value) ?? '')
-                }
-              >
+              <Select value={draft.result} onChange={(event) => set('result', event.target.value)}>
                 <option value="">{t('form.resultNone')}</option>
-                {TASK_RESULTS.map((value) => (
-                  <option key={value} value={value}>
-                    {t(`result.${value}`)}
-                  </option>
-                ))}
+                <ValueListOptions
+                  projectId={projectId}
+                  list="taskResults"
+                  current={task?.result ?? null}
+                />
               </Select>
             </Field>
           )}
