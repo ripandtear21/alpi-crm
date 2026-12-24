@@ -129,7 +129,20 @@ function currentBoss(): PgBoss {
 
 /** Ставит задачу рассылки события транзакцией `trx` — той же, что записала событие. */
 export async function enqueueFanout(trx: Kysely<Database>, message: FanoutMessage): Promise<void> {
-  await currentBoss().send(WEBHOOK_FANOUT_QUEUE, message, { db: fromKysely(trx) })
+  await enqueueFanouts(trx, [message])
+}
+
+/** Ставит рассылку событий `messages` одним запросом транзакции `trx`. */
+export async function enqueueFanouts(
+  trx: Kysely<Database>,
+  messages: readonly FanoutMessage[],
+): Promise<void> {
+  if (messages.length === 0) return
+  await currentBoss().insert(
+    WEBHOOK_FANOUT_QUEUE,
+    messages.map((data) => ({ data })),
+    { db: fromKysely(trx) },
+  )
 }
 
 /** Ставит доставки транзакцией `trx` — той же, что создала или вернула их в pending. */

@@ -1,6 +1,7 @@
 import type { Database } from '@alpi/db'
 import { type Kysely, sql } from 'kysely'
 import { UUID } from '../contacts/http.ts'
+import { emitFileEvent, emitNoteEvent } from '../events/attached-events.ts'
 import { trashedBy } from './mark.ts'
 
 // Корзина заметок и файлов (тикет crm-history/02; migrations/0033_note_file_trash.ts). В корзину их
@@ -19,7 +20,8 @@ export type AttachedType = (typeof ATTACHED_TYPES)[number]
  * Кладёт заметку или файл `id` в корзину от имени `author`: пользователь или ключ API. `db` —
  * транзакция проекта: RLS показывает только его строки. Охват и права проверяет вызывающий (движок
  * отката, маршрут записи), он же блокирует запись до вложения. Время корзины — положено; null —
- * такой живой заметки или файла нет (уже в корзине, стёрта, другой проект).
+ * такой живой заметки или файла нет (уже в корзине, стёрта, другой проект). Здесь же — событие
+ * `note.trashed` или `file.trashed` (тикет crm-integrations-api/32); без автора его нет.
  */
 export async function trashAttached(
   db: Kysely<Database>,
@@ -33,7 +35,12 @@ export async function trashAttached(
     .set({ deleted_at: sql`now()`, ...trashedBy(author) })
     .where('id', '=', id.toLowerCase())
     .where('deleted_at', 'is', null)
-    .returning('deleted_at')
+    .returning(['deleted_at', 'project_id', 'deal_id', 'contact_id', 'organization_id'])
     .executeTakeFirst()
-  return row?.deleted_at ? new Date(row.deleted_at) : null
+  if (!row?.deleted_at) return null
+  if (author.actorId || author.actorApiKeyId) {
+    const emit = type === 'note' ? emitNoteEvent : emitFileEvent
+    await emit({ ...author, db, projectId: row.project_id }, 'trashed', id.toLowerCase(), row)
+  }
+  return new Date(row.deleted_at)
 }

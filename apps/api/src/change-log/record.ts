@@ -1,6 +1,7 @@
 import type { Database } from '@alpi/db'
 import { type Kysely, sql } from 'kysely'
 import { requestAuthor } from '../api-keys/actor.ts'
+import { collectChanges } from '../events/record-events.ts'
 import type { ProjectEnv } from '../middleware/project-context.ts'
 import { purgeRecordUnmapped } from '../trash/unmapped.ts'
 
@@ -123,7 +124,9 @@ export function createdByKey(author: ChangeAuthor, initial: object = {}): FieldC
 
 /**
  * Пишет изменения записи `entity` одной вставкой. `db` — транзакция проекта (withProject):
- * row-level security пропустит строки только с `projectId` текущего проекта.
+ * row-level security пропустит строки только с `projectId` текущего проекта. По этим же изменениям
+ * перед фиксацией пишутся события `<запись>.updated`, `.trashed` и `.restored`
+ * (events/record-events.ts) — отдельно их никто не зовёт.
  */
 export async function recordChanges(
   author: ChangeAuthor,
@@ -131,7 +134,8 @@ export async function recordChanges(
   changes: readonly FieldChange[],
 ): Promise<void> {
   if (changes.length === 0) return
-  await author.db
+  // Строки одной вставки живут и откатываются вместе: id одной из них хватает.
+  const { id: logId } = await author.db
     .insertInto('change_log')
     .values(
       changes.map((change) => ({
@@ -147,7 +151,9 @@ export async function recordChanges(
         phone_labels: change.phoneLabels ? JSON.stringify(change.phoneLabels) : null,
       })),
     )
-    .execute()
+    .returning('id')
+    .executeTakeFirstOrThrow()
+  collectChanges(author, entity, changes, logId)
 }
 
 /**

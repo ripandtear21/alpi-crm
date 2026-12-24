@@ -11,6 +11,13 @@
 // Новый тип (регистрации, платежи, звонки, задачи — их эпики) добавляется строкой в
 // EVENT_CATALOG и вызовом emitEvent в той же транзакции, что изменение.
 
+import {
+  CHANGED_FIELDS,
+  type ChangedFieldsKind,
+  isChangedFieldsKind,
+  MAX_CHANGED_FIELDS,
+} from './changed-fields.ts'
+
 /** Наибольший размер тела события в байтах (UTF-8 JSON). */
 export const EVENT_BODY_MAX_BYTES = 20 * 1024
 
@@ -30,7 +37,10 @@ export const EVENT_ID_PREFIX = 'evt_'
  * - `time_or_null` — время ISO 8601 в UTC или null;
  * - `count` — число: целое, не меньше нуля (тикет crm-history/06: сколько записей вернулось);
  * - `count_or_null` — такое же число или null;
- * - `operation_kind` — чью операцию откатили: `bulk` — массовую, `api_key` — изменения ключа API.
+ * - `operation_kind` — чью операцию откатили: `bulk` — массовую, `api_key` — изменения ключа API;
+ * - `deal_fields`, `contact_fields`, `organization_fields`, `note_fields` — изменённые поля записи
+ *   без значений (CHANGED_FIELDS): список имён, пользовательское поле — своим id; null — полей
+ *   больше MAX_CHANGED_FIELDS (тикет crm-integrations-api/32).
  */
 export type EventFactKind =
   | 'uuid'
@@ -44,6 +54,7 @@ export type EventFactKind =
   | 'count'
   | 'count_or_null'
   | 'operation_kind'
+  | ChangedFieldsKind
 
 /** Вид откаченной операции в событии `operation.undone`. */
 export type EventOperationKind = 'bulk' | 'api_key'
@@ -64,6 +75,9 @@ export type EventEntity =
   | 'webinar_view'
   | 'operation'
   | 'task'
+  | 'organization'
+  | 'note'
+  | 'file'
 
 /** Описание типа события в каталоге. */
 export interface EventDefinition {
@@ -136,6 +150,24 @@ export const EVENT_CATALOG = {
       'Слияние сделок отменено: merged_deal_id снова доступна, ей вернулось то, что перешло к deal_id',
     facts: { deal_id: 'uuid', merged_deal_id: 'uuid' },
   },
+  // События об изменении записей (тикет crm-integrations-api/32): одна правка — одно событие,
+  // значений нет (changed-fields.ts). Пишет их events/record-events.ts по истории изменений.
+  'deal.updated': {
+    entity: 'deal',
+    summary:
+      'Изменились поля сделки: changed_fields — какие, без значений. Одна правка — одно событие, сколько бы полей она ни меняла. Этап, итог, ответственный и архив — свои события, здесь их нет',
+    facts: { deal_id: 'uuid', changed_fields: 'deal_fields' },
+  },
+  'deal.trashed': {
+    entity: 'deal',
+    summary: 'Сделка убрана в корзину проекта: запрос по её id — 404',
+    facts: { deal_id: 'uuid' },
+  },
+  'deal.restored': {
+    entity: 'deal',
+    summary: 'Сделка возвращена из корзины; пока она там лежала, она могла измениться',
+    facts: { deal_id: 'uuid' },
+  },
   'contact.created': {
     entity: 'contact',
     summary:
@@ -158,6 +190,97 @@ export const EVENT_CATALOG = {
     summary:
       'Слияние контактов отменено: merged_contact_id снова доступен, ему вернулось то, что перешло к contact_id',
     facts: { contact_id: 'uuid', merged_contact_id: 'uuid' },
+  },
+  'contact.updated': {
+    entity: 'contact',
+    summary:
+      'Изменились поля контакта: changed_fields — какие, без значений. Одна правка — одно событие. Появление отметки «возможный дубль» — своё событие contact.possible_duplicate, снятие — здесь (possibleDuplicate)',
+    facts: { contact_id: 'uuid', changed_fields: 'contact_fields' },
+  },
+  'contact.trashed': {
+    entity: 'contact',
+    summary: 'Контакт убран в корзину проекта: запрос по его id — 404',
+    facts: { contact_id: 'uuid' },
+  },
+  'contact.restored': {
+    entity: 'contact',
+    summary: 'Контакт возвращён из корзины; пока он там лежал, он мог измениться',
+    facts: { contact_id: 'uuid' },
+  },
+  'organization.created': {
+    entity: 'organization',
+    summary: 'Создана организация',
+    facts: { organization_id: 'uuid' },
+  },
+  'organization.updated': {
+    entity: 'organization',
+    summary:
+      'Изменились поля организации: changed_fields — какие, без значений. Одна правка — одно событие',
+    facts: { organization_id: 'uuid', changed_fields: 'organization_fields' },
+  },
+  'organization.trashed': {
+    entity: 'organization',
+    summary: 'Организация убрана в корзину проекта: запрос по её id — 404',
+    facts: { organization_id: 'uuid' },
+  },
+  'organization.restored': {
+    entity: 'organization',
+    summary: 'Организация возвращена из корзины; пока она там лежала, она могла измениться',
+    facts: { organization_id: 'uuid' },
+  },
+  'note.created': {
+    entity: 'note',
+    summary:
+      'Добавлена заметка; deal_id, contact_id, organization_id — запись, к которой она прикреплена (заполнен один), текст читайте через API',
+    facts: {
+      note_id: 'uuid',
+      deal_id: 'uuid_or_null',
+      contact_id: 'uuid_or_null',
+      organization_id: 'uuid_or_null',
+    },
+  },
+  'note.updated': {
+    entity: 'note',
+    summary:
+      'Изменилась заметка: changed_fields — text (текст) или pinnedAt (закрепили или открепили), без значений',
+    facts: {
+      note_id: 'uuid',
+      deal_id: 'uuid_or_null',
+      contact_id: 'uuid_or_null',
+      organization_id: 'uuid_or_null',
+      changed_fields: 'note_fields',
+    },
+  },
+  'note.trashed': {
+    entity: 'note',
+    summary: 'Заметка удалена: запрос по её id — 404',
+    facts: {
+      note_id: 'uuid',
+      deal_id: 'uuid_or_null',
+      contact_id: 'uuid_or_null',
+      organization_id: 'uuid_or_null',
+    },
+  },
+  'file.created': {
+    entity: 'file',
+    summary:
+      'Добавлен файл или ссылка на файл; deal_id, contact_id, organization_id — запись, к которой он прикреплён (заполнен один), название читайте через API',
+    facts: {
+      file_id: 'uuid',
+      deal_id: 'uuid_or_null',
+      contact_id: 'uuid_or_null',
+      organization_id: 'uuid_or_null',
+    },
+  },
+  'file.trashed': {
+    entity: 'file',
+    summary: 'Файл удалён: через API он больше не доступен',
+    facts: {
+      file_id: 'uuid',
+      deal_id: 'uuid_or_null',
+      contact_id: 'uuid_or_null',
+      organization_id: 'uuid_or_null',
+    },
   },
   'registration.created': {
     entity: 'registration',
@@ -292,7 +415,9 @@ type FactValue<K> = K extends 'uuid'
                     ? number | null
                     : K extends 'operation_kind'
                       ? EventOperationKind
-                      : never
+                      : K extends ChangedFieldsKind
+                        ? readonly string[] | null
+                        : never
 
 /** Факты изменения события `T` — то, что передаёт вызывающий. */
 export type EventFacts<T extends EventType> = {
@@ -365,7 +490,22 @@ function keysProblem(value: Record<string, unknown>, keys: readonly string[], pa
   return missing === undefined ? null : `${path}.${missing}: нет поля`
 }
 
+/** `changed_fields`: непустой список без повторов из имён CHANGED_FIELDS и id полей или null. */
+function changedFieldsProblem(kind: ChangedFieldsKind, value: unknown, path: string) {
+  if (value === null) return null
+  if (!Array.isArray(value) || value.length === 0 || value.length > MAX_CHANGED_FIELDS) {
+    return `${path}: ожидается список из 1–${MAX_CHANGED_FIELDS} полей или null`
+  }
+  if (new Set(value).size !== value.length) return `${path}: поле названо дважды`
+  const names: readonly string[] = CHANGED_FIELDS[kind]
+  // Заметка пользовательских полей не имеет.
+  const known = (field: unknown) =>
+    names.includes(field as string) || (kind !== 'note_fields' && isUuid(field))
+  return value.every(known) ? null : `${path}: неизвестное поле`
+}
+
 function factProblem(kind: EventFactKind, value: unknown, path: string): string | null {
+  if (isChangedFieldsKind(kind)) return changedFieldsProblem(kind, value, path)
   switch (kind) {
     case 'uuid':
       return isUuid(value) ? null : `${path}: ожидается uuid`
@@ -485,7 +625,24 @@ export type JsonSchema = Record<string, unknown>
 
 const UUID_SCHEMA = { type: 'string', format: 'uuid' } as const
 
+/** Схема `changed_fields`: имена полей записи и id пользовательских полей. */
+function changedFieldsSchema(kind: ChangedFieldsKind): JsonSchema {
+  const names = { type: 'string', enum: [...CHANGED_FIELDS[kind]] }
+  return {
+    type: ['array', 'null'],
+    minItems: 1,
+    maxItems: MAX_CHANGED_FIELDS,
+    uniqueItems: true,
+    items: kind === 'note_fields' ? names : { anyOf: [names, UUID_SCHEMA] },
+    description:
+      kind === 'note_fields'
+        ? 'Изменённые поля, как в ответе API, без значений'
+        : `Изменённые поля без значений: имя — как в ответе API, пользовательское поле — своим id. null — полей больше ${MAX_CHANGED_FIELDS}: прочитайте запись целиком`,
+  }
+}
+
 function factSchema(kind: EventFactKind): JsonSchema {
+  if (isChangedFieldsKind(kind)) return changedFieldsSchema(kind)
   switch (kind) {
     case 'uuid':
       return UUID_SCHEMA
@@ -581,4 +738,5 @@ export function eventBodySchema(type: EventType, actorSchema: JsonSchema = EVENT
   } satisfies JsonSchema
 }
 
+export * from './changed-fields.ts'
 export * from './webhooks.ts'

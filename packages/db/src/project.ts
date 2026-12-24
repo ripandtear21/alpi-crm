@@ -45,6 +45,8 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
  * не отменить, если транзакция откатится.
  */
 interface Pending {
+  /** Действия в самой транзакции, последними перед фиксацией (beforeCommit). */
+  committing: (() => Promise<void>)[]
   committed: (() => Promise<void>)[]
   rolledBack: (() => Promise<void>)[]
 }
@@ -55,6 +57,15 @@ function pending(trx: Kysely<Database>): Pending {
   const found = pendingOf.get(trx)
   if (!found) throw new Error('действие после транзакции: это не транзакция withProject')
   return found
+}
+
+/**
+ * `action` — в самой транзакции withProject `trx`, последним перед фиксацией (события об изменении
+ * записи, apps/api/src/events/record-events.ts): когда `fn` закончилась и видно всё, что она
+ * записала. Сбой действия откатывает транзакцию, откатилась раньше — действие не выполняется.
+ */
+export function beforeCommit(trx: Kysely<Database>, action: () => Promise<void>): void {
+  pending(trx).committing.push(action)
 }
 
 /** `action` — после фиксации транзакции withProject `trx`; откатилась — не выполняется. */
@@ -86,7 +97,8 @@ async function runPending(actions: Pending['committed']): Promise<void> {
  * Изолирует только при подключении ролью приложения (член alpi_app); на владельца таблиц
  * политики не действуют.
  *
- * После исхода транзакции, до возврата, идут действия afterCommit или afterRollback.
+ * После `fn`, до фиксации, идут действия beforeCommit; после исхода транзакции, до возврата, —
+ * действия afterCommit или afterRollback.
  */
 export async function withProject<T>(
   db: Kysely<Database>,
@@ -96,7 +108,7 @@ export async function withProject<T>(
   if (!UUID.test(projectId)) {
     throw new Error(`id проекта должен быть uuid, получено: ${JSON.stringify(projectId)}`)
   }
-  const actions: Pending = { committed: [], rolledBack: [] }
+  const actions: Pending = { committing: [], committed: [], rolledBack: [] }
   let committing = false
   let result: T
   try {
@@ -104,6 +116,8 @@ export async function withProject<T>(
       pendingOf.set(trx, actions)
       await sql`select set_config('app.project_id', ${projectId}, true)`.execute(trx)
       const value = await fn(trx)
+      // Действие может добавить следующее: обход дойдёт и до него.
+      for (const action of actions.committing) await action()
       committing = true
       return value
     })

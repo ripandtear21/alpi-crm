@@ -42,6 +42,7 @@ import {
   type OwnerWarnings,
   readOwnerId,
 } from '../contacts/owner.ts'
+import { emitEvent } from '../events/emit.ts'
 import type { FieldViewer } from '../fields/access.ts'
 import { clearedRequired, missingRequired, requiredFieldsOutcome } from '../fields/requirements.ts'
 import {
@@ -413,6 +414,7 @@ async function createOrganization(
     .returningAll()
     .executeTakeFirstOrThrow()
   await finishCustom(ctx, { type: 'organization', id: row.id }, custom.value, { history: false })
+  await emitEvent(ctx, 'organization.created', { organization_id: row.id })
   return ok({ ...(await view(ctx, row)), ...warnings })
 }
 

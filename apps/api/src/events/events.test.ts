@@ -64,6 +64,7 @@ describe('события', () => {
   let reason: string
   let archivedReason: string
   let customCode: string
+  let customId: string
   /** Тела всех событий прогона — для проверки персональных данных. */
   const bodies: unknown[] = []
   const seen = new Set<string>()
@@ -99,7 +100,7 @@ describe('события', () => {
       201,
     )
     customCode = 'podia_text'
-    await json(
+    const field = await json<{ id: string }>(
       await call(admin, 'POST', '/v1/fields', {
         groupId: group.id,
         nameUk: 'Текст події',
@@ -108,6 +109,7 @@ describe('события', () => {
       }),
       201,
     )
+    customId = field.id
   })
 
   afterAll(async () => {
@@ -399,9 +401,14 @@ describe('события', () => {
       })
       expect(JSON.stringify(event.event.body)).not.toMatch(/Переїхав|навесні/)
 
-      // Смена причины и комментария у проигранной сделки — не «проиграна»: события нет.
+      // Смена причины и комментария у проигранной сделки — не «проиграна», а изменение полей.
       await lose({ lostReasonId: reason, lostComment: 'Інший коментар' })
-      expect(await newEvents()).toEqual([])
+      const changed = await single('deal.updated')
+      expect(changed.facts).toEqual({
+        deal_id: deal.id,
+        changed_fields: ['lostReasonId', 'lostReasonText', 'lostComment'],
+      })
+      expect(JSON.stringify(changed.event.body)).not.toContain('коментар')
     })
 
     it('ответственный: передать, снять в общую очередь, взять в работу', async () => {
@@ -442,7 +449,9 @@ describe('события', () => {
       expect((unarchived.event.body as { data: Data }).data).not.toHaveProperty('reason')
     })
 
-    it('сумма, название, пользовательские поля, корзина — без событий', async () => {
+    // Тикет crm-integrations-api/32; прежнее «без событий» отменено 2026-12-24, 13.0.5. Остальные
+    // пути и записи — record-events.test.ts.
+    it('сумма, название и пользовательское поле одной правкой — один deal.updated', async () => {
       const deal = await createDeal(manager)
       await newEvents()
       await json(
@@ -452,7 +461,10 @@ describe('события', () => {
           custom: { [customCode]: `${FAKE.custom} 2` },
         }),
       )
-      expect(await newEvents()).toEqual([])
+      expect((await single('deal.updated')).facts).toEqual({
+        deal_id: deal.id,
+        changed_fields: ['title', 'amount', customId],
+      })
     })
 
     it('contact.created и contact.possible_duplicate', async () => {
@@ -478,12 +490,20 @@ describe('события', () => {
       const third = await createContact(manager)
       await newEvents()
       await json(await call(manager, 'PUT', `/v1/contacts/${third.id}`, { emails: [FAKE.email] }))
-      expect((await single('contact.possible_duplicate')).facts).toEqual({ contact_id: third.id })
-      // Уже отмеченный — второй раз события нет.
+      const marked = await newEvents()
+      expect(marked.map((e) => e.type)).toEqual(['contact.possible_duplicate', 'contact.updated'])
+      expect(marked.map((e) => (e.body as { data: Data }).data)).toEqual([
+        expect.objectContaining({ contact_id: third.id }),
+        expect.objectContaining({ contact_id: third.id, changed_fields: ['emails'] }),
+      ])
+      // Уже отмеченный — второй раз отметки нет.
       await json(
         await call(manager, 'PUT', `/v1/contacts/${third.id}`, { lastName: FAKE.lastName }),
       )
-      expect(await newEvents()).toEqual([])
+      expect((await single('contact.updated')).facts).toEqual({
+        contact_id: third.id,
+        changed_fields: ['lastName'],
+      })
     })
   })
 
@@ -620,7 +640,12 @@ describe('события', () => {
     const document = (await res.json()) as {
       webhooks: Record<
         string,
-        { post: { requestBody: { content: Record<string, { schema: { $ref: string } }> } } }
+        {
+          post: {
+            description: string
+            requestBody: { content: Record<string, { schema: { $ref: string }; example: unknown }> }
+          }
+        }
       >
       components: { schemas: Record<string, unknown> }
     }
@@ -629,17 +654,32 @@ describe('события', () => {
         'contact.created',
         'contact.merged',
         'contact.possible_duplicate',
+        'contact.restored',
+        'contact.trashed',
         'contact.unmerged',
+        'contact.updated',
         'deal.archived',
         'deal.created',
         'deal.lost',
         'deal.merged',
         'deal.owner_changed',
         'deal.reopened',
+        'deal.restored',
         'deal.stage_changed',
+        'deal.trashed',
         'deal.unarchived',
         'deal.unmerged',
+        'deal.updated',
         'deal.won',
+        'file.created',
+        'file.trashed',
+        'note.created',
+        'note.trashed',
+        'note.updated',
+        'organization.created',
+        'organization.restored',
+        'organization.trashed',
+        'organization.updated',
         'registration.created',
         'operation.undone',
         'task.created',
@@ -650,7 +690,12 @@ describe('события', () => {
       ].sort(),
     )
     for (const [type, webhook] of Object.entries(document.webhooks)) {
-      const ref = webhook.post.requestBody.content['application/json']?.schema.$ref ?? ''
+      const content = webhook.post.requestBody.content['application/json']
+      const ref = content?.schema.$ref ?? ''
+      // Пример — настоящее тело: та же проверка, что перед записью события.
+      expect(eventBodyProblem(content?.example), type).toBeNull()
+      // О петле «сервис правит — получает событие — правит снова» — у событий об изменении полей.
+      expect(webhook.post.description.includes('петля'), type).toBe(type.endsWith('.updated'))
       const schema = document.components.schemas[ref.replace('#/components/schemas/', '')] as {
         properties: {
           type: { const: string }

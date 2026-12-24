@@ -4,7 +4,7 @@ import { OpenAPIHono } from '@hono/zod-openapi'
 import { type Selectable, sql } from 'kysely'
 import { requestAuthor } from '../api-keys/actor.ts'
 import { recordInRequest } from '../audit/record.ts'
-import { type FieldChange, recordChanges } from '../change-log/record.ts'
+import { authorOf, type FieldChange, recordChanges } from '../change-log/record.ts'
 import {
   type Ctx,
   fail,
@@ -17,6 +17,7 @@ import {
   typed,
   UUID,
 } from '../contacts/http.ts'
+import { emitNoteEvent, emitNoteUpdated } from '../events/attached-events.ts'
 import { decodePageCursor, encodePageCursor, isoMicros } from '../filters/page.ts'
 import { type PermissionsEnv, requirePermission } from '../middleware/permissions.ts'
 import {
@@ -67,7 +68,9 @@ import { noteStartOf } from './start.ts'
 // запись (маршрут) и запись в охвате изменения; текст по-прежнему меняет только автор. Повтор
 // ничего не меняет и в журнал не пишется. Кто закрепил, не хранится: закрепление и открепление
 // пишутся в журнал проекта (note.pinned, note.unpinned) с автором запроса. Это update заметки:
-// триггер deal_touch (0040) его не видит, «Час оновлення» сделки не сдвигается, событий нет.
+// триггер deal_touch (0040) его не видит, «Час оновлення» сделки не сдвигается. Событие —
+// note.updated с полем pinnedAt (тикет crm-integrations-api/32; прежнее «событий нет» отменено
+// 2026-12-24, 13.0.5).
 // Не больше MAX_PINNED_NOTES живых закреплённых у записи (заметки в корзине не считаются) —
 // 422 PIN_LIMIT_REACHED; счёт под рекомендательной блокировкой записи до конца транзакции.
 //
@@ -304,6 +307,7 @@ async function createNote(c: Ctx, type: EntityType): Promise<Result<NoteView>> {
     .returning('id')
     .executeTakeFirstOrThrow()
   if (pinned.value) await recordPin(c, entity.value, id, true)
+  await emitNoteEvent(authorOf(c), 'created', id, targetValues(entity.value))
   return ok(
     view(await selectNotes(c, entity.value).where('note.id', '=', id).executeTakeFirstOrThrow()),
   )
@@ -365,8 +369,11 @@ async function updateNote(c: Ctx, type: EntityType): Promise<Result<NoteView>> {
     .set({ text: text.value, updated_at: updatedAt })
     .where('id', '=', note.id)
     .execute()
-  if (c.get('actor').type === 'api_key' && note.text !== text.value) {
-    await recordNoteChange(c, note.id, { field: 'text', before: note.text, after: text.value })
+  if (note.text !== text.value) {
+    // Правка ключом есть в истории, и событие выводится из неё; правка по сессии — нет.
+    await (c.get('actor').type === 'api_key'
+      ? recordNoteChange(c, note.id, { field: 'text', before: note.text, after: text.value })
+      : emitNoteUpdated(authorOf(c), note.id, targetValues(entity), 'text'))
   }
   return ok(
     view(await selectNotes(c, entity).where('note.id', '=', note.id).executeTakeFirstOrThrow()),
@@ -380,6 +387,7 @@ async function deleteNote(c: Ctx, type: EntityType): Promise<Result<null>> {
   const actor = c.get('actor')
   if (actor.type === 'user') {
     await c.get('db').deleteFrom('note').where('id', '=', id).execute()
+    await emitNoteEvent(authorOf(c), 'trashed', id, targetValues(found.value.entity))
     return ok(null)
   }
   // Строка заблокирована в ownNote: заметка ещё жива.
@@ -461,6 +469,7 @@ async function pinNote(c: Ctx, type: EntityType, pinned: boolean): Promise<Resul
       .where('id', '=', note.id)
       .execute()
     await recordPin(c, entity.value, note.id, pinned)
+    await emitNoteUpdated(authorOf(c), note.id, targetValues(entity.value), 'pinnedAt')
   }
   return ok(
     view(
