@@ -1,7 +1,7 @@
 import type { Database } from '@alpi/db'
-import { can, SCOPES, type Scope } from '@alpi/shared'
+import { can, type Scope } from '@alpi/shared'
 import { OpenAPIHono } from '@hono/zod-openapi'
-import { type Expression, type ExpressionBuilder, type Kysely, type SqlBool, sql } from 'kysely'
+import { type Kysely, sql } from 'kysely'
 import { pipedriveLinked, pipedriveNumber } from '../contacts/contacts.ts'
 import { type Ctx, fail, likePattern, refusalHook, refuse, typed } from '../contacts/http.ts'
 import { keysOfContacts, plainKeys } from '../contacts/keys.ts'
@@ -29,6 +29,7 @@ import {
   textMatch,
 } from './match.ts'
 import { searchRoute } from './openapi.ts'
+import { type DealRow, visibleDeals } from './visible-deals.ts'
 
 // Быстрый поиск (тикет crm-deals/08; spec.md MVP, раздел 5.4): `GET /v1/search?q=…` (снаружи —
 // /api/v1/search) по сделкам, контактам и организациям текущего проекта. Ничего не меняет и
@@ -50,6 +51,9 @@ import { searchRoute } from './openapi.ts'
 //   Поэтому сначала ищутся только сильно похожие (STRONG_SIMILARITIES): порядок выдачи — по
 //   похожести, и если их набралось на группу, остальные всё равно стояли бы ниже. Не набралось —
 //   полный поиск. Выдача и «есть ещё» от ступеней не зависят (search.test.ts).
+// - Роль со списком воронок до полного поиска доходит чаще: сильно похожих среди видимых мало. Если и
+//   самих видимых сделок мало, полный поиск идёт от них (visible-deals.ts, тикет crm-build/33). Роль
+//   «все воронки» ищет прежними запросами.
 // - Кандидатов выбирают представления *_search (packages/db/migrations/0015_search.ts): только
 //   через них триграммный индекс работает под row-level security. Подзапрос с OFFSET 0 —
 //   граница для планировщика: иначе он сливает представление с той же таблицей запроса
@@ -168,20 +172,6 @@ export function dealsQuery(
 }
 
 /**
- * Охват контактов в поиске сделок. Найденная сделка живая и в охвате `scopes.deals`, поэтому сама
- * открывает свой основной контакт любому охвату контактов не уже её (DEAL_RULE, contacts/scope.ts):
- * правила контакта на тысячах похожих имён перебирать не нужно (тикет crm-build/33).
- */
-function contactOfFoundDeal(
-  scopes: { deals: Scope; contacts: Scope },
-  viewer: Viewer,
-): (eb: ExpressionBuilder<Database, 'contact'>) => Expression<SqlBool> {
-  return SCOPES.indexOf(scopes.contacts) >= SCOPES.indexOf(scopes.deals)
-    ? (eb) => eb('contact.merged_into_id', 'is', null)
-    : (eb) => contactScopePredicate(eb, scopes.contacts, viewer)
-}
-
-/**
  * Сделки по телефону или email основного контакта, новые сверху; ещё — с этими цифрами в названии
  * и сделка по номеру Pipedrive (первой). `contacts` — охват чтения контактов; null — права нет.
  * `nearest` — только среди самых новых сделок охвата (nearestRows, match.ts).
@@ -199,13 +189,13 @@ export function dealsOfContactsQuery(
   let found = nearest ? sql`select id from newest where id in ${titled}` : sql`${titled}`
   if (linked !== null) found = sql`${found} union ${linked}`
   if (scopes.contacts !== null) {
-    const contactScope = contactOfFoundDeal({ ...scopes, contacts: scopes.contacts }, viewer)
+    const contactScope = scopes.contacts
     let contacts = db
       .selectFrom('contact')
       .select('id')
       .where('id', 'in', contactCandidates(query))
       .where('deleted_at', 'is', null)
-      .where(contactScope)
+      .where((eb) => contactScopePredicate(eb, contactScope, viewer))
     if (nearest) {
       contacts = contacts.where('id', 'in', sql<string>`(select primary_contact_id from newest)`)
     }
@@ -251,13 +241,13 @@ export function dealsByNameQuery(
     found = sql`${found} union all select id, 2 from deal where id in ${pipedriveLinked('deal', query.pipedriveId)}`
   }
   if (scopes.contacts !== null) {
-    const contactScope = contactOfFoundDeal({ ...scopes, contacts: scopes.contacts }, viewer)
+    const contactScope = scopes.contacts
     const contacts = db
       .selectFrom('contact')
       .select(['id', sql<number>`word_similarity(${query.q}, ${CONTACT_NAME})`.as('rank')])
       .where('id', 'in', contactCandidates(query, matches))
       .where('deleted_at', 'is', null)
-      .where(contactScope)
+      .where((eb) => contactScopePredicate(eb, contactScope, viewer))
     found = sql`${found} union all
       select d.id, c.rank from ${contacts} c join deal d on d.primary_contact_id = c.id`
   }
@@ -344,14 +334,23 @@ async function search(
 
   // Запросы идут по очереди: у транзакции проекта одно соединение.
   const dealScopes = { deals: deals.read, contacts: seesContacts ? contacts.read : null }
+  const rankedDeals = (build: (matches: TextMatches) => { execute(): Promise<DealRow[]> }) =>
+    rankedRows(
+      db,
+      build,
+      undefined,
+      viewer.pipelines === 'all'
+        ? undefined
+        : () => visibleDeals(db, query, dealScopes, viewer, { byContact: dealsByContact }),
+    )
   const findDeals = () => {
     if (!dealsByContact) {
       return searchesDeals(query)
-        ? rankedRows(db, (matches) => dealsQuery(db, query, deals.read, viewer, matches))
+        ? rankedDeals((matches) => dealsQuery(db, query, deals.read, viewer, matches))
         : []
     }
     return query.kind === 'text'
-      ? rankedRows(db, (matches) => dealsByNameQuery(db, query, dealScopes, viewer, matches))
+      ? rankedDeals((matches) => dealsByNameQuery(db, query, dealScopes, viewer, matches))
       : nearestRows(db, query, (nearest) =>
           dealsOfContactsQuery(db, query, dealScopes, viewer, nearest),
         )
