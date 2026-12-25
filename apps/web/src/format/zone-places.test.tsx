@@ -516,32 +516,32 @@ describe('день проекта: даты выигрыша, проигрыша
   })
 })
 
+/** Условие, как в окне фильтра: введённое сразу в нём. */
+function Row({
+  condition,
+  onChange,
+}: {
+  condition: FilterCondition
+  onChange: (next: ConditionDraft) => void
+}) {
+  const [current, setCurrent] = useState<ConditionDraft>({ value: undefined, ...condition })
+  return (
+    <ConditionRow
+      entity="deals"
+      options={{}}
+      customFields={[]}
+      condition={current}
+      onChange={(next) => {
+        onChange(next)
+        setCurrent(next)
+      }}
+      onRemove={() => {}}
+    />
+  )
+}
+
 describe('даты в фильтре', () => {
   const VIEWER_DAY = 'Рахуємо за часовим поясом того, хто дивиться'
-
-  /** Условие, как в окне фильтра: введённое сразу в нём. */
-  function Row({
-    condition,
-    onChange,
-  }: {
-    condition: FilterCondition
-    onChange: (next: ConditionDraft) => void
-  }) {
-    const [current, setCurrent] = useState<ConditionDraft>({ value: undefined, ...condition })
-    return (
-      <ConditionRow
-        entity="deals"
-        options={{}}
-        customFields={[]}
-        condition={current}
-        onChange={(next) => {
-          onChange(next)
-          setCurrent(next)
-        }}
-        onRemove={() => {}}
-      />
-    )
-  }
 
   function openRow(personal: string | null, condition: FilterCondition) {
     cleanup()
