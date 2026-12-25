@@ -277,8 +277,12 @@ describe('поиск по телефону на 150 тыс. контактов',
 
   // Подстрока двух знаков ищется всеми написаниями вместо ILIKE (тикет crm-build/26).
   it('два знака: кандидаты — те же, что по прежнему условию', async () => {
-    // \u212A — знак кельвина: строчная у него тоже «k».
-    const odd = 'ЇЖак|їжак|50% знижки|а_б|а\\б|Ґанок|ґАНОК|\u212Aim|Kim'.split('|')
+    // \u212A — знак кельвина: строчная у него тоже «k». Подстроку из середины слова находит только
+    // первая половина запроса: начало слова нашли бы и похожие слова.
+    const odd = [
+      ...'ЇЖак|їжак|50% знижки|а_б|а\\б|Ґанок|ґАНОК|\u212Aim|Kim'.split('|'),
+      ..."ЗаЇзд|Соломія|СОЛОМІЯ|МАР’ЯНА|Мар’яна|Мар'яна|Erika|ERIKA|Eri\u212Aa".split('|'),
+    ]
     await h.owner
       .insertInto('contact')
       .values(odd.map((first_name) => ({ project_id: project, first_name })))
@@ -288,7 +292,7 @@ describe('поиск по телефону на 150 тыс. контактов',
       const ids = async (from: ReturnType<typeof candidates>) =>
         (await sql<{ id: string }>`select id from ${from} found order by id`.execute(trx)).rows
       const counts: Record<string, number> = {}
-      for (const q of 'їж|ЇЖ|ко|Ко|ґа|0%|% |а_|_б|а\\|99|ki'.split('|')) {
+      for (const q of 'їж|ЇЖ|ко|Ко|ґа|0%|% |а_|_б|а\\|99|ki|аї|АЇ|мІ|р’|’Я|ik|IK'.split('|')) {
         const pattern = likePattern(q)
         const usual = await ids(candidates('contact_search', textMatch(q, pattern, 'all')))
         const found = await ids(textCandidates('contact_search', q, pattern, 'all'))
@@ -298,6 +302,7 @@ describe('поиск по телефону на 150 тыс. контактов',
         counts[q] = found.length
       }
       expect(counts).toMatchObject({ їж: 2, ЇЖ: 2, ґа: 2, '0%': 1 })
+      expect(counts).toMatchObject({ аї: 1, АЇ: 1, мІ: 2, 'р’': 2, ik: 3, IK: 3 })
       expect(counts.ко).toBeGreaterThan(0)
     })
     await h.owner
