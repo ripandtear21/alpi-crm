@@ -27,7 +27,7 @@ import {
   parseMatch,
   rankedRows,
   type TextMatches,
-  textMatch,
+  textCandidates,
 } from './match.ts'
 import { searchRoute } from './openapi.ts'
 import { type DealRow, visibleDeals } from './visible-deals.ts'
@@ -151,7 +151,7 @@ export function dealsQuery(
 ) {
   // Номер Pipedrive из одних цифр — запрос вида «телефон»: название ищется теми же цифрами.
   const pattern = query.kind === 'text' ? query.pattern : likePattern(query.q)
-  const titled = candidates('deal_search', textMatch(query.q, pattern, matches))
+  const titled = textCandidates('deal_search', query.q, pattern, matches)
   const linked = query.pipedriveId === null ? null : pipedriveLinked('deal', query.pipedriveId)
   // Кандидаты по названию и по номеру — одним подзапросом (UNION): условие на id то же, что без
   // номера.
@@ -235,7 +235,7 @@ export function dealsByNameQuery(
   viewer: Viewer,
   matches: TextMatches = 'all',
 ) {
-  const titled = candidates('deal_search', textMatch(query.q, query.pattern, matches))
+  const titled = textCandidates('deal_search', query.q, query.pattern, matches)
   let found = sql`select id, word_similarity(${query.q}, title) as rank from deal where id in ${titled}`
   if (query.pipedriveId !== null) {
     // Похожесть не больше 1.
@@ -335,11 +335,7 @@ export function organizationsQuery(
   return db
     .selectFrom('organization')
     .select(['id', 'name'])
-    .where(
-      'id',
-      'in',
-      candidates('organization_search', textMatch(query.q, query.pattern, matches)),
-    )
+    .where('id', 'in', textCandidates('organization_search', query.q, query.pattern, matches))
     .where('deleted_at', 'is', null)
     .orderBy(sql`word_similarity(${query.q}, name)`, 'desc')
     .orderBy('name')

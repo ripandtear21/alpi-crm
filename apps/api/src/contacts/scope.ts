@@ -113,6 +113,15 @@ export function dealShowsPrimaryContact(scope: Scope, viewer: Viewer): RawBuilde
     and ${dealInScope(dealColumns(), scope, viewer)})`
 }
 
+const SCOPE_WIDTH: Record<Scope, number> = { own: 0, team: 1, all: 2 }
+
+/**
+ * Охват контактов `contacts` не уже охвата сделок `deals`: тогда каждая видимая сделка сама
+ * открывает свой основной контакт (dealShowsPrimaryContact), и проверять его отдельно не нужно.
+ */
+export const dealsShowTheirContacts = (deals: Scope, contacts: Scope): boolean =>
+  SCOPE_WIDTH[contacts] >= SCOPE_WIDTH[deals]
+
 /** Правила охвата контактов: контакт виден, если подходит хотя бы одно. */
 export const CONTACT_SCOPE_RULES: readonly ContactScopeRule[] = [...OWN_CONTACT_RULES, DEAL_RULE]
 

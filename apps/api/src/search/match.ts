@@ -68,6 +68,37 @@ export function textMatch(q: string, pattern: string, matches: TextMatches) {
   return matches === 'similar' ? sql`${q} <% text` : sql`(text ilike ${pattern} or ${q} <% text)`
 }
 
+/** Кириллица: у каждой буквы ровно одна строчная и одна заглавная, других пар база не знает. */
+const CYRILLIC = /^[А-Яа-яЁёІіЇїЄєҐґ]$/
+
+/**
+ * Подстрока `q` из одного-двух знаков без учёта регистра. ILIKE переводит в строчные каждую строку
+ * таблицы, и на 220 тысячах сделок это сотни миллисекунд; LIKE по всем написаниям (их не больше
+ * четырёх) находит то же. Другие буквы — по-прежнему ILIKE: у «k» есть и третье написание, знак
+ * кельвина.
+ */
+function shortSubstring(q: string): RawBuilder<unknown> {
+  let spellings = ['']
+  for (const ch of q) {
+    const cases = [...new Set([ch.toLowerCase(), ch.toUpperCase()])]
+    if (cases.length > 1 && !CYRILLIC.test(ch)) return sql`text ilike ${likePattern(q)}`
+    spellings = spellings.flatMap((start) => cases.map((end) => start + end))
+  }
+  return sql`text like any(${spellings.map(likePattern)}::text[])`
+}
+
+/**
+ * Кандидаты из представления `view` под текст `q` (textMatch). Подстроку короче трёх знаков
+ * триграммный индекс не ищет, и в одном условии с ней база считала похожесть у каждой строки.
+ * Поэтому у короткого запроса подстрока и похожие слова ищутся порознь: похожие — по индексу (тикет
+ * crm-build/26).
+ */
+export function textCandidates(view: string, q: string, pattern: string, matches: TextMatches) {
+  if (matches === 'similar' || q.length > 2) return candidates(view, textMatch(q, pattern, matches))
+  return sql<string>`(${candidates(view, shortSubstring(q))}
+    union ${candidates(view, textMatch(q, pattern, 'similar'))})`
+}
+
 /** По скольким контактам видно, частое ли слово. */
 const SAMPLE_ROWS = 200
 
@@ -138,7 +169,7 @@ export const CONTACT_NAME = sql`contact.first_name || ' ' || coalesce(contact.la
 export function contactCandidates(match: ContactMatch, matches: TextMatches = 'all') {
   switch (match.kind) {
     case 'text':
-      return candidates('contact_search', textMatch(match.q, match.pattern, matches))
+      return textCandidates('contact_search', match.q, match.pattern, matches)
     case 'email':
       return candidates('contact_email_search', sql`text like ${match.pattern}`)
     case 'phone-digits':

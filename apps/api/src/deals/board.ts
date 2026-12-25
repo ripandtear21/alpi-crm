@@ -25,7 +25,11 @@ import {
 import { type Ctx, type Outcome, ok, readLimit, refuse, UUID } from '../contacts/http.ts'
 import { type ContactKeyRows, keysOfContacts } from '../contacts/keys.ts'
 import { bothFilters, readFilterId, savedListFilter, withUnavailable } from '../contacts/list.ts'
-import { contactScopePredicate, contactSetPredicate } from '../contacts/scope.ts'
+import {
+  contactScopePredicate,
+  contactSetPredicate,
+  dealsShowTheirContacts,
+} from '../contacts/scope.ts'
 import { shownName } from '../contacts/shown-name.ts'
 import { unknownColumnText } from '../export/csv.ts'
 import { type CustomValues, visibleCustom } from '../fields/values.ts'
@@ -567,8 +571,11 @@ end`
  * Имена контактов для сортировки по контакту — соединением, `sort_contact` (listDealsPage): имя
  * подзапросом у каждой сделки база искала сотни тысяч раз (тикет crm-build/26).
  */
-const sortContact = (ctx: DealContext) =>
-  ctx.db
+const sortContact = (ctx: DealContext) => {
+  const { read } = ctx.permissions.scopes.contacts
+  // В выдаче — только видимые сделки (dealsWhere).
+  const scope = dealsShowTheirContacts(ctx.scope.read, read) ? 'all' : read
+  return ctx.db
     .selectFrom('contact')
     .select([
       'contact.id',
@@ -576,8 +583,9 @@ const sortContact = (ctx: DealContext) =>
         sql`concat_ws(' ', contact.first_name, nullif(contact.last_name, ''))`,
       ).as('name'),
     ])
-    .where(contactSetPredicate(ctx.permissions.scopes.contacts.read, ctx.viewer))
+    .where(contactSetPredicate(scope, ctx.viewer))
     .as('sort_contact')
+}
 
 /**
  * Колонки сортировки сделок → выражения (белый список, имя из запроса в SQL не идёт). Имя

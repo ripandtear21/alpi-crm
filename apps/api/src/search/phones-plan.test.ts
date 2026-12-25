@@ -2,17 +2,21 @@ import { type Database, withProject } from '@alpi/db'
 import { type Kysely, sql } from 'kysely'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import type { ContactSearchPage } from '../contacts/contacts.ts'
+import { likePattern } from '../contacts/http.ts'
 import { hiddenAmong, liveContacts, withPhoneKey, withPhoneTail } from '../contacts/phones.ts'
 import { contactScopePredicate } from '../contacts/scope.ts'
 import { type ApiHarness, type SignedInUser, startApiHarness } from '../testing/api-harness.ts'
 import {
   type ContactMatch,
+  candidates,
   contactCandidates,
   contactsQuery,
   matchingAmong,
   parseMatch,
   rankedRows,
   setSimilarityThreshold,
+  textCandidates,
+  textMatch,
 } from './match.ts'
 import {
   dealsByNameQuery,
@@ -269,6 +273,38 @@ describe('поиск по телефону на 150 тыс. контактов',
         expect(usual.length === ids.length).toBe(all)
       }
     })
+  }, 120_000)
+
+  // Подстрока двух знаков ищется всеми написаниями вместо ILIKE (тикет crm-build/26).
+  it('два знака: кандидаты — те же, что по прежнему условию', async () => {
+    // \u212A — знак кельвина: строчная у него тоже «k».
+    const odd = 'ЇЖак|їжак|50% знижки|а_б|а\\б|Ґанок|ґАНОК|\u212Aim|Kim'.split('|')
+    await h.owner
+      .insertInto('contact')
+      .values(odd.map((first_name) => ({ project_id: project, first_name })))
+      .execute()
+    await withProject(h.appDb, project, async (trx) => {
+      await setSimilarityThreshold(trx, 0.4)
+      const ids = async (from: ReturnType<typeof candidates>) =>
+        (await sql<{ id: string }>`select id from ${from} found order by id`.execute(trx)).rows
+      const counts: Record<string, number> = {}
+      for (const q of 'їж|ЇЖ|ко|Ко|ґа|0%|% |а_|_б|а\\|99|ki'.split('|')) {
+        const pattern = likePattern(q)
+        const usual = await ids(candidates('contact_search', textMatch(q, pattern, 'all')))
+        const found = await ids(textCandidates('contact_search', q, pattern, 'all'))
+        // Равенство — без вывода 150 тысяч строк.
+        const same = JSON.stringify(found) === JSON.stringify(usual)
+        expect(same, `«${q}»: ${found.length} и ${usual.length}`).toBe(true)
+        counts[q] = found.length
+      }
+      expect(counts).toMatchObject({ їж: 2, ЇЖ: 2, ґа: 2, '0%': 1 })
+      expect(counts.ко).toBeGreaterThan(0)
+    })
+    await h.owner
+      .deleteFrom('contact')
+      .where('project_id', '=', project)
+      .where('first_name', 'in', odd)
+      .execute()
   }, 120_000)
 
   it('частый запрос: свой клиент далеко в списке находится полным поиском, чужие — нет', async () => {
