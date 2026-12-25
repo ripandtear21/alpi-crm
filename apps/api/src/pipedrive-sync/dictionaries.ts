@@ -1,5 +1,5 @@
 import { type Database, withProject } from '@alpi/db'
-import { TASK_TYPE_ICONS } from '@alpi/shared'
+import { roundDecimal, TASK_TYPE_ICONS } from '@alpi/shared'
 import { type Kysely, sql, type Transaction } from 'kysely'
 import { z } from 'zod'
 import { projectCurrencies } from '../currencies/store.ts'
@@ -558,16 +558,22 @@ async function syncTaskTypes(pass: ProjectPass, types: PdActivityType[]) {
  */
 const archivedChanged = (archived: boolean) => sql<boolean>`(archived_at is null) = ${archived}`
 
-/** Цены товара Pipedrive в валютах проекта `currencies`; null — в Pipedrive её нет. */
+/**
+ * Цены товара Pipedrive в валютах проекта `currencies`, до копеек, как их хранит база: иначе 9.999 при
+ * 10.00 в базе считалась бы новой каждую загрузку. null — в Pipedrive цены нет.
+ */
 const productPrices = (product: PdProduct, currencies: readonly string[]) =>
   currencies.map((currency): PriceEntry => {
     const found = product.prices?.find((p) => p.currency.toUpperCase() === currency)?.price
-    return [currency, found === null || found === undefined || found < 0 ? null : found]
+    const empty = found === null || found === undefined || found < 0
+    return { currency, price: empty ? null : roundDecimal(found, 2) }
   })
 
 /** Цены товара в CRM — не `prices`. Сравнивает база, числами: 9.5 и «9.50» — одна цена. */
 function pricesChanged(prices: readonly PriceEntry[]) {
-  const wanted = Object.fromEntries(prices.filter(([, price]) => price !== null))
+  const wanted = Object.fromEntries(
+    prices.flatMap(({ currency, price }) => (price === null ? [] : [[currency, price]])),
+  )
   return sql<boolean>`(
     select coalesce(jsonb_object_agg(pp.currency, pp.price), '{}') from product_price pp
     where pp.project_id = product.project_id and pp.product_id = product.id

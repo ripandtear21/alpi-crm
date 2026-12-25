@@ -140,8 +140,12 @@ const PRODUCT_FIELDS = { name: 'name', archivedAt: 'archived_at' } as const
 
 /**
  * Прежние значения полей товара. Цены — по имени поля (`priceEur`), в том числе записанные, когда они
- * были столбцами. Архивная валюта годится: цена возвращается, а не выбирается. Из списка проекта валюта
- * цены уйти не могла: использованную не удаляют (миграция 0096).
+ * были столбцами. Архивная валюта годится: цена возвращается, а не выбирается.
+ *
+ * Использованную валюту из списка проекта не удаляют (миграция 0096), поэтому обычно вернуть цену есть
+ * куда. Исключение — сервер работал между 0096 и 0097: столбцы список не проверяли, и цену могли
+ * поставить и стереть в уже удалённой валюте. Такая цена не вернётся: внешний ключ откажет, товар
+ * останется как есть с отказом DB_23503.
  */
 function productChange(values: readonly UndoFieldValue[]): ProductChange {
   const prices = values.flatMap(({ field, value }): PriceChange[] => {
@@ -158,7 +162,9 @@ const PRODUCT_UNDO: UndoHandlerPart = {
   prefix: 'price',
   async states(trx, ids, { lock }) {
     if (ids.length === 0) return new Map()
-    const query = selectProducts(trx)
+    const query = trx
+      .selectFrom('product')
+      .select('id')
       .where('id', 'in', [...ids])
       .orderBy('id')
     return live(await (lock ? query.forUpdate() : query).execute())

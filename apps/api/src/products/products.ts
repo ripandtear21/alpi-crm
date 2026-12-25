@@ -64,10 +64,7 @@ type Result<T> = Outcome<T, ProductsErrorCode>
 
 const invalid = (path: string) => refuse(400, 'INVALID_PRODUCT', { path })
 
-export interface PriceChange {
-  currency: CurrencyCode
-  /** null — стереть цену. */
-  price: number | null
+export interface PriceChange extends PriceEntry {
   /** Цену в архивной валюте выбирает человек или ключ: годится только нынешняя. У отмены отметки нет. */
   archived?: boolean
 }
@@ -175,9 +172,6 @@ function checkArchived(
   return chosen ? refuse(422, 'CURRENCY_ARCHIVED', { path: `prices.${chosen.currency}` }) : ok(null)
 }
 
-const priceEntries = (prices: readonly PriceChange[]) =>
-  prices.map(({ currency, price }): PriceEntry => [currency, price])
-
 /** Что меняет запрос. `create` — название обязательно, архива нет. */
 async function readProduct(
   db: Kysely<Database>,
@@ -221,7 +215,7 @@ async function createProduct(c: Ctx): Promise<Result<ProductSummary>> {
     })
     .returning('id')
     .executeTakeFirstOrThrow()
-  await writePrices(author.db, id, priceEntries(prices))
+  await writePrices(author.db, id, prices)
   const row = await readRow(author.db, id)
   await recordChanges(author, { type: 'product', id }, createdByKey(author, productHistory(row)))
   return ok(productSummary(row))
@@ -250,7 +244,7 @@ export async function changeProduct(
     .set({ ...columns, updated_at: sql`now()` })
     .where('id', '=', id)
     .execute()
-  await writePrices(db, id, priceEntries(prices))
+  await writePrices(db, id, prices)
   const after = await readRow(db, id)
   const [was, now] = [productHistory(before), productHistory(after)]
   // Валюта, у которой цены не было или не стало, есть только в одном из двух.

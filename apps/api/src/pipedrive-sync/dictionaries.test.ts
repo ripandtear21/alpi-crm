@@ -532,7 +532,8 @@ describe('справочники Pipedrive', () => {
       is_deleted: false,
       prices: [
         { currency: 'UAH', price: 0 },
-        { currency: 'USD', price: 12.3 },
+        // В базе — 12.30: доли копейки не делают товар изменённым при каждой загрузке.
+        { currency: 'USD', price: 12.299 },
       ],
     })
     await syncDictionaries(sync.appDb, await onlyA())

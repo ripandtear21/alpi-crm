@@ -1,6 +1,7 @@
 import type { Database } from '@alpi/db'
 import type { CurrencyCode } from '@alpi/shared'
-import { type Kysely, sql } from 'kysely'
+import type { Kysely } from 'kysely'
+import { currentProject } from '../pipedrive-sync/links.ts'
 
 // Цены каталога в базе (тикет crm-build/39; packages/db/migrations/0097_product_prices.ts): строка —
 // цена товара в одной валюте проекта, нет строки — нет цены, ноль — цена. Читают и пишут их каталог
@@ -10,8 +11,12 @@ import { type Kysely, sql } from 'kysely'
 // её после FOR SHARE товара, отдельным запросом: в одном с блокировкой запросе цена была бы той, что
 // до ожидания.
 
-/** Цена товара в одной валюте; null — цены нет. */
-export type PriceEntry = readonly [currency: CurrencyCode, price: number | null]
+/** Цена товара в одной валюте. */
+export interface PriceEntry {
+  currency: CurrencyCode
+  /** null — цены нет, при записи — стереть. */
+  price: number | null
+}
 
 /** Цены товаров `ids` в валюте `currency`: id → цена; товара без цены в ней нет. */
 export async function pricesIn(
@@ -35,7 +40,7 @@ export async function writePrices(
   id: string,
   prices: readonly PriceEntry[],
 ): Promise<void> {
-  const erased = prices.flatMap(([currency, price]) => (price === null ? [currency] : []))
+  const erased = prices.flatMap(({ currency, price }) => (price === null ? [currency] : []))
   if (erased.length > 0) {
     await db
       .deleteFrom('product_price')
@@ -43,17 +48,8 @@ export async function writePrices(
       .where('currency', 'in', erased)
       .execute()
   }
-  const rows = prices.flatMap(([currency, price]) =>
-    price === null
-      ? []
-      : [
-          {
-            project_id: sql<string>`nullif(current_setting('app.project_id', true), '')::uuid`,
-            product_id: id,
-            currency,
-            price,
-          },
-        ],
+  const rows = prices.flatMap(({ currency, price }) =>
+    price === null ? [] : [{ project_id: currentProject, product_id: id, currency, price }],
   )
   if (rows.length === 0) return
   await db
