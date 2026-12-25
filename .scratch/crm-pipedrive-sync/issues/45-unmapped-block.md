@@ -27,10 +27,15 @@ Source: пункт 8 списка, который владелец одобри�
 ## Done when
 
 - [ ] В «Результат» — таблица всех разделов `pipedrive_unmapped`, которые пишут 6de299d2 и текущий main: показывается где или почему нет.
+  - evidence: commit pass · crm-pipedrive-sync/45: результат, снимки и Code story · - - · d1423352a2d8e42147fd1a53947c52f42418c9f5
 - [ ] Тест на каждый раздел с записью в форме, которую пишет 6de299d2.
+  - evidence: test-run pass · from-pipedrive/from-pipedrive.test.ts и values.test.ts; форма разделов сверена с настоящим кодом 6de299d2; GitHub run 51754349964, job «тесты» и «разделы, которые пишет 6de299d2» success · linux - · 62e093d4
 - [ ] Тест: закрытое поле, закрытый контакт, чужой проект, сделка закрытой воронки, ключ API.
+  - evidence: test-run pass · from-pipedrive/from-pipedrive.test.ts: права, охват, чужой проект, закрытая воронка, ключ API; GitHub run 51754349964, job «тесты» success · linux - · 62e093d4
 - [ ] Тест: слияние контактов и перенос сделки между проектами не теряют и не раскрывают значений.
+  - evidence: test-run pass · from-pipedrive/from-pipedrive.test.ts (слияние) и pipedrive-sync/unmapped-moved.test.ts (переезд, обрыв, обратный переезд); GitHub run 51754349964, job «тесты» success · linux - · 62e093d4
 - [ ] Снимки четырёх карточек: 390 и 1440 px, обе темы. Данные выдуманные.
+  - evidence: screenshot pass · 16 снимков .scratch/crm-pipedrive-sync/evidence/45-*.png, четыре карточки, 390 и 1440 px, обе темы; данные выдуманные; GitHub run 51755997832, job «снимки» success · linux dev · f9f41882 · scrub: 2026-12-25
 - [ ] `pnpm verify` зелёный (CI).
 
 ## Дополнение управляющей сессии 2026-12-25
