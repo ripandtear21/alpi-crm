@@ -730,12 +730,17 @@ describe('день смотрящего', () => {
         ['tomorrow', '2026-12-04'],
       ]) {
         const commands = await recorder.during(() =>
-          at(() => json(plain.call(app, 'GET', `/v1/tasks?limit=200&period=${period}`, { project }))),
+          at(() =>
+            json(plain.call(app, 'GET', `/v1/tasks?limit=200&period=${period}`, { project })),
+          ),
         )
         const list = commands.find((command) => command.sql.includes('sort_key'))
         expect(list?.sql, period).not.toContain('date_trunc')
         // День — параметром обоих краёв периода.
-        expect(list?.parameters.filter((value) => value === day), period).toHaveLength(2)
+        expect(
+          list?.parameters.filter((value) => value === day),
+          period,
+        ).toHaveLength(2)
       }
     })
 

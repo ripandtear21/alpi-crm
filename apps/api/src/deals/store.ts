@@ -338,11 +338,7 @@ const anyId = (ids: readonly string[]) => sql<boolean>`id = any(${[...ids]}::uui
 export async function lockDeals(db: Kysely<Database>, ids: readonly string[]): Promise<DealRow[]> {
   if (ids.length === 0) return []
   const shared = new Set(await lockDealContacts(db, ids))
-  const rows = await selectDeals(db)
-    .where(anyId(ids))
-    .orderBy('id')
-    .forUpdate()
-    .execute()
+  const rows = await selectDeals(db).where(anyId(ids)).orderBy('id').forUpdate().execute()
   // Основной контакт сменился, пока ждали контакты (сделки перенесло слияние контактов): его
   // блокировка — уже после сделки. shortcut: порядок здесь не соблюдён. Взаимоблокировку с ещё
   // одним слиянием этого контакта слияние и откат превращают в 409 MERGE_RETRY
@@ -403,11 +399,7 @@ export async function lockDealContacts(
   ids: readonly string[],
 ): Promise<string[]> {
   if (ids.length === 0) return []
-  const rows = await db
-    .selectFrom('deal')
-    .select('primary_contact_id')
-    .where(anyId(ids))
-    .execute()
+  const rows = await db.selectFrom('deal').select('primary_contact_id').where(anyId(ids)).execute()
   const contactIds = [...new Set(rows.flatMap((row) => row.primary_contact_id ?? []))]
   await shareContacts(db, contactIds)
   return contactIds
