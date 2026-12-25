@@ -1515,7 +1515,7 @@ describe('запись', () => {
       for (const project of [alpi, franch]) {
         await syncProjectFields(sync.appDb, project, 'deal', [money], new Set([MONEY_KEY]))
       }
-      await listed(alpi, ['SEK', 'NOK', 'DKK', 'CZK', 'HUF', 'RON', 'BGN', 'MDL'])
+      await listed(alpi, ['SEK', 'NOK', 'DKK', 'CZK', 'HUF', 'RON', 'BGN', 'MDL'], ['PHP', 'THB'])
       await listed(franch, [], ['CZK'])
     })
 
@@ -1538,6 +1538,46 @@ describe('запись', () => {
       expect((await dealIn(1703, franch)).custom).toEqual({})
       // Новая сделка чужой валюты в список не вносит.
       expect(await list(franch)).not.toHaveProperty('SEK')
+    })
+
+    it('архивная валюта без переезда: у новой сделки и у новой версии записанной — и сумма, и своё поле в другой валюте', async () => {
+      const raw = { ...won, currency: 'PHP', ...custom('THB') }
+      const [created] = await write(deal(1720, raw))
+      expect(created?.outcome).toBe('created')
+      await write(deal(1721, { ...won, currency: 'EUR', ...custom('EUR') }))
+      const [updated] = await write(deal(1721, { ...raw, update_time: T2 }))
+      expect(updated?.outcome).toBe('updated')
+      for (const id of [1720, 1721]) {
+        const row = await dealIn(id)
+        expect([row.amount, row.currency]).toEqual(['70.50', 'PHP'])
+        expect(Object.values(row.custom as object)).toEqual([{ amount: 12.5, currency: 'THB' }])
+        expect(await openIssues(id)).toEqual([])
+      }
+      const fieldIssues = await openIssues(MONEY_KEY, 'deal_field')
+      expect(fieldIssues.filter((issue) => issue.project_id === alpi)).toEqual([])
+      expect(await list(alpi)).toMatchObject({ PHP: 'archived', THB: 'archived' })
+    })
+
+    it('значение ждало поля или валюты: архивная валюта дописывается, когда завели поле и когда она появилась в списке', async () => {
+      const late = { ...money, key: `n${'9'.padStart(39, '0')}`, name: 'Аванс' }
+      const fields = new Map([...ctx.fields, [MONEY_KEY, money], [late.key, late]])
+      const raw = deal(1722, {
+        ...won,
+        custom_fields: {
+          [MONEY_KEY]: { value: 12.5, currency: 'TZS' },
+          [late.key]: { value: 3, currency: 'THB' },
+        },
+      })
+      const values = async () => new Set(Object.values((await dealIn(1722)).custom as object))
+      await upsert(raw, { fields })
+      expect(await values()).toEqual(new Set())
+      await syncProjectFields(sync.appDb, alpi, 'deal', [money, late], new Set([late.key]))
+      const advance = { amount: 3, currency: 'THB' }
+      expect(await values()).toEqual(new Set([advance]))
+      await listed(alpi, [], ['TZS'])
+      const [again] = await upsert(raw, { fields })
+      expect(again?.outcome).toBe('unchanged')
+      expect(await values()).toEqual(new Set([advance, { amount: 12.5, currency: 'TZS' }]))
     })
 
     it('переезд в проект, где валюты нет: сумма и валюта прежние, валюта встаёт в список архивной', async () => {

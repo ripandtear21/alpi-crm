@@ -596,6 +596,31 @@ describe('лиды Pipedrive', () => {
     }
   })
 
+  it('архивная валюта списка: у нового лида и у новой версии — и сумма, и своё поле в другой валюте', async () => {
+    const id = '0b6e2f7a-3838-4c1d-9a00-000000000039'
+    await sync.owner
+      .insertInto('project_currency')
+      .values(['PHP', 'THB'].map((code) => ({ project_id: alpi, code, archived_at: new Date(T0) })))
+      .execute()
+    const money = (code: string, budget: string) => ({
+      value: { amount: 20, currency: code },
+      [BUDGET_KEY]: 300,
+      [`${BUDGET_KEY}_currency`]: budget,
+    })
+    for (const [outcome, update_time, code, budget] of [
+      ['created', T1, 'PHP', 'THB'],
+      ['updated', T2, 'THB', 'PHP'],
+    ] as const) {
+      const raw = lead(id, { person_id: null, update_time, ...money(code, budget) })
+      expect((await upsertLead(ctx, raw))[0]?.outcome).toBe(outcome)
+      const row = await leadDeal(id)
+      expect([Number(row.amount), row.currency]).toEqual([20, code])
+      expect(Object.values(row.custom as object)).toEqual([{ amount: 300, currency: budget }])
+    }
+    expect(await openIssues(id)).toEqual([])
+    expect(await openIssues(BUDGET_KEY, 'deal_field')).toEqual([])
+  })
+
   it('лид без персоны — сделка без контакта; персону добавили — контакт стоит, убрали — снят (тикет 35)', async () => {
     const id = '0b6e2f7a-6666-4c1d-9a00-000000000006'
     // Прежняя загрузка такой лид не писала, а поднимала проблему.
