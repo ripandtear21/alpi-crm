@@ -12,12 +12,11 @@ import { type Ctx, fail, ok, refusalHook, refuse, typed, UUID } from '../contact
 import { contactScopePredicate } from '../contacts/scope.ts'
 import { closedDealIds } from '../deals/scope.ts'
 import { emitTaskEvent } from '../events/task-events.ts'
-import { rememberRemoved } from '../files/content.ts'
 import { readTaskListFilter } from '../filters/tasks.ts'
 import { taskFromPipedriveRoutes } from '../from-pipedrive/routes.ts'
 import { type PermissionsEnv, requirePermission } from '../middleware/permissions.ts'
 import { notifyTaskAssignment } from '../notifications/notifications.ts'
-import { OUT_OF_TRASH, trashedBy, trashedBySomeone } from '../trash/mark.ts'
+import { OUT_OF_TRASH, rememberTrashed, trashedBy } from '../trash/mark.ts'
 import { checkListValue } from '../value-lists/value-lists.ts'
 import { listTasks, type TaskListQuery, taskListZones, taskOwners, withLinkNames } from './list.ts'
 import {
@@ -503,10 +502,7 @@ async function purgeTask(ctx: TaskContext, id: string): Promise<Result<null>> {
     .select(['id', 'deleted_by', 'deleted_by_api_key_id'])
     .where('task_id', '=', found.value.id)
     .execute()
-  await rememberRemoved(
-    ctx.db,
-    files.filter(trashedBySomeone).map((file) => file.id),
-  )
+  await rememberTrashed(ctx.db, files)
   await ctx.db.deleteFrom('task').where('id', '=', found.value.id).execute()
   return ok(null)
 }

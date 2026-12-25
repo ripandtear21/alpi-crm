@@ -11,9 +11,11 @@ import { contactChains } from '../contacts/chains.ts'
 import { mergedDealIds } from '../deals/store.ts'
 import { fieldVisible } from '../fields/access.ts'
 import {
+  BOOKING,
   CUSTOM_FIELDS_KEY,
   DEAL_PRODUCTS_KEY,
   FILES_KEY,
+  optionIds,
   pdDay,
   STANDARD_FIELDS_KEY,
 } from '../pipedrive-sync/fields.ts'
@@ -43,8 +45,8 @@ import {
 
 export type UnacceptedOf = FieldEntity | 'task'
 
-interface UnmappedRow {
-  type: PipedriveEntityType
+interface UnmappedRow<Type extends PipedriveEntityType = PipedriveEntityType> {
+  type: Type
   id: string
   standard: unknown
   custom: unknown
@@ -57,13 +59,13 @@ interface UnmappedRow {
  * потом слитых в неё. id — готовым текстом: приведение `id::text` под row-level security в условие
  * индекса external_link_record_idx не попадает (contacts/pipedrive-info.ts).
  */
-export async function unmappedRows(
+export async function unmappedRows<Type extends PipedriveEntityType>(
   db: Kysely<Database>,
-  types: readonly PipedriveEntityType[],
+  types: readonly Type[],
   ids: readonly string[],
-): Promise<UnmappedRow[]> {
+): Promise<UnmappedRow<Type>[]> {
   if (ids.length === 0) return []
-  const { rows } = await sql<UnmappedRow>`
+  const { rows } = await sql<UnmappedRow<Type>>`
     select l.entity_type as type, l.external_id as id,
       u.data -> ${STANDARD_FIELDS_KEY}::text as standard,
       u.data -> ${CUSTOM_FIELDS_KEY}::text as custom,
@@ -105,23 +107,47 @@ export async function unacceptedOf(
 ): Promise<UnacceptedValue[]> {
   const { db } = reader
   const ids = await mergedInto(reader, type, id)
-  const rows = await unmappedRows(db, type === 'deal' ? ['deal', 'lead'] : [type], ids)
+  const types: readonly FieldsType[] = type === 'deal' ? ['deal', 'lead'] : [type]
+  const rows = await unmappedRows(db, types, ids)
   const phones = type === 'contact' && rows.length > 0 ? await phonesOf(db, id) : new Set<string>()
   const lines = type === 'deal' ? await linesOf(db, ids, rows) : NO_LINES
 
-  const items = rows.flatMap((row) => [
-    ...standardItems(row.type as FieldsType, row.standard),
-    ...(type === 'contact' ? contactKeys(row.standard, phones) : []),
-  ])
-  if (type !== 'task') items.push(...(await customItems(reader, type, rows, lines.purchases)))
+  const items = onceAcross(
+    rows.map((row) => [
+      ...standardItems(row.type, row.standard),
+      ...(type === 'contact' ? contactKeys(row.standard, phones) : []),
+    ]),
+  )
+  if (type !== 'task') {
+    items.push(...onceAcross(await customItems(reader, type, rows, lines.purchases)))
+  }
+  // Строка товара и файл Pipedrive — у одной записи: одинаковые на вид — разные, и видны все.
   for (const row of rows) items.push(...lineItems(row.products, lines.names))
   for (const row of rows) items.push(...fileItems(row.files))
   if (type !== 'task') {
     const notes = await unmappedRows(db, ['note'], await notesOf(db, type, ids))
     for (const note of notes) items.push(...fileItems(note.files))
   }
-  // Лид и сделка из него или слитые записи несут одно и то же: строка одна.
-  return [...new Map(items.map((item) => [JSON.stringify(item), item])).values()]
+  return items
+}
+
+/**
+ * Значения записей Pipedrive (`records` — по списку на запись) одним списком. Лид и сделка из него или слитые
+ * записи несут одно и то же — такая строка одна, а повтор внутри одной записи остаётся.
+ */
+function onceAcross(records: readonly (readonly UnacceptedValue[])[]): UnacceptedValue[] {
+  const shown = new Map<string, number>()
+  return records.flatMap((items) => {
+    const own = new Map<string, number>()
+    return items.filter((item) => {
+      const key = JSON.stringify(item)
+      const nth = (own.get(key) ?? 0) + 1
+      own.set(key, nth)
+      if (nth <= (shown.get(key) ?? 0)) return false
+      shown.set(key, nth)
+      return true
+    })
+  })
 }
 
 /** Номера контакта в CRM: по ним понятно, не принят номер или только его подпись. */
@@ -152,11 +178,11 @@ async function notesOf(
 interface Lines {
   /** id строки Pipedrive → товар строки в CRM. */
   names: ReadonlyMap<string, string>
-  /** `<id сделки>:<ключ поля>` брони и пакетов, из которых сделаны строки товаров. */
-  purchases: ReadonlySet<string>
+  /** `<id сделки>:<ключ поля>` брони и пакетов → варианты (или BOOKING), из которых сделаны строки товаров. */
+  purchases: ReadonlyMap<string, ReadonlySet<string>>
 }
 
-const NO_LINES: Lines = { names: new Map(), purchases: new Set() }
+const NO_LINES: Lines = { names: new Map(), purchases: new Map() }
 
 /** Строки товаров сделок `ids` со ссылками Pipedrive — если непринятое есть, к чему они нужны. */
 async function linesOf(
@@ -181,39 +207,56 @@ async function linesOf(
     .where('entity_id', 'in', [...nameOf.keys()])
     .execute()
   const names = new Map<string, string>()
-  const purchases = new Set<string>()
+  const purchases = new Map<string, Set<string>>()
   for (const link of links) {
     if (link.entity_type === 'deal_product_field') {
       // `<id сделки>:<ключ поля>:<вариант или booking>` (pipedrive-sync/purchases.ts).
-      purchases.add(link.external_id.split(':', 2).join(':'))
+      const [deal, key, option] = link.external_id.split(':')
+      const field = `${deal}:${key}`
+      purchases.set(field, (purchases.get(field) ?? new Set<string>()).add(option ?? ''))
     } else names.set(link.external_id, nameOf.get(link.entity_id) ?? '')
   }
   return { names, purchases }
 }
 
-/** Свои поля: видимых роли групп, а без поля CRM — тому, кто управляет интеграциями. */
+/**
+ * Что из значения `raw` брони или пакета строками товаров не стало (`made` — из чего они сделаны; нет — поле не
+ * про товары): значение целиком, варианты пакета без строки или ничего.
+ */
+function notMade(raw: unknown, made: ReadonlySet<string> | undefined): unknown[] {
+  if (made === undefined) return [raw]
+  // Из брони с неверным годом строка взяла не всё.
+  if (made.has(BOOKING)) return calendarDayProblem(pdDay(raw)) === 'year' ? [raw] : []
+  const left = optionIds(raw).filter((id) => !made.has(String(id)))
+  return left.length > 0 ? [left] : []
+}
+
+/**
+ * Свои поля строк `rows`, по списку на строку: видимых роли групп, а без поля CRM — тому, кто управляет
+ * интеграциями.
+ */
 async function customItems(
   { db, permissions }: Reader,
   entity: FieldEntity,
   rows: readonly UnmappedRow[],
-  purchases: ReadonlySet<string>,
-): Promise<UnacceptedValue[]> {
-  const values = rows.flatMap((row) =>
-    (isObject(row.custom) ? Object.entries(row.custom) : []).filter(
-      // Бронь и пакеты приняты строками товаров; из неверного года строка взяла не всё.
-      ([key, raw]) =>
-        !purchases.has(`${row.id}:${key}`) || calendarDayProblem(pdDay(raw)) === 'year',
+  purchases: Lines['purchases'],
+): Promise<UnacceptedValue[][]> {
+  const values = rows.map((row) =>
+    Object.entries(isObject(row.custom) ? row.custom : {}).flatMap(([key, raw]) =>
+      notMade(raw, purchases.get(`${row.id}:${key}`)).map((left) => ({ key, left })),
     ),
   )
-  if (values.length === 0) return []
-  const fields = await linkedFields(db, entity, [...new Set(values.map(([key]) => key))])
+  const keys = new Set(values.flat().map(({ key }) => key))
+  if (keys.size === 0) return []
+  const fields = await linkedFields(db, entity, [...keys])
   const integrations = can(permissions, 'integrations', 'edit')
-  return values.flatMap(([key, raw]) => {
+  const show = ({ key, left }: { key: string; left: unknown }): UnacceptedValue[] => {
     const field = fields.get(key)
-    if (field === undefined) return integrations ? [customItem(key, raw, null)] : []
+    if (field === undefined) return integrations ? [customItem(key, left, null)] : []
     const visible = !field.archived && fieldVisible(permissions, { groupId: field.groupId, entity })
-    return visible ? [customItem(key, raw, field)] : []
-  })
+    return visible ? [customItem(key, left, field)] : []
+  }
+  return values.map((own) => own.flatMap(show))
 }
 
 interface VisibleField extends LinkedField {

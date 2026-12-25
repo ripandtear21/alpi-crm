@@ -237,7 +237,7 @@ curl -X POST -H "$AUTH" -H 'Idempotency-Key: undo-0001-contact' "$CRM/api/v1/con
   этого поля нет.
 - `GET /v1/{deals|contacts|organizations|tasks}/{id}/from-pipedrive` — значения Pipedrive, которые CRM не
   приняла: массив из `kind` (`field`, `custom`, `product`, `file`), `field` или `name`, исходного `value` и
-  причины `reason`; у файла ещё `url` и `size`. Нечего показать — `[]`. Только чтение, право — как на саму
+  причины `reason`; у файла ещё `size`. Нечего показать — `[]`. Только чтение, право — как на саму
   запись. Поле из закрытой для роли группы не отдаётся; значение поля, которого в CRM нет (`key`), — только
   роли с правом «Інтеграції: змінювати».
 

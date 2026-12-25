@@ -6,7 +6,7 @@ import {
   type UnacceptedValue,
 } from '@alpi/shared'
 import { MAX_KEYS } from '../contacts/phones.ts'
-import { readExternalUrl } from '../files/external-url.ts'
+import { isPipedriveHost } from '../pipedrive-filters/client.ts'
 
 // Непринятые значения Pipedrive словами карточки (тикет crm-pipedrive-sync/45): из разделов строки
 // `pipedrive_unmapped` (пишет apps/api/src/pipedrive-sync) — строки блока «Из Pipedrive». Здесь только
@@ -28,7 +28,6 @@ const item = (
   key: null,
   value: null,
   label: null,
-  url: null,
   size: null,
   ...part,
 })
@@ -40,39 +39,39 @@ export const isObject = (value: unknown): value is Record<string, unknown> =>
 const entries = (section: unknown): [string, unknown][] =>
   isObject(section) ? Object.entries(section) : []
 
-const isPipedrive = (host: string) => /(^|\.)pipedrive\.com$/i.test(host)
-
-const URL_IN_TEXT = /https?:\/\/[^\s<>"']+/gi
-/** Параметры адреса, которые открывают чужое: ключи, временные подписи хранилищ. */
+// Адрес в тексте кончается пробелом или началом следующего адреса. Кавычки, апостроф и угловые скобки его
+// не завершают: лишнее вырезать безопаснее, чем отдать ключ, который стоит после них.
+const URL_IN_TEXT = /https?:\/\/(?:(?!https?:\/\/)\S)+/gi
+/** Имя и пароль в адресе: `https://имя:пароль@сайт`. */
+const LOGIN_IN_URL = /(https?:\/\/)[^\s/?#]*@/gi
+/** Параметры адреса, которые открывают чужое: ключи, временные подписи хранилищ (`;` — после `&amp;`). */
 const SECRET_PARAM =
-  /token|secret|password|signature|credential|policy|expires|^sig$|^x-amz-|(^|[_-])key$|apikey/i
-const TOKEN_IN_TEXT = /\b(api_token|access_token)=[^\s&"'<>]+/gi
+  /token|secret|password|signature|credential|policy|expires|apikey|key$|(^|;)(sig$|x-amz-)/i
+/** Параметр вне разобранного адреса: в пути был пробел, у адреса нет `https://`. */
+const PARAM_IN_TEXT = /([?&#;])([^\s=?&#;]+)=[^\s&]*/g
+const TOKEN_IN_TEXT = /\b(api_token|access_token)=[^\s&]+/gi
 
 /** Адрес без ключей: у адресов Pipedrive и у любых с SECRET_PARAM параметров нет вовсе. */
 function publicUrl(raw: string): string {
-  let url: URL
-  try {
-    url = new URL(raw)
-  } catch {
-    return raw.split(/[?#]/, 1)[0] ?? ''
-  }
+  const bare = raw.split(/[?#]/, 1)[0] ?? ''
+  if (!URL.canParse(raw)) return bare
+  const url = new URL(raw)
   const names = [url.search, url.hash].flatMap((part) => [
     ...new URLSearchParams(part.slice(1)).keys(),
   ])
-  const secret = isPipedrive(url.hostname) || names.some((name) => SECRET_PARAM.test(name))
-  if (!secret && url.username === '' && url.password === '') return raw
-  url.username = ''
-  url.password = ''
-  if (secret) {
-    url.search = ''
-    url.hash = ''
-  }
-  return url.href
+  const secret = isPipedriveHost(url.hostname) || names.some((name) => SECRET_PARAM.test(name))
+  return secret ? bare : raw
 }
 
-/** Текст без ключей и временных подписей в адресах. */
+/** Текст без ключей, временных подписей, имён и паролей в адресах. */
 export const publicText = (text: string): string =>
-  text.replace(URL_IN_TEXT, publicUrl).replace(TOKEN_IN_TEXT, '$1=…')
+  text
+    .replace(LOGIN_IN_URL, '$1')
+    .replace(URL_IN_TEXT, publicUrl)
+    .replace(PARAM_IN_TEXT, (param: string, before: string, name: string) =>
+      SECRET_PARAM.test(name) ? `${before}${name}=…` : param,
+    )
+    .replace(TOKEN_IN_TEXT, '$1=…')
 
 /** Значение Pipedrive текстом: строка, число, список, составное (`value`, `until`, `currency`). */
 export function valueText(raw: unknown): string | null {
@@ -283,13 +282,7 @@ const FILE_REASONS: Readonly<Record<string, UnacceptedReason>> = {
   empty: 'file_empty',
 }
 
-/** Адрес внешнего файла: `https:` (readExternalUrl), не Pipedrive и без ключей; иначе null. */
-function fileUrl(raw: unknown): string | null {
-  const href = readExternalUrl(raw)
-  return href === undefined || isPipedrive(new URL(href).hostname) ? null : publicText(href)
-}
-
-/** Файлы записи, которые не перенеслись. */
+/** Файлы записи, которые не перенеслись. Адреса у них нет: внешний файл с адресом — уже строка файла. */
 export function fileItems(section: unknown): UnacceptedValue[] {
   return entries(section).flatMap(([, file]) => {
     if (!isObject(file)) return []
@@ -303,7 +296,6 @@ export function fileItems(section: unknown): UnacceptedValue[] {
         name: valueText(file.name),
         label: valueText(file.remote),
         reason,
-        url: fileUrl(file.url),
         size: typeof file.size === 'number' && file.size >= 0 ? file.size : null,
       }),
     ]

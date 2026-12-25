@@ -41,7 +41,6 @@ export const unaccepted = (part: Partial<UnacceptedValue> = {}): UnacceptedValue
   value: null,
   label: null,
   reason: 'too_long',
-  url: null,
   size: null,
   ...part,
 })

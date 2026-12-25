@@ -27,7 +27,7 @@ import { type UnacceptedOf, unacceptedOf } from './unaccepted.ts'
 //   корзина, слитая) — тот же 404. Что из непринятого видит роль — unaccepted.ts.
 // - Отдельный маршрут, а не часть записи: списки, доска и ключи API непринятое не читают.
 
-export const UnacceptedSchema = z
+const UnacceptedSchema = z
   .strictObject({
     kind: z.enum(UNACCEPTED_KINDS).openapi({
       description:
@@ -50,12 +50,11 @@ export const UnacceptedSchema = z
       description: 'Подпись телефона, способ налога или место хранения внешнего файла',
     }),
     reason: z.enum(UNACCEPTED_REASONS).openapi({ description: 'Почему CRM значение не приняла' }),
-    url: z.string().nullable().openapi({ description: 'Адрес внешнего файла, только https' }),
     size: z.number().nullable().openapi({ description: 'Размер файла, байт' }),
   })
   .openapi('UnacceptedValue') satisfies z.ZodType<UnacceptedValue>
 
-const NOTHING = { name: null, nameRu: null, key: null, label: null, url: null, size: null }
+const NOTHING = { name: null, nameRu: null, key: null, label: null, size: null }
 const EXAMPLE = [
   {
     ...NOTHING,

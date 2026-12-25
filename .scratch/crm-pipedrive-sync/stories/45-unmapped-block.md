@@ -9,7 +9,7 @@ Kind: pr · Epic: crm-pipedrive-sync · Ticket: 45 · PR: - · Language: ru
 
 ## 2. Перечень показываемого — закрытый
 
-Code: `apps/api/src/from-pipedrive/values.ts:129-134` · key lines: 129, 130, 134
+Code: `apps/api/src/from-pipedrive/values.ts:128-133` · key lines: 128, 129, 133
 ```ts
   contact: {
     name: { reason: 'too_long', read: personName },
@@ -26,10 +26,10 @@ Code: `apps/api/src/from-pipedrive/values.ts:129-134` · key lines: 129, 130, 13
 
 ## 3. Строки ищутся по ссылкам записи и слитых в неё
 
-Code: `apps/api/src/from-pipedrive/unaccepted.ts:107-108` · key lines: 107, 108
+Code: `apps/api/src/from-pipedrive/unaccepted.ts:109-110` · key lines: 109, 110
 ```ts
   const ids = await mergedInto(reader, type, id)
-  const rows = await unmappedRows(db, type === 'deal' ? ['deal', 'lead'] : [type], ids)
+  const types: readonly FieldsType[] = type === 'deal' ? ['deal', 'lead'] : [type]
 ```
 - Что делает: собирает саму запись и слитые в неё, затем читает их строки. Для сделки — ещё и строку лида, из которого она сделана.
 - Почему здесь: слияние строк таблицы не трогает, поэтому и откат ничего возвращать не должен. Доступ к самой записи до этого места уже проверен.
@@ -39,12 +39,12 @@ Code: `apps/api/src/from-pipedrive/unaccepted.ts:107-108` · key lines: 107, 108
 
 ## 4. Своё поле — по праву на его группу
 
-Code: `apps/api/src/from-pipedrive/unaccepted.ts:212-215` · key lines: 213, 214, 215
+Code: `apps/api/src/from-pipedrive/unaccepted.ts:254-257` · key lines: 255, 256, 257
 ```ts
     const field = fields.get(key)
-    if (field === undefined) return integrations ? [customItem(key, raw, null)] : []
+    if (field === undefined) return integrations ? [customItem(key, left, null)] : []
     const visible = !field.archived && fieldVisible(permissions, { groupId: field.groupId, entity })
-    return visible ? [customItem(key, raw, field)] : []
+    return visible ? [customItem(key, left, field)] : []
 ```
 - Что делает: значение поля, которого в CRM нет, отдаёт только роли с правом менять интеграции. Остальные — если группа поля роли видна и поле не в архиве.
 - Почему здесь: пункт 4 тикета. Проверка та же, что у самого поля в карточке (`fieldVisible`).
@@ -54,26 +54,26 @@ Code: `apps/api/src/from-pipedrive/unaccepted.ts:212-215` · key lines: 213, 214
 
 ## 5. Адреса — без ключей
 
-Code: `apps/api/src/from-pipedrive/values.ts:62-69` · key lines: 62, 64, 65, 67, 68
+Code: `apps/api/src/from-pipedrive/values.ts:56-63` · key lines: 56, 57, 62, 63
 ```ts
-  const secret = isPipedrive(url.hostname) || names.some((name) => SECRET_PARAM.test(name))
-  if (!secret && url.username === '' && url.password === '') return raw
-  url.username = ''
-  url.password = ''
-  if (secret) {
-    url.search = ''
-    url.hash = ''
-  }
+  const bare = raw.split(/[?#]/, 1)[0] ?? ''
+  if (!URL.canParse(raw)) return bare
+  const url = new URL(raw)
+  const names = [url.search, url.hash].flatMap((part) => [
+    ...new URLSearchParams(part.slice(1)).keys(),
+  ])
+  const secret = isPipedriveHost(url.hostname) || names.some((name) => SECRET_PARAM.test(name))
+  return secret ? bare : raw
 ```
-- Что делает: у адресов Pipedrive и у адресов с ключом или временной подписью убирает параметры, у любых — имя и пароль. Обычный адрес не меняется.
-- Почему здесь: пункт 5 тикета. Правило общее для любого текста блока, а не только для файлов: ссылка может стоять и в заметке.
+- Что делает: у адресов Pipedrive и у адресов с ключом или временной подписью оставляет только часть до `?` и `#`. Имя и пароль вырезаются у любого адреса ещё до этой функции. Обычный адрес не меняется.
+- Почему здесь: пункт 5 тикета. Правило общее для любого текста блока, а не только для файлов: ссылка может стоять и в заметке. Концом адреса считается только пробел или следующий адрес: апостроф и кавычка в имени файла раньше обрывали его, и подпись после них уходила в ответ.
 - Без него: по скопированной подписи чужой человек открыл бы файл.
 - Требование: [Что сделать](../issues/45-unmapped-block.md#что-сделать)
 - Риски и пробелы test-ов: секрет узнаётся по имени параметра. Под незнакомым именем он остался бы.
 
 ## 6. Переезд: сначала у новой копии, потом у прежней
 
-Code: `apps/api/src/pipedrive-sync/left-links.ts:112-113` · key lines: 112, 113
+Code: `apps/api/src/pipedrive-sync/left-links.ts:134-135` · key lines: 134, 135
 ```ts
   if (!written) return 0
   return withSyncProject(db, from.projectId, async (trx) => {
@@ -86,7 +86,7 @@ Code: `apps/api/src/pipedrive-sync/left-links.ts:112-113` · key lines: 112, 113
 
 ## 7. Зеркало выключили посреди переноса файла
 
-Code: `apps/api/src/pipedrive-sync/files.ts:1254-1256` · key lines: 1256
+Code: `apps/api/src/pipedrive-sync/files.ts:1248-1250` · key lines: 1250
 ```ts
         // Проект вышел из зеркала посреди переноса: о файле ничего нового не узнали, отметки прежние, и
         // следующий запуск спросит его снова (тикет 45).
@@ -100,7 +100,7 @@ Code: `apps/api/src/pipedrive-sync/files.ts:1254-1256` · key lines: 1256
 
 ## 8. Стёртая задача помнит удалённый человеком файл
 
-Code: `apps/api/src/trash/purgers.ts:297-309` · key lines: 301, 302, 304, 306, 308
+Code: `apps/api/src/trash/purgers.ts:294-303` · key lines: 298, 299, 301, 303
 ```ts
       const removed = await trx
         .selectFrom('file as f')
@@ -111,18 +111,43 @@ Code: `apps/api/src/trash/purgers.ts:297-309` · key lines: 301, 302, 304, 306, 
         .$if(held.length > 0, (qb) => qb.where('t.id', 'not in', held))
         .forUpdate('t')
         .execute()
-      await rememberRemoved(
-        trx,
-        removed.filter(trashedBySomeone).map((file) => file.id),
-      )
+      await rememberTrashed(trx, removed)
 ```
-- Что делает: перед очисткой просроченных задач находит их файлы в корзине и отмечает в ссылке те, что убрал человек.
+- Что делает: перед очисткой просроченных задач находит их файлы в корзине и отмечает в ссылке те, что убрал человек (отбирает `rememberTrashed`).
 - Почему здесь: то же дополнение. Файл уходит каскадом вместе с задачей, и собственная очистка файлов его не видит.
 - Без него: у новой копии задачи в другом проекте удалённый файл появился бы снова.
 - Требование: [Результат](../issues/45-unmapped-block.md#результат)
 - Риски и пробелы test-ов: окончательное удаление сделки стирает её файлы тем же каскадом и без отметки. Это прежнее поведение, оно не менялось.
 
-## 9. Нечего показать — блока нет
+## 9. Сделку из лида стёрли — строка лида уходит с ней
+
+Code: `apps/api/src/trash/unmapped.ts:23-23` · key lines: 23
+```ts
+const unmappedTypes = (type: string) => (type === 'deal' ? ['deal', 'lead'] : [type])
+```
+- Что делает: очистка корзины и ручное окончательное удаление сделки берут строки таблицы двух видов, `deal` и `lead`.
+- Почему здесь: в CRM лид — тоже сделка, а его строка таблицы осталась под своим видом. Правило одно для обоих путей удаления.
+- Без него: имя, сумма и файлы лида оставались бы в базе после удаления по требованию клиента.
+- Требование: [Результат](../issues/45-unmapped-block.md#результат)
+- Риски и пробелы test-ов: сам лид в Pipedrive остаётся. Пока он там, следующая загрузка заведёт его заново, как любую стёртую запись.
+
+## 10. Одинаковое считается по записи Pipedrive
+
+Code: `apps/api/src/from-pipedrive/unaccepted.ts:144-148` · key lines: 144, 146, 147
+```ts
+      const nth = (own.get(key) ?? 0) + 1
+      own.set(key, nth)
+      if (nth <= (shown.get(key) ?? 0)) return false
+      shown.set(key, nth)
+      return true
+```
+- Что делает: повтор убирается, только если то же значение уже показано из другой записи Pipedrive. Внутри одной записи видно каждое.
+- Почему здесь: лид и сделка из него или слитые записи несут одно и то же. А два одинаковых непринятых телефона одной персоны — два значения.
+- Без него: блок называл бы меньше непринятого, чем есть, или повторял бы одно и то же.
+- Требование: [Результат](../issues/45-unmapped-block.md#результат)
+- Риски и пробелы test-ов: строки товара и файлы сюда не входят и не сводятся: у каждой свой id Pipedrive.
+
+## 11. Нечего показать — блока нет
 
 Code: `apps/web/src/components/from-pipedrive/from-pipedrive-api.tsx:80-82` · key lines: 80, 82
 ```tsx
@@ -136,25 +161,25 @@ Code: `apps/web/src/components/from-pipedrive/from-pipedrive-api.tsx:80-82` · k
 - Требование: [Что сделать](../issues/45-unmapped-block.md#что-сделать)
 - Риски и пробелы test-ов: пока ответ идёт, блока тоже нет.
 
-## 10. Что сознательно не меняли
+## 12. Что сознательно не меняли
 
 - Таблица `pipedrive_unmapped`, миграции и первичная загрузка.
 - Исправить значение в блоке нельзя: его вписывают в поле CRM.
 - Контакт и организация за сделкой не переезжают: их копии живут в обоих проектах, а запись о файле остаётся у одной.
 
-## 11. Как проверено
+## 13. Как проверено
 
 - Локально ничего не запускалось: по поручению проверки идут на GitHub.
-- Тесты: `from-pipedrive/from-pipedrive.test.ts`, `values.test.ts`, `pipedrive-sync/unmapped-moved.test.ts`, `task-files.test.ts`, `from-pipedrive.test.tsx`. Номера прогонов, намеренные поломки и снимки — в «Результате» тикета.
+- Тесты: `from-pipedrive/from-pipedrive.test.ts`, `values.test.ts`, `pipedrive-sync/unmapped-moved.test.ts`, `task-files.test.ts`, `from-pipedrive.test.tsx`, `trash/purgers.test.ts`. Номера прогонов, намеренные поломки и снимки — в «Результате» тикета.
 
 ## Проверить себя
 
 1. Процесс оборвался, когда записи о файлах уже появились у новой копии, но у прежней ещё не убраны. Что сделает следующий запуск?
    - Ответ: повторит перенос. Записи у новой копии уже есть, вторых не будет, а у прежней он их уберёт.
-   - Строки: `apps/api/src/pipedrive-sync/left-links.ts:98-99`
+   - Строки: `apps/api/src/pipedrive-sync/left-links.ts:128-129`
 2. Менеджеру закрыта группа полей, а значение поля из неё CRM не приняла. Что он увидит в блоке?
    - Ответ: ничего об этом поле, ни названия, ни значения.
-   - Строки: `apps/api/src/from-pipedrive/unaccepted.ts:212-215`
+   - Строки: `apps/api/src/from-pipedrive/unaccepted.ts:254-257`
 3. Почему слияние двух контактов не переносит строки `pipedrive_unmapped`?
    - Ответ: чтение само собирает строки слитых записей, поэтому и откату возвращать нечего.
-   - Строки: `apps/api/src/from-pipedrive/unaccepted.ts:107-108`
+   - Строки: `apps/api/src/from-pipedrive/unaccepted.ts:109-110`

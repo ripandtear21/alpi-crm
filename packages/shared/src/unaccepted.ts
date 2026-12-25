@@ -85,8 +85,6 @@ export interface UnacceptedValue {
   /** Подпись телефона, способ налога или место внешнего файла. */
   label: string | null
   reason: UnacceptedReason
-  /** Адрес внешнего файла: только `https:`. */
-  url: string | null
   /** Размер файла в байтах. */
   size: number | null
 }

@@ -10,8 +10,8 @@ export const DEAL = 1001
 export const PERSON = 901
 export const ORGANIZATION = 801
 export const TASK = 3001
-export const NOTE = 4001
-const LINE = 7001
+const NOTE = 4001
+export const LINE = 7001
 export const LEAD = '5f1d2c3b-0a1b-4c2d-8e3f-000000000045'
 
 /** Свои поля сделки: список, дата и бронь; у последнего ключа поля CRM нет. */

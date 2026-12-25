@@ -9,7 +9,14 @@ import {
   linesOfDeals,
   linkOfLine,
 } from './deal-products.ts'
-import { BOOKING_DATE_FIELD, isPurchaseField, type PdField, pdDay } from './fields.ts'
+import {
+  BOOKING,
+  BOOKING_DATE_FIELD,
+  isPurchaseField,
+  optionIds,
+  type PdField,
+  pdDay,
+} from './fields.ts'
 import { PIPEDRIVE_SOURCE, relink } from './links.ts'
 import { parse, pdTimes, pipedriveIdSchema, sameTime, timeSchema } from './pd-schema.ts'
 
@@ -43,8 +50,6 @@ import { parse, pdTimes, pipedriveIdSchema, sameTime, timeSchema } from './pd-sc
 
 /** Название товара брони. */
 export const BOOKING_PRODUCT = 'Бронь'
-/** Ссылка `product` товара брони, который завела синхронизация; хвост ссылки строки брони. */
-export const BOOKING = 'booking'
 
 const PACKAGE_FIELDS: readonly string[] = ['Пакет', 'Пакет послуг']
 const AFTER_BOOKING_FIELD = 'Після броні'
@@ -93,17 +98,6 @@ function productName(label: string): string | null {
 
 /** Ключ сравнения названий: без регистра и пробелов по краям. */
 const nameKey = (name: string) => name.trim().toLowerCase()
-
-/** id вариантов из значения поля: число, десятичная строка, список, «1,2», `{ id }`/`{ value }`. */
-function optionIds(value: unknown): number[] {
-  if (Array.isArray(value)) return [...new Set(value.flatMap(optionIds))]
-  if (isObject(value)) return optionIds(value.id ?? value.value)
-  if (typeof value === 'string') {
-    return value.includes(',') ? optionIds(value.split(',')) : optionIds(value.trim() || null)
-  }
-  if (typeof value === 'number') return Number.isSafeInteger(value) && value > 0 ? [value] : []
-  return []
-}
 
 /** Строка значения (`{ value }` v2 — его значение). */
 const textOf = (value: unknown): unknown => (isObject(value) ? textOf(value.value) : value)

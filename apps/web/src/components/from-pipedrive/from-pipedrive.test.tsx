@@ -149,20 +149,6 @@ describe('список непринятых значений', () => {
     }
   })
 
-  it('ссылкой — только адрес https; чужая схема остаётся текстом', async () => {
-    const file = (name: string, url: string | null) =>
-      unaccepted({ kind: 'file', name, url, reason: 'file_no_url' })
-    open([
-      file('таблиця', 'https://docs.example.com/a'),
-      file('старий', 'http://docs.example.com/b'),
-      file('хитрий', 'javascript:alert(1)'),
-      file('без адреси', null),
-    ])
-    const links = within(await block()).getAllByRole('link')
-    expect(links.map((link) => link.getAttribute('href'))).toEqual(['https://docs.example.com/a'])
-    expect(links[0]?.getAttribute('rel')).toContain('noopener')
-  })
-
   it('разметка в значении — текст, а не HTML', async () => {
     open([unaccepted({ value: '<img src=x onerror="alert(1)">' })])
     const region = await block()
@@ -279,6 +265,26 @@ describe('блок в карточках', () => {
       expect(screen.queryByText(FAILED)).toBeNull()
     },
   )
+
+  it('сделка: у заголовка — число строк, одинаковые считаются каждая; не загрузилось — числа нет', async () => {
+    const head = async () => (await screen.findByText('З Pipedrive')).closest('summary')
+    const line = unaccepted({
+      kind: 'product',
+      field: 'is_enabled',
+      name: 'Курс',
+      reason: 'disabled_line',
+    })
+    const api = fakeFromPipedriveApi({ [`deals/${DEAL_ID}`]: [line, line] })
+    const { unmount } = show(api, route(`deals/${DEAL_ID}`))
+    expect((await head())?.textContent).toBe('З Pipedrive2')
+    expect(screen.getAllByText(ukTexts.reasons.disabled_line)).toHaveLength(2)
+    unmount()
+
+    api.failure = 500
+    show(api, route(`deals/${DEAL_ID}`))
+    await screen.findByText(FAILED)
+    expect((await head())?.textContent).toBe('З Pipedrive')
+  })
 
   it('новая задача: спрашивать не о чем', async () => {
     const api = fakeFromPipedriveApi()

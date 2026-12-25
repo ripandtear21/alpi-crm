@@ -3,13 +3,13 @@ import { sql, type Transaction } from 'kysely'
 import { contactChains, lockContactChains } from '../contacts/chains.ts'
 import { detachContact } from '../deals/dependents.ts'
 import { lockDealChains } from '../deals/store.ts'
-import { deleteContentAfterCommit, rememberRemoved } from '../files/content.ts'
+import { deleteContentAfterCommit } from '../files/content.ts'
 import { removeOrphanObjects } from '../files/orphans.ts'
 import { detachOrganization } from '../organizations/detach.ts'
 import { heldInTrash, tasksWithCrmFiles } from '../pipedrive-sync/left-records.ts'
 import { inSavepoint, sqlState } from '../roles/roles.ts'
 import type { FileStorage } from '../storage/storage.ts'
-import { trashedBySomeone } from './mark.ts'
+import { rememberTrashed } from './mark.ts'
 import type { PurgeFailed, TrashPurger, TrashRegistry } from './purge.ts'
 import { purgeOrphanUnmapped } from './unmapped.ts'
 
@@ -270,10 +270,7 @@ export function filePurger(storage: FileStorage): TrashPurger {
           .where('deleted_at', '<', cutoff)
           .returning(['id', 'storage_key', 'deleted_by', 'deleted_by_api_key_id'])
           .execute()
-        await rememberRemoved(
-          trx,
-          rows.filter(trashedBySomeone).map((row) => row.id),
-        )
+        await rememberTrashed(trx, rows)
         for (const row of rows) deleteContentAfterCommit(trx, storage, row)
         return rows.length
       }),
@@ -287,7 +284,7 @@ export function filePurger(storage: FileStorage): TrashPurger {
  * задачи и её файлы (migrations/0094) — каскадом, история — триггером task_history_purge
  * (migrations/0036_tasks.ts). Копия, которую убрала синхронизация, с файлом, приложенным в CRM, ждёт
  * человека (тикет crm-pipedrive-sync/46). Файл, который из задачи убрал человек, помнит ссылка
- * (rememberRemoved), как у очистки самих файлов.
+ * (rememberTrashed), как у очистки самих файлов.
  */
 export const TASK_PURGER: TrashPurger = {
   purgeExpired: (trx, cutoff, failed) =>
@@ -303,10 +300,7 @@ export const TASK_PURGER: TrashPurger = {
         .$if(held.length > 0, (qb) => qb.where('t.id', 'not in', held))
         .forUpdate('t')
         .execute()
-      await rememberRemoved(
-        trx,
-        removed.filter(trashedBySomeone).map((file) => file.id),
-      )
+      await rememberTrashed(trx, removed)
       const rows = await trx
         .deleteFrom('task')
         .where('deleted_at', '<', cutoff)

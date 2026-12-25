@@ -23,6 +23,10 @@
 export const PIPEDRIVE_ORIGIN = 'https://api.pipedrive.com'
 export const PIPEDRIVE_API_URL = `${PIPEDRIVE_ORIGIN}/v1`
 
+/** Сайт самого Pipedrive: `pipedrive.com` и его поддомены; `pipedrive.com.example.org` — чужой. */
+export const isPipedriveHost = (hostname: string): boolean =>
+  /(^|\.)pipedrive\.com$/i.test(hostname)
+
 /** Сколько ждать ответа на один запрос, мс. */
 export const PIPEDRIVE_TIMEOUT_MS = 30_000
 /** Всплеск по умолчанию: не больше 10 запросов в секунду (spec.md, «Лимиты API»). */

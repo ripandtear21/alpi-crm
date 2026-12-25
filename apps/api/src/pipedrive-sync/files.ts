@@ -7,7 +7,11 @@ import { readExternalUrl } from '../files/external-url.ts'
 import { readFileName } from '../files/files.ts'
 import { MAX_FILE_BYTES } from '../files/openapi.ts'
 import { contentTypeSniffer } from '../files/sniff.ts'
-import { PipedriveRedirect, type PipedriveSyncClient } from '../pipedrive-filters/client.ts'
+import {
+  isPipedriveHost,
+  PipedriveRedirect,
+  type PipedriveSyncClient,
+} from '../pipedrive-filters/client.ts'
 import { type FileStorage, objectKey } from '../storage/storage.ts'
 import { OUT_OF_TRASH } from '../trash/mark.ts'
 import { chooseProject } from './contacts.ts'
@@ -38,9 +42,8 @@ import {
   utcDay,
 } from './history-state.ts'
 import { flushIssues, newIssues } from './issues.ts'
-import { type LeftLinks, leftLinks, moveLinks } from './left-links.ts'
+import { type LeftLinks, leftLinks, moveLinks, writeFileLinks } from './left-links.ts'
 import {
-  currentProject,
   findLinked,
   PIPEDRIVE_SOURCE,
   type PipedriveIssueKey,
@@ -88,7 +91,7 @@ import type { SyncedUser } from './users.ts'
 //   (тикет crm-pipedrive-sync/36).
 // - Запись-ссылка — файл, которого среди файлов записи нет: FILE_TOO_LARGE, пустой, внешний без
 //   адреса, который можно открыть (`no_url`). Лежит в `pipedrive_unmapped` записи CRM файла (раздел
-//   FILES_KEY: id файла Pipedrive → имя, причина, адрес), рядом с её ссылкой: очистка корзины (тикет
+//   FILES_KEY: id файла Pipedrive → имя, причина, место, размер), рядом с её ссылкой: очистка корзины (тикет
 //   28) её не стирает, пока запись жива.
 // - Запись — withSyncProject: deal_touch не сдвигает «Час оновлення» сделки; событий и журнала
 //   нет. Перед каждым файлом — список проектов зеркала заново, и в транзакции записи — флаг
@@ -230,7 +233,7 @@ function externalLink(
   remoteId: string | null | undefined,
 ): string | null {
   const href = readExternalUrl(url)
-  if (href !== undefined && !/(^|\.)pipedrive\.com$/.test(new URL(href).hostname)) return href
+  if (href !== undefined && !isPipedriveHost(new URL(href).hostname)) return href
   return remote.startsWith('google') && /^[\w-]{1,200}$/.test(remoteId ?? '')
     ? `https://drive.google.com/open?id=${remoteId}`
     : null
@@ -510,24 +513,15 @@ async function writeLink(
   pd: PdFile,
   reason: LinkReason,
 ): Promise<boolean> {
-  const entry = JSON.stringify({
+  const entry = {
     name: pd.name,
     reason,
     ...(pd.remote === null ? {} : { remote: pd.remote }),
     ...(pd.size === null ? {} : { size: pd.size }),
-  })
-  const files = sql`jsonb_build_object(${String(pd.pipedriveId)}::text, ${entry}::jsonb)`
+  }
   const written = await withSyncProject(ctx.db, target.projectId, async (trx) => {
     if (!(await inMirror(trx, target.projectId))) return false
-    await sql`
-      insert into pipedrive_unmapped (project_id, entity_type, entity_id, data)
-      values (${currentProject}, ${target.parent.type}, ${target.parent.pdId},
-        jsonb_build_object(${FILES_KEY}::text, ${files}))
-      on conflict (project_id, entity_type, entity_id) do update set
-        data = pipedrive_unmapped.data || jsonb_build_object(${FILES_KEY}::text,
-          coalesce(pipedrive_unmapped.data -> ${FILES_KEY}::text, '{}'::jsonb)
-            || (excluded.data -> ${FILES_KEY}::text))
-    `.execute(trx)
+    await writeFileLinks(trx, target.parent.type, target.parent.pdId, { [pd.pipedriveId]: entry })
     return true
   })
   if (written && reason === 'too_large') {

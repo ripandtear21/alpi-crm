@@ -1,8 +1,9 @@
 import type { Database } from '@alpi/db'
 import { type Kysely, sql, type Transaction } from 'kysely'
+import { pipedriveIds } from '../contacts/contacts.ts'
 import { withSyncProject } from './context.ts'
 import { FILES_KEY } from './fields.ts'
-import { currentProject, PIPEDRIVE_SOURCE } from './links.ts'
+import { currentProject, PIPEDRIVE_SOURCE, type PipedriveEntityType } from './links.ts'
 import { trashedBySync } from './trash-links.ts'
 
 // Записи о неперенесённых файлах (раздел `files` строки `pipedrive_unmapped`, files.ts) сделки, задачи и
@@ -18,7 +19,7 @@ import { trashedBySync } from './trash-links.ts'
 
 /** Записи, которые уходят из проекта вместе со сделкой. */
 const LEAVING = ['deal', 'task', 'note'] as const
-export type LeavingType = (typeof LEAVING)[number]
+type LeavingType = (typeof LEAVING)[number]
 
 /** Записи о файлах прежней копии. */
 export interface LeftLinks {
@@ -29,6 +30,28 @@ export interface LeftLinks {
   /** Основной id Pipedrive копии: у слитых в Pipedrive сделок он другой. */
   mainId: string
   files: Record<string, unknown>
+}
+
+/**
+ * Добавляет записи-ссылки `files` (id файла Pipedrive → запись) в раздел FILES_KEY строки записи Pipedrive
+ * `pdId` вида `type` в проекте транзакции; другие файлы и разделы строки остаются. `updated_at` строки —
+ * время значений полей (writeUnmappedSection, fields.ts), раздел файлов его не сдвигает.
+ */
+export async function writeFileLinks(
+  trx: Transaction<Database>,
+  type: PipedriveEntityType,
+  pdId: string,
+  files: Record<string, unknown>,
+): Promise<void> {
+  await sql`
+    insert into pipedrive_unmapped (project_id, entity_type, entity_id, data)
+    values (${currentProject}, ${type}, ${pdId},
+      jsonb_build_object(${FILES_KEY}::text, ${JSON.stringify(files)}::jsonb))
+    on conflict (project_id, entity_type, entity_id) do update set
+      data = pipedrive_unmapped.data || jsonb_build_object(${FILES_KEY}::text,
+        coalesce(pipedrive_unmapped.data -> ${FILES_KEY}::text, '{}'::jsonb)
+          || (excluded.data -> ${FILES_KEY}::text))
+  `.execute(trx)
 }
 
 /** Копия `r` в корзине, и убрала её синхронизация (у заметки слияния нет, а автор есть всегда). */
@@ -45,12 +68,8 @@ export async function leftLinks(
 ): Promise<LeftLinks[]> {
   const found: LeftLinks[] = []
   for (const type of LEAVING) {
-    const { rows } = await sql<Pick<LeftLinks, 'id' | 'mainId' | 'files'>>`
-      select u.entity_id as id, u.data -> ${FILES_KEY}::text as files,
-        (select m.external_id from external_link m
-          where m.project_id = l.project_id and m.entity_type = l.entity_type
-            and m.source = l.source and m.entity_id = l.entity_id
-          order by m.created_at, length(m.external_id), m.external_id limit 1) as "mainId"
+    const { rows } = await sql<Pick<LeftLinks, 'id' | 'files'> & { record: string }>`
+      select u.entity_id as id, l.entity_id as record, u.data -> ${FILES_KEY}::text as files
       from pipedrive_unmapped u
       join external_link l on l.project_id = u.project_id and l.entity_type = u.entity_type
         and l.source = ${PIPEDRIVE_SOURCE} and l.external_id = u.entity_id
@@ -59,7 +78,18 @@ export async function leftLinks(
         and ${left(type)}
       order by u.entity_id
     `.execute(trx)
-    found.push(...rows.map((row) => ({ ...row, projectId, type })))
+    // У заметки id Pipedrive один: заметки там не сливаются.
+    const records = rows.map((row) => row.record)
+    const main = type === 'note' ? null : await pipedriveIds(trx, type, records)
+    found.push(
+      ...rows.map(({ id, record, files }) => ({
+        projectId,
+        type,
+        id,
+        mainId: String(main?.get(record) ?? id),
+        files,
+      })),
+    )
   }
   return found
 }
@@ -98,15 +128,7 @@ export async function moveLinks(
     const there = new Set(known.map((row) => row.id))
     const missing = Object.entries(from.files).filter(([id]) => !there.has(id))
     if (missing.length === 0) return true
-    await sql`
-      insert into pipedrive_unmapped (project_id, entity_type, entity_id, data)
-      values (${currentProject}, ${from.type}, ${from.mainId}, jsonb_build_object(
-        ${FILES_KEY}::text, ${JSON.stringify(Object.fromEntries(missing))}::jsonb))
-      on conflict (project_id, entity_type, entity_id) do update set
-        data = pipedrive_unmapped.data || jsonb_build_object(${FILES_KEY}::text,
-          coalesce(pipedrive_unmapped.data -> ${FILES_KEY}::text, '{}'::jsonb)
-            || (excluded.data -> ${FILES_KEY}::text))
-    `.execute(trx)
+    await writeFileLinks(trx, from.type, from.mainId, Object.fromEntries(missing))
     return true
   })
   if (!written) return 0

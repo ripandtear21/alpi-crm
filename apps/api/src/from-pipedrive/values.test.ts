@@ -117,11 +117,13 @@ describe('адреса и ключи', () => {
     'key',
     'access-key',
     'apiKey',
+    'apikey_v2',
+    'rlkey',
+    'resourcekey',
   ])('параметр %s один, без других признаков ключа, — адрес без параметров', (name) => {
-    const [link] = fileItems({
-      1: { name: 'a', reason: 'no_url', url: `https://files.example.com/a?x=1&${name}=0123abcd` },
-    })
-    expect(link?.url).toBe('https://files.example.com/a')
+    expect(publicText(`https://files.example.com/a?x=1&amp;${name}=0123abcd`)).toBe(
+      'https://files.example.com/a',
+    )
     expect(valueText(`Див. https://files.example.com/a?${name}=0123abcd`)).toBe(
       'Див. https://files.example.com/a',
     )
@@ -131,19 +133,44 @@ describe('адреса и ключи', () => {
   })
 
   it('обычный адрес и текст — как есть', () => {
-    const text = 'https://example.com/a?page=2#b і ціна 5'
+    const text = "https://example.com/об'єкт?page=2#b і ціна 5; а чи так? x=1"
     expect(publicText(text)).toBe(text)
   })
 
-  it('ссылка файла — только https, не Pipedrive и без ключей', () => {
-    const url = (value: unknown) =>
-      fileItems({ 1: { name: 'a', reason: 'no_url', url: value } })[0]?.url
-    expect(url('https://drive.google.com/open?id=abc')).toBe('https://drive.google.com/open?id=abc')
-    expect(url(`https://files.example.com/a?${KEY}`)).toBe('https://files.example.com/a')
-    expect(url('http://files.example.com/a')).toBeNull()
-    expect(url('https://vygadka.pipedrive.com/v1/files/5/download')).toBeNull()
-    expect(url('javascript:alert(1)')).toBeNull()
-    expect(url(undefined)).toBeNull()
+  it.each([
+    ['апостроф', "'"],
+    ['кавычка', '"'],
+    ['<', '<'],
+    ['>', '>'],
+  ])('%s адреса не обрывает: подпись после него вырезана', (_, sign) => {
+    expect(publicText(`Див. https://files.example.com/об${sign}єкт.pdf?${KEY} далі`)).toBe(
+      `Див. https://files.example.com/об${sign}єкт.pdf далі`,
+    )
+    expect(publicText(`https://user:p${sign}ass@files.example.com/a`)).toBe(
+      'https://files.example.com/a',
+    )
+    expect(publicText(`api_token=ab${sign}cdef далі`)).toBe('api_token=… далі')
+  })
+
+  it('адрес внутри разметки: подписи нет, следующий адрес разобран отдельно', () => {
+    expect(publicText('<a href="https://files.example.com/a.pdf?sig=0123abcd">файл</a>')).toBe(
+      '<a href="https://files.example.com/a.pdf',
+    )
+    expect(
+      publicText('<a href="https://example.com/a">https://vygadka.pipedrive.com/b?x=0123</a>'),
+    ).toBe('<a href="https://example.com/a">https://vygadka.pipedrive.com/b')
+  })
+
+  it('адрес с пробелом в пути, без `https://` или с негодным портом — тоже без ключа', () => {
+    expect(publicText('https://files.example.com/мій файл.pdf?X-Amz-Date=1&sig=0123 далі')).toBe(
+      'https://files.example.com/мій файл.pdf?X-Amz-Date=…&sig=… далі',
+    )
+    expect(publicText('files.example.com/a?page=2&key=0123abcd')).toBe(
+      'files.example.com/a?page=2&key=…',
+    )
+    expect(publicText('https://user:pass@files.example.com:0123x/a?page=2')).toBe(
+      'https://files.example.com:0123x/a',
+    )
   })
 })
 

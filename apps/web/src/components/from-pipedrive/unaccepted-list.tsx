@@ -3,7 +3,6 @@ import { useId, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useFormat } from '../../format/format-provider.tsx'
 import { Button } from '../../ui/button.tsx'
-import { ExternalLink, httpsUrl } from '../../ui/external-link.tsx'
 import { useFieldLocale } from '../custom-fields/field-editor.tsx'
 import { formatSize } from '../timeline/file-parts.tsx'
 import { type Unaccepted, type UnacceptedEntity, useUnaccepted } from './from-pipedrive-api.tsx'
@@ -24,8 +23,9 @@ export function UnacceptedList({ of: { items, failed } }: { of: Unaccepted }) {
     <>
       <p className="unaccepted__hint">{t('hint')}</p>
       <dl className="unaccepted">
-        {items.map((item) => (
-          <Row key={JSON.stringify(item)} item={item} />
+        {items.map((item, index) => (
+          // biome-ignore lint/suspicious/noArrayIndexKey: одинаковые строки бывают, своего id у них нет
+          <Row key={index} item={item} />
         ))}
       </dl>
     </>
@@ -95,11 +95,7 @@ function Value({ item }: { item: UnacceptedValue }) {
   const { t } = useTranslation('from-pipedrive')
   const format = useFormat()
   const [open, setOpen] = useState(false)
-  if (item.kind === 'file') {
-    const link = httpsUrl(item.url)
-    const name = item.name ?? t('none')
-    return link ? <ExternalLink href={link.href}>{name}</ExternalLink> : <span>{name}</span>
-  }
+  if (item.kind === 'file') return <span>{item.name ?? t('none')}</span>
   // Отключённая строка: значения нет, всё сказано причиной.
   if (item.field === 'is_enabled') return null
   if (item.value === null) return <span>{t('none')}</span>

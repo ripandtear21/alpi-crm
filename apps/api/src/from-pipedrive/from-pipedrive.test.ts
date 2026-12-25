@@ -21,6 +21,7 @@ import {
   BOOKING_FIELD,
   DEAL,
   LEAD,
+  LINE,
   ORGANIZATION,
   PERSON,
   SECTIONS,
@@ -42,8 +43,8 @@ import { problemOf } from '../testing/problem.ts'
 
 // Блок «Из Pipedrive» карточек (тикет crm-pipedrive-sync/45) поверх настоящей загрузки: что лежит в
 // `pipedrive_unmapped`, что из этого отдаёт API и кому. Настоящий PostgreSQL (API ходит ролью
-// приложения) против поддельного Pipedrive, данные выдуманные. Тесты идут по порядку: переезд сделки —
-// последним.
+// приложения) против поддельного Pipedrive, данные выдуманные. Тесты идут по порядку: переезд сделки и
+// окончательное удаление сделки из лида — последними.
 
 vi.setConfig({ testTimeout: 120_000 })
 
@@ -112,6 +113,64 @@ async function recordId(project: string, type: string, id: number | string): Pro
     .where('external_id', '=', String(id))
     .executeTakeFirstOrThrow()
   return row.entity_id
+}
+
+/** Раздел `section` строки `pipedrive_unmapped` заменён на `value`, пока идёт `check`. */
+async function withSection(
+  [type, id]: readonly [type: string, id: number],
+  section: string,
+  value: unknown,
+  check: () => Promise<void>,
+): Promise<void> {
+  const row = h.owner
+    .updateTable('pipedrive_unmapped')
+    .where('project_id', '=', alpi)
+    .where('entity_type', '=', type)
+    .where('entity_id', '=', String(id))
+  const { data } = await h.owner
+    .selectFrom('pipedrive_unmapped')
+    .select('data')
+    .where('project_id', '=', alpi)
+    .where('entity_type', '=', type)
+    .where('entity_id', '=', String(id))
+    .executeTakeFirstOrThrow()
+  await row.set({ data: JSON.stringify({ ...data, [section]: value }) }).execute()
+  try {
+    await check()
+  } finally {
+    await row.set({ data: JSON.stringify(data) }).execute()
+  }
+}
+
+/** У записи CRM `record` есть и ссылки Pipedrive `external`, пока идёт `check`. */
+async function withLinks(
+  type: string,
+  record: string,
+  external: readonly string[],
+  check: () => Promise<void>,
+): Promise<void> {
+  await h.owner
+    .insertInto('external_link')
+    .values(
+      external.map((external_id) => ({
+        project_id: alpi,
+        entity_type: type,
+        entity_id: record,
+        source: 'pipedrive',
+        external_id,
+      })),
+    )
+    .execute()
+  try {
+    await check()
+  } finally {
+    await h.owner
+      .deleteFrom('external_link')
+      .where('project_id', '=', alpi)
+      .where('entity_type', '=', type)
+      .where('external_id', 'in', [...external])
+      .execute()
+  }
 }
 
 const get = (who: Caller, type: Type, id: string, project = alpi) =>
@@ -281,6 +340,65 @@ describe('блок «Из Pipedrive»: каждый раздел', () => {
       update pipedrive_unmapped set data = data - 'files'
       where entity_type = 'task' and entity_id = ${String(TASK)}
     `.execute(h.owner)
+  })
+
+  it('пакет: вариант без строки товара — номером, принятый не показан', async () => {
+    const field = 'e'.repeat(40)
+    const line = await recordId(alpi, 'deal_product', LINE)
+    const packages = async () =>
+      (await shown(admin, 'deals', ids.deal)).filter((text) => text.includes(field))
+    const made = (option: number) => `${DEAL}:${field}:${option}`
+    await withSection(['deal', DEAL], 'custom_fields', { [field]: [31, 32] }, async () => {
+      expect(await packages()).toEqual([`custom ${field}: 31, 32 — no_field`])
+      await withLinks('deal_product_field', line, [made(31)], async () => {
+        expect(await packages()).toEqual([`custom ${field}: 32 — no_field`])
+      })
+      await withLinks('deal_product_field', line, [made(31), made(32)], async () => {
+        expect(await packages()).toEqual([])
+      })
+    })
+  })
+
+  it('одинаковое внутри одной записи Pipedrive видно каждое: строки товара, файлы, телефоны', async () => {
+    const line = await recordId(alpi, 'deal_product', LINE)
+    const two = { [LINE]: { is_enabled: false }, 7002: { is_enabled: false } }
+    await withSection(['deal', DEAL], 'deal_products', two, () =>
+      withLinks('deal_product', line, ['7002'], async () => {
+        const products = (await shown(admin, 'deals', ids.deal)).filter((text) =>
+          text.startsWith('product'),
+        )
+        const disabled = 'product Курс is_enabled:  — disabled_line'
+        expect(products).toEqual([disabled, disabled])
+      }),
+    )
+    const video = { name: 'відео.mp4', reason: 'too_large', size: BIG }
+    await withSection(['deal', DEAL], 'files', { 5002: video, 5010: video }, async () => {
+      const found = (await shown(admin, 'deals', ids.deal)).filter((text) =>
+        text.includes('відео.mp4'),
+      )
+      expect(found).toEqual([DEAL_FILES[0], DEAL_FILES[0]])
+    })
+    const phones = ['уточнити', 'уточнити']
+    await withSection(['contact', PERSON], 'standard_fields', { phones }, async () => {
+      const bad = 'phones: уточнити — bad_phone'
+      const found = async () =>
+        (await shown(admin, 'contacts', ids.contact)).filter((text) => text.startsWith('phones'))
+      expect(await found()).toEqual([bad, bad])
+      // У слитой персоны тот же телефон: это повтор между записями, строк столько же.
+      await h.owner
+        .insertInto('pipedrive_unmapped')
+        .values({
+          project_id: alpi,
+          entity_type: 'contact',
+          entity_id: '9998',
+          data: JSON.stringify({ standard_fields: { phones: ['уточнити'] } }),
+        })
+        .execute()
+      await withLinks('contact', ids.contact, ['9998'], async () => {
+        expect(await found()).toEqual([bad, bad])
+      })
+      await h.owner.deleteFrom('pipedrive_unmapped').where('entity_id', '=', '9998').execute()
+    })
   })
 
   it('непринятого нет — пустой список', async () => {
@@ -513,5 +631,35 @@ describe('слияние и переезд', () => {
     const before = await member(() => {})
     expect((await get(before, 'deals', moved)).status).toBe(404)
     expect((await get(before, 'deals', moved, franch)).status).toBe(403)
+  })
+
+  it('сделку из лида стёрли окончательно — строки лида нет, и синхронизация её не возвращает', async () => {
+    const left = async () => {
+      const rows = await h.owner
+        .selectFrom('pipedrive_unmapped')
+        .select('entity_id')
+        .where('entity_type', '=', 'lead')
+        .execute()
+      const deals = await h.owner
+        .selectFrom('deal')
+        .select('id')
+        .where('id', '=', ids.lead)
+        .execute()
+      return { rows: rows.map((row) => row.entity_id), deals: deals.length }
+    }
+    expect(await left()).toEqual({ rows: [LEAD], deals: 1 })
+    base.fake.state.leads.delete(LEAD)
+    await mirror(false)
+    for (const path of [`/v1/deals/${ids.lead}`, `/v1/deals/${ids.lead}/permanent`]) {
+      const res = await admin.call(app, 'DELETE', path, { project: alpi })
+      expect(res.status, await res.text()).toBe(204)
+    }
+    await mirror(true)
+    expect(await left()).toEqual({ rows: [], deals: 0 })
+
+    await runPoll(syncOptions(base))
+    await runReconcile(syncOptions(base))
+    await files(base, 0)
+    expect(await left()).toEqual({ rows: [], deals: 0 })
   })
 })
