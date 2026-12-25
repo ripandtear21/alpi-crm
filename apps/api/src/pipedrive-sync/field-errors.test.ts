@@ -7,9 +7,10 @@ import {
   fieldFailure,
   UNMAPPED_FIELD,
 } from './fields.ts'
+import { DEAL_REJECTED } from './issues.ts'
 import { LinkTaken } from './links.ts'
 import { failedRecords, type LoadResult, loadFailures } from './load.ts'
-import { CITY_KEY, SOURCE_KEY } from './load-fake.ts'
+import { CITY_KEY, person, SOURCE_KEY } from './load-fake.ts'
 import { type FieldCache, newFieldCache, runPoll, runRefresh } from './poll.ts'
 import { runReconcile } from './reconcile.ts'
 import { runRouteCommand } from './routes.ts'
@@ -68,9 +69,9 @@ const field = (
     : {},
   important_fields: { enabled: false },
 })
-const labelField = (labels: string[]) => ({
+const labelField = (labels: string[], field_code = 'label') => ({
   field_name: 'Мітка',
-  field_code: 'label',
+  field_code,
   field_type: 'set',
   options: labels.map((label, i) => ({ id: i + 1, label, color: 'red' })),
   is_custom_field: false,
@@ -176,23 +177,33 @@ async function cursors({ owner }: Base) {
   return rows
 }
 
-/** Поле `name` в воронке `pipeline` обязательно при выигрыше; возвращает «правило снято». */
-async function requireAtWin(base: Base, name: string, pipeline: string) {
+/**
+ * Поле `name` в воронке `pipeline` обязательно с этапа `stage` (номер Pipedrive), без него — при
+ * выигрыше; возвращает «правила поля сняты».
+ */
+async function requireFrom(
+  base: Base,
+  name: string,
+  pipeline: string,
+  stage: string | null = null,
+) {
   const { rows } = await sql<{ id: string }>`
     update field_definition set required = 'stages'
     where project_id = ${projectOf(base, 'alpi')}::uuid and name_uk = ${name} returning id
   `.execute(base.owner)
   const id = rows[0]?.id ?? ''
   await sql`
-    insert into field_required_stage (project_id, field_id, pipeline_id)
-    select project_id, ${id}::uuid, id from pipeline
-    where project_id = ${projectOf(base, 'alpi')}::uuid and code = ${pipeline}
+    insert into field_required_stage (project_id, field_id, pipeline_id, stage_id)
+    select p.project_id, ${id}::uuid, p.id, l.entity_id::uuid
+    from pipeline p left join external_link l
+      on l.project_id = p.project_id and l.entity_type = 'stage' and l.external_id = ${stage}
+    where p.project_id = ${projectOf(base, 'alpi')}::uuid and p.code = ${pipeline}
   `.execute(base.owner)
   return () =>
     sql`delete from field_required_stage where field_id = ${id}::uuid`.execute(base.owner)
 }
 
-/** Воронки ALPI, где видно поле `name` («усі» — во всех), и воронки его правил. */
+/** Воронки ALPI, где видно поле `name` («усі» — во всех), и воронки его правил, с этапом — «воронка:этап». */
 async function visibility(base: Base, name: string) {
   const { rows } = await sql<{ seen: string; rules: string | null }>`
     select
@@ -200,8 +211,10 @@ async function visibility(base: Base, name: string) {
         select string_agg(p.code, ', ' order by p.code) from field_pipeline v
         join pipeline p on p.id = v.pipeline_id where v.field_id = d.id
       ) end as seen,
-      (select string_agg(p.code, ', ' order by p.code) from field_required_stage r
-        join pipeline p on p.id = r.pipeline_id where r.field_id = d.id) as rules
+      (select string_agg(concat_ws(':', p.code, l.external_id), ', ' order by p.code)
+        from field_required_stage r join pipeline p on p.id = r.pipeline_id
+        left join external_link l on l.entity_type = 'stage' and l.entity_id = r.stage_id::text
+        where r.field_id = d.id) as rules
     from field_definition d
     where d.project_id = ${projectOf(base, 'alpi')}::uuid and d.name_uk = ${name}
   `.execute(base.owner)
@@ -217,7 +230,7 @@ async function ruled(name: string) {
   const cache = newFieldCache()
   await runPoll(options(base, cache, 0))
   expect(await problems(base)).toEqual([])
-  return { base, cache, drop: await requireAtWin(base, 'Спосіб', 'pd-1') }
+  return { base, cache, drop: await requireFrom(base, 'Спосіб', 'pd-1') }
 }
 
 /** База, где до загрузки у сделки 1003 есть значение поля, которое база не примет, и поля рядом. */
@@ -393,6 +406,22 @@ describe('одно поле база не принимает никогда', ()
     }
   })
 
+  it('два правила, при выигрыше и с этапа: поле показали во всех воронках и обратно — оба прежние', async () => {
+    const { base, cache } = await ruled('field_rules_two')
+    describeDeals(base, cityField, field(WAY, 'Спосіб', ['Перший'], [1, 2]))
+    await runPoll(options(base, cache, 61))
+    await requireFrom(base, 'Спосіб', 'pd-2', '21')
+    for (const [minutes, pipelines, seen] of [
+      [122, undefined, 'усі'],
+      [183, [1, 2], 'pd-1, pd-2'],
+    ] as const) {
+      describeDeals(base, cityField, field(WAY, 'Спосіб', ['Перший'], pipelines))
+      await runPoll(options(base, cache, minutes))
+      expect(await visibility(base, 'Спосіб')).toEqual({ seen, rules: 'pd-1, pd-2:21' })
+      expect(await problems(base)).toEqual([])
+    }
+  })
+
   it('правило «обязательно с этапа» на воронке, которую убрали: оно и значения целы, новый вариант ждёт', async () => {
     const { base, cache, drop } = await ruled('field_rule')
     describeDeals(
@@ -460,6 +489,31 @@ describe('одно поле база не принимает никогда', ()
     expect(await problems(base)).toEqual([])
   })
 
+  it('поле уже есть, а новую версию сделки база не приняла: прежняя цела, проблема у сделки одна, потом дошло', async () => {
+    const { base, cache } = await opened('field_deal')
+    await sql`
+      alter table deal add constraint test_custom check (custom::text not like '%Відмова%')
+    `.execute(base.owner)
+    setDeal(base, 1001, { [CITY_KEY]: 'Відмова' })
+    setDeal(base, 1003, { [CITY_KEY]: 'Львів' })
+    const dealProblems = async () =>
+      (await openIssueLines(base.owner)).filter((line) => line.startsWith('deal 1001 '))
+    for (const minutes of [1, 2]) {
+      expect((await runPoll(options(base, cache, minutes))).status).toBe('done')
+      expect(await customValue(base, 'deal', 1001, 'Місто')).toBe('Київ-Тест')
+      expect(await customValue(base, 'deal', 1003, 'Місто')).toBe('Львів')
+      expect(await dealProblems()).toEqual([`deal 1001 ${DEAL_REJECTED} блокирует`])
+    }
+    const rows = await issueRows(base, '1001', DEAL_REJECTED)
+    expect(rows).toHaveLength(1)
+    expect(rows[0]).not.toContain('Відмова')
+
+    await sql`alter table deal drop constraint test_custom`.execute(base.owner)
+    await runReconcile(options(base, cache, 31))
+    expect(await customValue(base, 'deal', 1001, 'Місто')).toBe('Відмова')
+    expect(await dealProblems()).toEqual([])
+  })
+
   it('значение в Pipedrive убрали, причину исправили: пустое поле не заводится, проблему закрывает сверка', async () => {
     const { base, cache } = await opened('field_emptied')
     describeDeals(base, field(BAD, BAD_NAME), cityField, wayField)
@@ -504,17 +558,37 @@ describe('одно поле база не принимает никогда', ()
     expect(await problems(base)).toEqual([])
   })
 
-  it('справочник меток в загрузке: отказ в итоге и в коде выхода, исправили — следующая загрузка чистая', async () => {
-    const fields = [cityField, wayField, labelField(['Гаряча', BAD_NAME])]
-    const base = await described('field_labels_load', fields, () => {})
-    const first = await load(base)
-    expect(failed(first)).toEqual([{ entity: 'field', id: 'label', code: '23514' }])
-    expect(failures(first)).toEqual([NOT_WRITTEN])
-    describeDeals(base, cityField, wayField, labelField(['Гаряча', 'Нова']))
-    const second = await load(base)
-    expect(failed(second)).toEqual([])
-    expect(failures(second)).toEqual([])
-    expect(await problems(base)).toEqual([])
+  it.each([['label'], ['label_ids']])(
+    'справочник меток в загрузке, ключ %s: отказ в итоге и в коде выхода, исправили — следующая загрузка чистая',
+    async (code) => {
+      const fields = [cityField, wayField, labelField(['Гаряча', BAD_NAME], code)]
+      const base = await described(`field_load_${code}`, fields, () => {})
+      const first = await load(base)
+      expect(failed(first)).toEqual([{ entity: 'field', id: 'label', code: '23514' }])
+      expect(failures(first)).toEqual([NOT_WRITTEN])
+      describeDeals(base, cityField, wayField, labelField(['Гаряча', 'Нова'], code))
+      const second = await load(base)
+      expect(failed(second)).toEqual([])
+      expect(failures(second)).toEqual([])
+      expect(await problems(base)).toEqual([])
+    },
+  )
+
+  it('поле дочитанной записи: отказ при досвязывании — в итоге и в коде выхода загрузки', async () => {
+    // Контакта 998 в списке нет, по id он есть, и только у него значение поля.
+    const base = await described('field_relink', [cityField, wayField], ({ deals, byId }) => {
+      deals.set(1005, { ...deals.get(1005), person_id: 998 })
+      byId.set('persons/998', person(998, { org_id: null, custom_fields: { [BAD]: SECRET } }))
+    })
+    base.fake.extra.personFields.push(field(BAD, BAD_NAME))
+    const result = await load(base)
+    expect(result?.relink.fetched).toBe(1)
+    expect(failed(result)).toEqual([{ entity: 'field', id: BAD, code: '23514' }])
+    expect(failures(result)).toEqual([NOT_WRITTEN])
+    expect(await problems(base)).toEqual([
+      `person_field ${BAD} ${FIELD_REJECTED} блокирует`,
+      `person_field ${BAD} ${UNMAPPED_FIELD}`,
+    ])
   })
 
   it('видимость полей в конце загрузки: отказ в итоге и в коде выхода, правило сняли — следующая загрузка чистая', async () => {
@@ -522,7 +596,7 @@ describe('одно поле база не принимает никогда', ()
     const base = await described('field_pipelines', [cityField, both], () => {})
     await setSettings(base, { routes: { 1: ['alpi'], 2: ['alpi'] } })
     await load(base, { entities: ['user', 'dictionary', 'field'] })
-    const drop = await requireAtWin(base, 'Спосіб', 'pd-2')
+    const drop = await requireFrom(base, 'Спосіб', 'pd-2')
     await runRouteCommand(base.app, ['set', '2', 'franch'])
     const first = await load(base)
     expect(failed(first)).toEqual([{ entity: 'field', id: WAY, code: 'FD003' }])

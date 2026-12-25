@@ -1319,8 +1319,12 @@ async function relink(
     }
     if (fetched || interrupted) {
       for (const name of ['dictionary', 'field'] as const) {
-        if (entities.has(name)) await entityDef(name).write(ctx)
+        if (!entities.has(name)) continue
+        // Пишется всё заново, поэтому отказы этой записи заменяют прежние.
+        const { failed } = await entityDef(name).write(ctx)
+        progress.results.set(name, { ...(progress.results.get(name) ?? emptyResult()), failed })
       }
+      await save()
     }
     const known: IdSets = new Map(fetched || interrupted ? redo : [])
     const participants = [known, work].flatMap((sets) => [...(sets.get('deal_participant') ?? [])])

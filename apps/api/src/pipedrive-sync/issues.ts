@@ -95,8 +95,17 @@ export const REJECTED_ISSUES = {
 
 type RejectedState = keyof typeof REJECTED_ISSUES
 
-/** Проблемы отказа триггера у сделки (DL001, DL002). */
-export const DEAL_REJECTED_ISSUES = [REJECTED_ISSUES.DL001, REJECTED_ISSUES.DL002] as const
+/**
+ * База не приняла новую версию сделки целиком — например, значение поля нарушает ограничение (тикет 48).
+ * В проблеме только номер сделки, код ошибки — в журнале.
+ */
+export const DEAL_REJECTED = 'DEAL_REJECTED'
+/** Проблемы отказа базы у сделки: триггера (DL001, DL002) и любого другого. */
+export const DEAL_REJECTED_ISSUES = [
+  REJECTED_ISSUES.DL001,
+  REJECTED_ISSUES.DL002,
+  DEAL_REJECTED,
+] as const
 /** Проблема отказа триггера у строк товаров сделки (DP001). */
 export const PRODUCT_ARCHIVED = REJECTED_ISSUES.DP001
 /** Сущность проблем строк товаров сделки: `pipedrive_id` у неё — id сделки (deal-products.ts). */
@@ -139,24 +148,26 @@ export function recordErrorCode(error: unknown): string | null {
 /**
  * Запись копии `fn` (транзакция `withSyncProject`) с проблемой отказа триггера: отказ
  * (REJECTED_ISSUES) — блокирующая проблема `key` в проекте записи своей транзакцией (запись уже
- * откатилась), и ошибка идёт дальше — в `failed` итога, как раньше. Другая ошибка — как есть.
+ * откатилась), и ошибка идёт дальше — в `failed` итога, как раньше. Другая ошибка записи
+ * (recordErrorCode) поднимает проблему `other`, если она задана. Остальное — как есть.
  */
 export async function withRejectedIssue<T>(
   db: Kysely<Database>,
   key: Omit<PipedriveIssueKey, 'code'>,
   fn: () => Promise<T>,
+  other: string | null = null,
 ): Promise<T> {
   try {
     return await fn()
   } catch (error) {
-    const code = rejectedIssueCode(error)
+    const code = rejectedIssueCode(error) ?? (recordErrorCode(error) === null ? null : other)
     if (code !== null) await raiseIssue(db, { ...key, code, blocking: true })
     throw error
   }
 }
 
 /**
- * Закрывает проблемы отказа триггера (REJECTED_ISSUES) копии `pipedriveId` сущности `entity` в
+ * Закрывает проблемы отказа базы (REJECTED_ISSUES, DEAL_REJECTED) копии `pipedriveId` сущности `entity` в
  * проекте транзакции записи `trx` — после удачной записи, одним запросом в той же транзакции
  * (откатится запись — останется и проблема). С версией — только проблемы не новее её.
  */
@@ -173,7 +184,7 @@ export async function resolveRejected(
     .where('project_id', '=', projectId)
     .where('entity', '=', entity)
     .where('pipedrive_id', '=', String(pipedriveId))
-    .where('code', 'in', Object.values(REJECTED_ISSUES))
+    .where('code', 'in', [...Object.values(REJECTED_ISSUES), DEAL_REJECTED])
     .where('resolved_at', 'is', null)
     .where(notNewerThan(version))
     .execute()
