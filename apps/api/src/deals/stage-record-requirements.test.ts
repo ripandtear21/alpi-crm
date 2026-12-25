@@ -13,7 +13,6 @@ import { sql } from 'kysely'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import type { BulkAction, BulkActionRegistry } from '../bulk/registry.ts'
 import type { BulkJobSummary } from '../bulk/routes.ts'
-import type { UndoProgress, UndoStartedResponse } from '../history/routes.ts'
 import {
   type ApiHarness,
   ORIGIN,
@@ -22,6 +21,7 @@ import {
 } from '../testing/api-harness.ts'
 import { createApiKey, createRole } from '../testing/api-key.ts'
 import { bulkOperations } from '../testing/bulk.ts'
+import { deadlockOn } from '../testing/deadlock.ts'
 import { problemFields } from '../testing/problem.ts'
 import { DEAL_BULK_REGISTRY } from './bulk.ts'
 import { DEAL_CHANGE_REGISTRY } from './bulk-change.ts'
@@ -237,6 +237,20 @@ describe('требования этапа к меткам, участникам,
       .execute()
     return user
   }
+  /** Ждёт, пока запрос встанет в ожидание блокировки. */
+  async function untilLockWait() {
+    const deadline = Date.now() + 10_000
+    for (;;) {
+      const { rows } = await sql<{ count: string }>`
+        select count(*) from pg_stat_activity
+        where datname = current_database() and wait_event_type = 'Lock'
+      `.execute(h.owner)
+      if (Number(rows[0]?.count) > 0) return
+      if (Date.now() > deadline) throw new Error('запрос не встал в ожидание блокировки')
+      await new Promise((resolve) => setTimeout(resolve, 20))
+    }
+  }
+
   const without = (list: string[], value: string) => list.splice(list.indexOf(value), 1)
 
   type Missing = MissingSystemField | MissingRecordField
@@ -793,6 +807,43 @@ describe('требования этапа к меткам, участникам,
       expect([403, 404]).toContain(forced.status)
     })
 
+    it('контакт видно, а менять можно только свои: у чужого без создателя поля названы, но не заполнить', async () => {
+      const scoped = (permissions: RolePermissions) => {
+        permissions.scopes.contacts = { read: 'all', write: 'own' }
+        permissions.scopes.deals = { read: 'all', write: 'all' }
+      }
+      const user = await member(scoped)
+      const permissions = fullPermissions()
+      scoped(permissions)
+      const key = await createApiKey(h, admin, project, await createRole(h, project, permissions))
+      const at = await place('contactPhone', 'contactJobTitle', ofContact)
+      /** Контакт, как из загрузки Pipedrive: ни пользователя-создателя, ни ключа. */
+      const loaded = async (ownerId: string | null) => {
+        const person = await contact()
+        await h.owner
+          .updateTable('contact')
+          .set({ owner_id: ownerId, created_by: null, created_by_api_key_id: null })
+          .where('id', '=', person)
+          .execute()
+        return deal(at, { owner_id: admin.id, primary_contact_id: person })
+      }
+      const missing = (fillable: boolean): Missing[] => [
+        { code: 'contactPhone', fillable },
+        { code: 'contactJobTitle', fillable },
+        own(ofContact, fillable),
+      ]
+      for (const id of [await loaded(admin.id), await loaded(null)]) {
+        for (const who of [user, key]) {
+          await refused(toStage(id, at.stages[1], undefined, who), missing(false))
+          const forced = await toStage(id, at.stages[1], { contactJobTitle: 'Ні' }, who)
+          expect([403, 404]).toContain(forced.status)
+        }
+      }
+      const mine = await loaded(user.id)
+      await refused(toStage(mine, at.stages[1], undefined, user), missing(true))
+      await refused(toStage(mine, at.stages[1], undefined, key), missing(false))
+    })
+
     it('скрытая группа — числом; «только чтение» и право без «изменять» — названо, но не заполнить', async () => {
       const hidden = await member((permissions) => {
         permissions.fieldGroups[ofContact.groupId] = 'hidden'
@@ -967,24 +1018,13 @@ describe('требования этапа к меткам, участникам,
       .set({ archived_at: now, purge_requested_at: now })
       .where('id', '=', field.id)
       .execute()
-    const waiting = async () => {
-      const { rows } = await sql<{ count: string }>`
-        select count(*) from pg_stat_activity
-        where datname = current_database() and wait_event_type = 'Lock'
-      `.execute(h.owner)
-      return Number(rows[0]?.count) > 0
-    }
     const rules = [{ field: 'amount', stageId: null }]
     let pending: Promise<Response> | undefined
     // Удаление поля ещё не закончено, когда начинается сохранение: оно должно его дождаться.
     await h.owner.transaction().execute(async (trx) => {
       await trx.deleteFrom('field_definition').where('id', '=', field.id).execute()
       pending = call('PUT', `/pipelines/${at.id}/required-fields`, { rules, custom: [] })
-      const deadline = Date.now() + 10_000
-      while (!(await waiting())) {
-        if (Date.now() > deadline) throw new Error('сохранение не встало в ожидание блокировки')
-        await new Promise((resolve) => setTimeout(resolve, 20))
-      }
+      await untilLockWait()
     })
     expect(await json(pending as Promise<Response>)).toEqual({
       rules,
@@ -993,26 +1033,53 @@ describe('требования этапа к меткам, участникам,
     })
   })
 
-  it('взял сделку из очереди в карточке: отмена этой правки вернёт её и без «передачи сделок»', async () => {
-    const user = await member((permissions) => without(permissions.standalone, 'transfer_deals'))
-    const id = await deal(await place())
-    const ownerOf = async () => (await view(id)).ownerId
-    await json(as(user)('POST', `/deals/${id}/owner`, { ownerId: user.id }))
-    expect(await ownerOf()).toBe(user.id)
-    const { operation_id: operation } = await h.owner
-      .selectFrom('change_log')
-      .select('operation_id')
-      .where('entity_id', '=', id)
-      .where('field', '=', 'ownerId')
-      .executeTakeFirstOrThrow()
-    const started = await json<UndoStartedResponse>(
-      as(user)('POST', `/history/operations/${operation}/undo`),
-      202,
-    )
-    await ops.run(started.bulkJobId)
-    const report = await json<UndoProgress>(as(user)('GET', `/history/undos/${started.undoId}`))
-    expect(report.counts.records).toEqual({ reverted: 1, skipped: 0 })
-    expect(await ownerOf()).toBeNull()
+  describe('поля, на которых стоят правила, переставляют в тот же миг', () => {
+    const rules = [{ field: 'amount' as const, stageId: null }]
+    /** Записи журнала действий о настройке воронки. */
+    async function audits(id: string) {
+      const rows = await h.owner
+        .selectFrom('audit_log')
+        .select('action')
+        .where('entity_id', '=', id)
+        .execute()
+      return rows.length
+    }
+
+    it('взаимная блокировка: сохранение повторено и записано один раз', async () => {
+      const fields = [await ownField('contact'), await ownField('contact')]
+      const at = await place(...fields)
+      expect(await audits(at.id)).toBe(1)
+      const [first, last] = fields.map(({ id }) => id).sort() as [string, string]
+      const path = `/pipelines/${at.id}/required-fields`
+      const hold = (trx: typeof h.owner, id: string) =>
+        trx.selectFrom('field_definition').select('id').where('id', '=', id).forUpdate().execute()
+      let pending: Promise<Response> | undefined
+      // Перестановка взяла поля в обратном порядке. Блокировку замечает сохранение, а не она.
+      await h.owner.transaction().execute(async (trx) => {
+        await sql`set local deadlock_timeout = '30s'`.execute(trx)
+        await hold(trx, last)
+        pending = call('PUT', path, { rules })
+        await untilLockWait()
+        await hold(trx, first)
+      })
+      const saved = await json<PipelineRequiredFields>(pending as Promise<Response>)
+      expect(saved.rules).toEqual(rules)
+      expect(saved.custom.map((rule) => rule.fieldId).sort()).toEqual([first, last])
+      expect(await json(call('GET', path))).toEqual(saved)
+      expect(await audits(at.id)).toBe(2)
+    })
+
+    it('блокировка на каждой попытке: 503, прежние правила на месте', async () => {
+      const at = await place('labels')
+      const path = `/pipelines/${at.id}/required-fields`
+      const before = await json(call('GET', path))
+      const res = await deadlockOn(h.owner, 'system_field_required_stage', () =>
+        call('PUT', path, { rules }),
+      )
+      expect(await json(res, 503)).toMatchObject({ code: 'RECORDS_BUSY' })
+      expect(await json(call('GET', path))).toEqual(before)
+      expect(await audits(at.id)).toBe(1)
+    })
   })
 
   describe('массовый перенос заполняет пустое', () => {

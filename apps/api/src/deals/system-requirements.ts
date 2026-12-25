@@ -199,7 +199,10 @@ interface DealRecords {
 
 const hasText = (value: unknown): boolean => value !== undefined && value !== null && value !== ''
 
-/** Контакт `id` с признаками охвата чтения и изменения (право на раздел — у вызывающего). */
+/**
+ * Контакт `id` с признаками охвата чтения и изменения (право на раздел — у вызывающего). Охват
+ * сравнивает владельца и создателя, а у контакта их может не быть: `is true` — чтобы NULL значил «нет».
+ */
 function requiredContact(ctx: DealContext, id: string): Promise<RequiredContact | undefined> {
   const { read, write } = ctx.permissions.scopes.contacts
   return ctx.db
@@ -213,16 +216,16 @@ function requiredContact(ctx: DealContext, id: string): Promise<RequiredContact 
       'owner_id',
       'custom',
     ])
-    .select((eb) => [
-      eb
-        .and([contactScopePredicate(eb, read, ctx.viewer)])
-        .$castTo<boolean>()
-        .as('readable'),
-      eb
-        .and([eb('deleted_at', 'is', null), contactScopePredicate(eb, write, ctx.viewer)])
-        .$castTo<boolean>()
-        .as('writable'),
-    ])
+    .select((eb) => {
+      const writable = eb.and([
+        eb('deleted_at', 'is', null),
+        contactScopePredicate(eb, write, ctx.viewer),
+      ])
+      return [
+        sql<boolean>`(${contactScopePredicate(eb, read, ctx.viewer)}) is true`.as('readable'),
+        sql<boolean>`(${writable}) is true`.as('writable'),
+      ]
+    })
     .where('id', '=', id)
     .executeTakeFirst()
 }
@@ -268,15 +271,16 @@ const recordVisible = (
   { contact }: DealRecords,
 ): boolean =>
   can(permissions, FIELD_ENTITY_RESOURCE[entity], 'view') &&
-  (entity === 'organization' || contact === undefined || contact.readable)
+  (entity === 'organization' || contact === undefined || contact.readable === true)
 
 /** Может ли действующий менять запись: у сделки её ещё нет — ту, что он выберет. */
 const recordWritable = (
   { permissions }: DealContext,
   entity: RequiredRecord,
-  records: DealRecords,
+  { [entity]: record }: DealRecords,
 ): boolean =>
-  can(permissions, FIELD_ENTITY_RESOURCE[entity], 'edit') && records[entity]?.writable !== false
+  can(permissions, FIELD_ENTITY_RESOURCE[entity], 'edit') &&
+  (record === undefined || record.writable === true)
 
 /** Закрыто ли от действующего само требование: тогда его не называют. */
 function isHidden(ctx: DealContext, field: RequirableSystemField, records: DealRecords): boolean {

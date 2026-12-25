@@ -5,6 +5,7 @@ import {
   FIELD_ENTITY_RESOURCE,
   isRequirableSystemField,
   type PipelineRequiredFields,
+  type PipelinesErrorCode,
   REQUIRABLE_SYSTEM_FIELDS,
   type RequirableSystemField,
   type RolePermissions,
@@ -12,9 +13,11 @@ import {
 } from '@alpi/shared'
 import { type Kysely, sql } from 'kysely'
 import { recordInRequest } from '../audit/record.ts'
+import { fail, type Outcome, ok, refuse } from '../contacts/http.ts'
 import { fieldVisible } from '../fields/access.ts'
+import { retryBusy } from '../http/busy-retry.ts'
 import { routePipeline } from './access.ts'
-import { type Ctx, fail, invalid, readBody, UUID } from './directory.ts'
+import { type Ctx, invalid, readBody, UUID } from './directory.ts'
 import { type OwnRequiredField, ownFieldOf, requiredRules } from './required-rules.ts'
 
 // Поля, обязательные с этапа воронки, кроме своих полей сделки (тикеты crm-fields/11 и 12;
@@ -195,18 +198,28 @@ const audited = (rules: readonly StoredRule[]) =>
 
 export async function getRequiredFields(c: Ctx) {
   const pipeline = await routePipeline(c)
-  if (!pipeline) return fail(c, 404, 'NOT_FOUND')
+  if (!pipeline) return fail(c, refuse(404, 'NOT_FOUND'))
   const stored = await loadRules(c.get('db'), pipeline.id)
   return c.json<PipelineRequiredFields>(rulesView(c.get('access').permissions, stored))
 }
 
 export async function putRequiredFields(c: Ctx) {
-  const { permissions } = c.get('access')
-  const input = readRules(await readBody(c), permissions)
+  const input = readRules(await readBody(c), c.get('access').permissions)
   if (typeof input === 'string') return invalid(c, input)
+  // Сохранение берёт поля по id, а перестановка полей (fields/fields.ts, reorderFields) — по месту в
+  // группе: вместе они могут ждать друг друга. Всё сохранение — записи одной транзакции, повторить его можно.
+  const saved = await retryBusy(c.get('db'), () => saveRules(c, input))
+  return saved.ok ? c.json<PipelineRequiredFields>(saved.value) : fail(c, saved)
+}
+
+async function saveRules(
+  c: Ctx,
+  input: RulesInput,
+): Promise<Outcome<PipelineRequiredFields, PipelinesErrorCode>> {
+  const { permissions } = c.get('access')
   // Воронка под блокировкой: удаление этапа (pipelines.ts, deleteStage) берёт её же.
   const pipeline = await routePipeline(c, { lock: true })
-  if (!pipeline) return fail(c, 404, 'NOT_FOUND')
+  if (!pipeline) return refuse(404, 'NOT_FOUND')
   const db = c.get('db')
   const given = [...input.rules, ...(input.custom ?? [])]
   const stageIds = [...new Set(given.flatMap((rule) => rule.stageId ?? []))]
@@ -218,10 +231,12 @@ export async function putRequiredFields(c: Ctx) {
       .where('pipeline_id', '=', pipeline.id)
       .where('deleted_at', 'is', null)
       .execute()
-    if (stages.length < stageIds.length) return invalid(c, 'stageId')
+    if (stages.length < stageIds.length) return refuse(400, 'INVALID_INPUT', { path: 'stageId' })
   }
   const wrong = await unusableField(db, permissions, input.custom ?? [])
-  if (wrong !== undefined) return invalid(c, `custom.${wrong}.fieldId`)
+  if (wrong !== undefined) {
+    return refuse(400, 'INVALID_INPUT', { path: `custom.${wrong}.fieldId` })
+  }
 
   await holdRuleFields(db, pipeline.id)
   const before = await loadRules(db, pipeline.id)
@@ -253,7 +268,7 @@ export async function putRequiredFields(c: Ctx) {
     next.every((rule) =>
       before.some((old) => old.field === rule.field && old.stageId === rule.stage_id),
     )
-  if (same) return c.json<PipelineRequiredFields>(rulesView(permissions, before))
+  if (same) return ok(rulesView(permissions, before))
   await db
     .deleteFrom('system_field_required_stage')
     .where('pipeline_id', '=', pipeline.id)
@@ -285,5 +300,5 @@ export async function putRequiredFields(c: Ctx) {
       after: { requiredFields: audited(after) },
     },
   })
-  return c.json<PipelineRequiredFields>(rulesView(permissions, after))
+  return ok(rulesView(permissions, after))
 }
