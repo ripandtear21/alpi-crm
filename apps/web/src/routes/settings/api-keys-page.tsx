@@ -20,6 +20,7 @@ import {
 import { StaleNotice } from '../../components/stale-notice/stale-notice.tsx'
 import { useFormat, useProjectFormat, useZones } from '../../format/format-provider.tsx'
 import { useZoneHint, useZoneText } from '../../format/zone-mark.tsx'
+import { typedInstant } from '../../format/zones.ts'
 import { loadFailed, useOfflineText } from '../../offline.ts'
 import { Button } from '../../ui/button.tsx'
 import { Dialog } from '../../ui/dialog.tsx'
@@ -353,7 +354,8 @@ function CreateDialog({
   const role = roles.data?.find((r) => r.id === roleId)
   // Недописанный срок — ошибка, а не «безстроково».
   const expiresProblem = useDateProblem()('date', expires)
-  const { viewer } = useZones()
+  // Пояс — с которым окно открылось: сменили его в другой вкладке — срок не сдвигается.
+  const [{ viewer }] = useState(useZones())
 
   const submit = async (event: FormEvent) => {
     event.preventDefault()
@@ -571,7 +573,9 @@ function PeriodDialog({
   const offlineText = useOfflineText()
   const [opened] = useState(() => Date.now())
   const { toLocalInput, fromLocalInput } = useProjectFormat()
-  const zoneHint = useZoneHint()('project')
+  const { project } = useZones()
+  const zoneHint = useZoneHint()
+  const hintAt = (value: string) => zoneHint('project', typedInstant(value, project))
   const [from, setFrom] = useState(() => toLocalInput(opened - HOUR_MS))
   const [to, setTo] = useState(() => toLocalInput(Math.ceil(opened / MINUTE_MS) * MINUTE_MS))
   const [error, setError] = useState<PeriodError | null>(null)
@@ -647,7 +651,7 @@ function PeriodDialog({
         <div className="api-keys__period">
           <Field
             label={t('apiKeys.undo.from')}
-            hint={zoneHint}
+            hint={hintAt(from)}
             error={error?.field === 'from' ? error.text : undefined}
           >
             <DateInput
@@ -659,7 +663,7 @@ function PeriodDialog({
           </Field>
           <Field
             label={t('apiKeys.undo.to')}
-            hint={zoneHint}
+            hint={hintAt(to)}
             error={error?.field === 'to' ? error.text : undefined}
           >
             <DateInput type="datetime-local" value={to} onValue={setTo} />

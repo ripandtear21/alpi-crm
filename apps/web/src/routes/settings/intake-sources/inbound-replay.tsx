@@ -5,6 +5,7 @@ import { useTranslation } from 'react-i18next'
 import { DateInput, useDateProblem } from '../../../components/date-input/date-input.tsx'
 import { projectQueryKey } from '../../../components/project-switcher/current-project.tsx'
 import { useFormat } from '../../../format/format-provider.tsx'
+import { useFrozen } from '../../../held-data.ts'
 import { Button } from '../../../ui/button.tsx'
 import { Dialog } from '../../../ui/dialog.tsx'
 import { Field } from '../../../ui/field.tsx'
@@ -38,7 +39,6 @@ export function InboundReplay({ api, projectId }: { api: IntakeSourcesApi; proje
   const { t } = useTranslation('intake-sources')
   const errorText = useErrorText()
   const date = useDateFormat()
-  const format = useFormat()
   const dateProblem = useDateProblem()
   const queryClient = useQueryClient()
   const statusKey = projectQueryKey(projectId, 'inbound-replay')
@@ -56,6 +56,7 @@ export function InboundReplay({ api, projectId }: { api: IntakeSourcesApi; proje
     onSettled: () => queryClient.invalidateQueries({ queryKey: statusKey }),
   })
   const [since, setSince] = useState('')
+  const format = useFrozen(useFormat(), since !== '')
   const [fieldError, setFieldError] = useState<string | null>(null)
   const [confirming, setConfirming] = useState<string | null>(null)
   const [notice, setNotice] = useState<Notice>(null)

@@ -25,11 +25,19 @@ export function useZoneText(): (whose: Whose, at: Date) => string {
   return (whose, at) => (clocksDiffer(zones, at) ? zoneOffset(zones[whose], at) : '')
 }
 
-/** Подсказка у поля даты и времени: чей это пояс; часы совпадают — подсказки нет. */
-export function useZoneHint(): (whose: Whose, at?: Date) => string | undefined {
+/**
+ * Подсказка у поля даты и времени: чей это пояс; часы совпадают — подсказки нет. `opened` —
+ * пояса, с которыми открылась форма; нет — действующие. `at` — введённое (летом и зимой сдвиг
+ * разный); его нет или оно недописано — сейчас.
+ */
+export function useZoneHint(
+  opened?: Zones,
+): (whose: Whose, at?: Date | null) => string | undefined {
   const { t } = useTranslation()
-  const zones = useZones()
-  return (whose, at = new Date()) => {
+  const current = useZones()
+  const zones = opened ?? current
+  return (whose, typed) => {
+    const at = typed ?? new Date()
     if (!clocksDiffer(zones, at)) return undefined
     return t(`zone.${whose}`, { zone: zoneTitle(zones[whose], at) })
   }
@@ -39,12 +47,15 @@ export function ZoneMark({
   whose,
   at,
   zones,
+  spaced = false,
 }: {
   whose: Whose
   /** Момент, рядом с которым подпись: летом и зимой сдвиг разный. */
   at: Date
   /** Пояса, с которыми открылась форма; нет — действующие. Сменились с тех пор — подпись видна. */
   zones?: Zones
+  /** Пробел перед подписью: он тоже отличие — нет подписи, нет и его. */
+  spaced?: boolean
 }) {
   const { t } = useTranslation()
   const current = useZones()
@@ -53,9 +64,12 @@ export function ZoneMark({
   if (!clocksDiffer(shown, at) && shown.viewer === current.viewer) return null
   const zone = shown[whose]
   return (
-    <abbr className="zone-mark" title={t(`zone.${whose}`, { zone: zoneName(zone) })}>
-      {zoneOffset(zone, at)}
-    </abbr>
+    <>
+      {spaced && ' '}
+      <abbr className="zone-mark" title={t(`zone.${whose}`, { zone: zoneName(zone) })}>
+        {zoneOffset(zone, at)}
+      </abbr>
+    </>
   )
 }
 
@@ -64,22 +78,10 @@ export function TaskZoneMark({ task }: { task: Pick<TaskTimes, 'startDate' | 'st
   const zones = useZones()
   if (task.startDate === null || task.startTime === null) return null
   const at = instantOf({ date: task.startDate, time: task.startTime }, zones.viewer)
-  return <SpacedMark whose="viewer" at={at} />
+  return <ZoneMark spaced whose="viewer" at={at} />
 }
 
 /** Подпись у дня или времени проекта (дата продажи, окно отката): момент ISO. */
 export function ProjectZoneMark({ at }: { at: string }) {
-  return <SpacedMark whose="project" at={new Date(at)} />
-}
-
-/** Пробел перед подписью — тоже отличие: без неё нет и его. */
-function SpacedMark({ whose, at }: { whose: Whose; at: Date }) {
-  const zones = useZones()
-  if (Number.isNaN(at.getTime()) || !clocksDiffer(zones, at)) return null
-  return (
-    <>
-      {' '}
-      <ZoneMark whose={whose} at={at} />
-    </>
-  )
+  return <ZoneMark spaced whose="project" at={new Date(at)} />
 }

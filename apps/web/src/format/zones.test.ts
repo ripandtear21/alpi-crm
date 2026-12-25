@@ -1,13 +1,16 @@
 import { instantOf } from '@alpi/shared'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { fakeComputerZone } from './fake-computer-zone.ts'
 import {
   browserZone,
   clocksDiffer,
+  computerZone,
   differWithinYear,
   startForViewer,
   type TaskTimes,
   toProject,
   toViewer,
+  typedInstant,
   zoneOffset,
   zonesOf,
 } from './zones.ts'
@@ -140,8 +143,40 @@ describe('какой пояс действует', () => {
     expect(zonesOf(undefined, MADRID)).toEqual({ project: TOKYO, viewer: MADRID })
   })
 
+  it.each(['EET', 'CET', '+03:00'])('пояс компьютера «%s» не распознан', (timeZone) => {
+    const asked = fakeComputerZone(timeZone)
+    expect(computerZone()).toBeNull()
+    // Экран без проекта всё равно открывается.
+    expect(browserZone()).toBe('UTC')
+    asked.mockRestore()
+  })
+
   it('пояс, которого браузер не знает, не действует', () => {
     expect(zonesOf(KYIV, 'Mars/Base')).toEqual({ project: KYIV, viewer: KYIV })
+  })
+})
+
+describe('момент из поля, в котором ещё печатают', () => {
+  it.each(['', 'T', 'unfinished', 'unfinishedT10:00', '2', '2026-02-31', '2026-02-31T10:00'])(
+    'даты нет: «%s»',
+    (typed) => {
+      expect(typedInstant(typed, NEW_YORK)).toBeNull()
+    },
+  )
+
+  it.each(['20265-12-23', '20265-12-23T10:00', '0026-12-23'])('год вне границ: «%s»', (typed) => {
+    expect(typedInstant(typed, NEW_YORK)).toBeNull()
+  })
+
+  it('дата есть: времени нет или оно недописано — начало дня', () => {
+    for (const time of ['', 'T', 'Tunfinished', 'T1', 'T25:00']) {
+      expect(typedInstant(`2026-12-10${time}`, NEW_YORK)?.toISOString()).toBe(
+        '2026-12-10T05:00:00.000Z',
+      )
+    }
+    expect(typedInstant('2026-12-10T10:30', NEW_YORK)?.toISOString()).toBe(
+      '2026-12-10T15:30:00.000Z',
+    )
   })
 })
 

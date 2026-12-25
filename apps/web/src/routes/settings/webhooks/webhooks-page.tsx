@@ -26,6 +26,7 @@ import {
 } from '../../../components/project-switcher/current-project.tsx'
 import { StaleNotice } from '../../../components/stale-notice/stale-notice.tsx'
 import { useFormat, useZones } from '../../../format/format-provider.tsx'
+import { useFrozen } from '../../../held-data.ts'
 import { NoAccess } from '../../../layout/no-access.tsx'
 import { loadFailed, useOfflineText } from '../../../offline.ts'
 import { Badge } from '../../../ui/badge.tsx'
@@ -702,14 +703,16 @@ function DeliveryLog({
   const { t } = useTranslation('webhooks')
   const language = useLanguage()
   const format = useFormat()
-  // День в полях — смотрящего, как и время доставок в журнале (тикет crm-build/35).
-  const { viewer } = useZones()
   const errorText = useErrorText()
   const queryClient = useQueryClient()
   const [state, setState] = useState<WebhookDeliveryState | ''>('')
   const [type, setType] = useState<EventType | ''>('')
   const [since, setSince] = useState('')
   const [catchUpDay, setCatchUpDay] = useState('')
+  // День в полях — смотрящего, как и время доставок в журнале (тикет crm-build/35).
+  const { viewer } = useZones()
+  const sinceZone = useFrozen(viewer, since !== '')
+  const catchUpZone = useFrozen(viewer, catchUpDay !== '')
   const [confirmCatchUp, setConfirmCatchUp] = useState(false)
   const dateProblem = useDateProblem()
   // Недописанный день или описка в годе: текст у поля после нажатия его кнопки.
@@ -776,7 +779,7 @@ function DeliveryLog({
   const runCatchUp = () => {
     setConfirmCatchUp(false)
     void runRetry(
-      () => api.catchUp(projectId, endpoint.id, catchUpSince(catchUpDay, bound, viewer)),
+      () => api.catchUp(projectId, endpoint.id, catchUpSince(catchUpDay, bound, catchUpZone)),
       (n) => t('log.catchUpQueued', { n }),
     )
   }
@@ -824,7 +827,7 @@ function DeliveryLog({
             disabled={disabled || since === '' || retry.isPending}
             onClick={withDay('since', since, () => {
               // Дата без времени — с начала этого дня.
-              const from = dayStart(since, viewer).toISOString()
+              const from = dayStart(since, sinceZone).toISOString()
               void runRetry(
                 () => api.retryFailed(projectId, endpoint.id, from),
                 (n) => t('log.retryFailedQueued', { n }),
@@ -842,8 +845,8 @@ function DeliveryLog({
               size="sm"
               type="date"
               aria-describedby={catchUpHintId}
-              min={todayIn(viewer, new Date(bound))}
-              max={todayIn(viewer)}
+              min={todayIn(catchUpZone, new Date(bound))}
+              max={todayIn(catchUpZone)}
               value={catchUpDay}
               onValue={changeDay(setCatchUpDay)}
             />

@@ -1,6 +1,4 @@
 import {
-  dayStart,
-  instantOf,
   MAX_TASK_LOCATION_LENGTH,
   MAX_TASK_NOTE_LENGTH,
   MAX_TASK_SUBJECT_LENGTH,
@@ -12,7 +10,7 @@ import { type FormEvent, useId, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useFormat, useZones } from '../../format/format-provider.tsx'
 import { ZoneMark } from '../../format/zone-mark.tsx'
-import { ownClock, toViewer, type Zones } from '../../format/zones.ts'
+import { ownClock, toViewer, typedInstant, type Zones } from '../../format/zones.ts'
 import { useHeld } from '../../held-data.ts'
 import { Button } from '../../ui/button.tsx'
 import { Checkbox } from '../../ui/checkbox.tsx'
@@ -569,14 +567,11 @@ function TaskFormBody({
 function FormZoneMark({ draft, zones }: { draft: TaskDraft; zones: Zones }) {
   const current = useZones()
   if (!ownClock(zones) && zones.viewer === current.viewer) return null
-  const date = finishedOnly(draft.startDate)
-  const time = finishedOnly(draft.startTime)
-  const at = time === '' ? dayStart(date, zones.viewer) : instantOf({ date, time }, zones.viewer)
   // Дату дописывают — подпись по сегодняшнему дню.
-  const known = Number.isNaN(at.getTime()) ? new Date() : at
+  const at = typedInstant(`${draft.startDate}T${draft.startTime}`, zones.viewer) ?? new Date()
   return (
     <p className="task-form__zone">
-      <ZoneMark whose="viewer" at={known} zones={zones} />
+      <ZoneMark whose="viewer" at={at} zones={zones} />
     </p>
   )
 }

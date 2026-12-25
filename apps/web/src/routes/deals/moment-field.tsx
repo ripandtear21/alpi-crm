@@ -1,7 +1,8 @@
 import { type RefObject, useRef, useState } from 'react'
 import { DateInput, useDateProblem } from '../../components/date-input/date-input.tsx'
-import { useFormat, useProjectFormat } from '../../format/format-provider.tsx'
+import { useFormat, useProjectFormat, useZones } from '../../format/format-provider.tsx'
 import { useZoneHint } from '../../format/zone-mark.tsx'
+import { typedInstant } from '../../format/zones.ts'
 import { Field } from '../../ui/field.tsx'
 
 // Поле «дата и время» окон сделки: выигрыш, проигрыш, создание (тикет crm-deals/28). Выигрыш и
@@ -29,12 +30,10 @@ export interface MomentField {
 export function useMomentField(whose: 'viewer' | 'project'): MomentField {
   const viewer = useFormat()
   const project = useProjectFormat()
-  const zoneHint = useZoneHint()
   // Пояс — с которым окно открылось: сменили его в другой вкладке — введённое не сдвигается.
-  const [{ format, hint }] = useState({
-    format: whose === 'project' ? project : viewer,
-    hint: zoneHint(whose),
-  })
+  const [format] = useState(whose === 'project' ? project : viewer)
+  const [zones] = useState(useZones())
+  const zoneHint = useZoneHint(zones)
   const dateProblem = useDateProblem()
   const [initial] = useState(() => format.toLocalInput(new Date()))
   const [value, setValue] = useState(initial)
@@ -44,7 +43,7 @@ export function useMomentField(whose: 'viewer' | 'project'): MomentField {
     input,
     value,
     error,
-    hint,
+    hint: zoneHint(whose, typedInstant(value, zones[whose])),
     onValue: (next) => {
       setValue(next)
       setError(undefined)

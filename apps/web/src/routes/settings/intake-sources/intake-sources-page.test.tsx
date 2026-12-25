@@ -1,4 +1,4 @@
-import { fullPermissions, type RolePermissions } from '@alpi/shared'
+import { fullPermissions, instantOf, type RolePermissions, wallClockIn } from '@alpi/shared'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createMemoryHistory, RouterProvider } from '@tanstack/react-router'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
@@ -6,9 +6,12 @@ import { I18nextProvider } from 'react-i18next'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { typePart, typeWhole } from '../../../components/date-input/type-date.ts'
 import { fakeProjectsApi } from '../../../components/project-switcher/fake-projects-api.ts'
+import { fakePreferencesApi } from '../../../format/fake-preferences-api.ts'
+import type { PreferencesApi } from '../../../format/preferences-api.ts'
 import { createI18n, type Language } from '../../../i18n/index.ts'
 import { resources } from '../../../i18n/resources.ts'
 import { createAppRouter } from '../../../router.tsx'
+import { zoneFromOtherTab } from '../../../test/other-tab.ts'
 import { projectClock } from '../../../test/project-clock.ts'
 import { fakeAuthApi } from '../../auth/fake-auth-api.ts'
 import { fakeFieldsApi } from '../fields/fake-fields-api.ts'
@@ -29,7 +32,13 @@ async function renderAt(
     language = 'uk',
     permissions = fullPermissions(),
     api = fakeIntakeSourcesApi({ permissions }),
-  }: { language?: Language; permissions?: RolePermissions; api?: FakeIntakeSourcesApi } = {},
+    preferences,
+  }: {
+    language?: Language
+    permissions?: RolePermissions
+    api?: FakeIntakeSourcesApi
+    preferences?: PreferencesApi
+  } = {},
 ) {
   const queryClient = new QueryClient()
   lastQueryClient = queryClient
@@ -39,6 +48,7 @@ async function renderAt(
     projects: fakeProjectsApi(),
     fields: fakeFieldsApi({ permissions }),
     intakeSources: api,
+    ...(preferences ? { preferences } : {}),
     queryClient,
   })
   render(
@@ -802,6 +812,28 @@ describe('экран источников: провести заново', () =>
     typeWhole(input, moment)
     submit()
     expect(await screen.findByRole('dialog', { name: /^Провести заново вхідні з / })).toBeTruthy()
+  })
+
+  // Тикет crm-build/35: поле стоит на экране постоянно, а не открывается окном.
+  it('момент — своими часами; пояс сменили в другой вкладке — введённый момент прежний', async () => {
+    const mine = 'America/New_York'
+    const preferences = fakePreferencesApi({ timeZone: mine })
+    const api = await renderAt('/settings/intake-sources', { preferences })
+    const section = await region()
+    const { date } = wallClockIn(mine, new Date(Date.now() - 2 * DAY))
+    fireEvent.change(within(section).getByLabelText('З моменту'), {
+      target: { value: `${date}T09:15` },
+    })
+    await zoneFromOtherTab(preferences, 'user-1', 'Asia/Tokyo')
+    fireEvent.click(
+      within(section).getByRole('button', { name: 'Провести заново вхідні з моменту…' }),
+    )
+    const confirm = await screen.findByRole('dialog', { name: /^Провести заново вхідні з / })
+    fireEvent.click(within(confirm).getByRole('button', { name: 'Провести заново' }))
+    await waitFor(() => expect(api.calls.some((c) => c.method === 'replay')).toBe(true))
+    expect(api.calls.find((c) => c.method === 'replay')?.input).toBe(
+      instantOf({ date, time: '09:15' }, mine).toISOString(),
+    )
   })
 
   it('подтверждение с пояснением, ход, затем итог', async () => {

@@ -8,8 +8,11 @@ import { CustomFieldsApiProvider } from '../../components/custom-fields/custom-f
 import { fakeCustomFieldsApi } from '../../components/custom-fields/fake-custom-fields-api.ts'
 import { typePart, typeWhole } from '../../components/date-input/type-date.ts'
 import { fakeProjectsApi } from '../../components/project-switcher/fake-projects-api.ts'
+import { fakePreferencesApi } from '../../format/fake-preferences-api.ts'
+import type { PreferencesApi } from '../../format/preferences-api.ts'
 import { createI18n, type Language } from '../../i18n/index.ts'
 import { createAppRouter } from '../../router.tsx'
+import { zoneFromOtherTab } from '../../test/other-tab.ts'
 import { projectClock } from '../../test/project-clock.ts'
 import { fakeAuthApi } from '../auth/fake-auth-api.ts'
 import { type FakeApiKeysApi, fakeApiKeysApi } from './fake-api-keys-api.ts'
@@ -33,11 +36,13 @@ async function renderAt(
     history = fakeHistoryApi(),
     api = fakeApiKeysApi({ history }),
     fields = [],
+    preferences,
   }: {
     language?: Language
     api?: FakeApiKeysApi
     history?: FakeHistoryApi
     fields?: FieldDefinitionSummary[]
+    preferences?: PreferencesApi
   } = {},
 ) {
   const queryClient = new QueryClient()
@@ -47,6 +52,7 @@ async function renderAt(
     projects: fakeProjectsApi(),
     apiKeys: api,
     fields: fakeFieldsApi(),
+    ...(preferences ? { preferences } : {}),
     queryClient,
   })
   render(
@@ -346,10 +352,48 @@ describe('откат изменений ключа за период (тикет
       expect(Math.abs(Date.parse(shown.from) - (Date.now() - 60 * MINUTE))).toBeLessThan(2 * MINUTE)
     })
 
-    it('срок ключа — до конца своего дня', async () => {
+    it('чей пояс у поля периода — по его дате: летом сдвиг другой', async () => {
+      await renderAt('/settings/api-keys')
+      const period = await openPeriod()
+      const hints = () =>
+        within(period)
+          .getAllByText(/^Часовий пояс проєкту/)
+          .map((hint) => hint.textContent)
+      typeWhole(within(period).getByLabelText('З'), '2026-07-10T12:00')
+      typeWhole(within(period).getByLabelText('По'), '2026-12-10T12:00')
+      expect(hints()).toEqual([
+        'Часовий пояс проєкту: Europe/Kyiv (GMT+3)',
+        'Часовий пояс проєкту: Europe/Kyiv (GMT+2)',
+      ])
+      typePart(within(period).getByLabelText('З'))
+      expect(hints()).toHaveLength(2)
+    })
+
+    it('предпросмотр: у времени задачи — сдвиг на её дату из соседней строки', async () => {
+      const row = (field: string, from: string, to: string): UndoPreviewField => ({
+        ...(keyReport()[1] as UndoReportItem),
+        entityType: 'task',
+        title: 'Дзвінок',
+        field,
+        change: { from, to },
+      })
+      const history = fakeHistoryApi([], keyReport())
+      history.changes = {
+        total: 2,
+        rows: [row('startDate', '2026-07-01', '2026-12-10'), row('startTime', '10:00', '11:00')],
+      }
+      await renderAt('/settings/api-keys', { history })
+      const period = await openPeriod()
+      fireEvent.click(within(period).getByRole('button', { name: 'Переглянути' }))
+      expect(await screen.findByText(/було: 10:00 GMT\+3, стане: 11:00 GMT\+2/)).toBeTruthy()
+      expect(screen.getByText(/було: 01\.07\.2026 GMT\+3, стане: 10\.12\.2026 GMT\+2/)).toBeTruthy()
+    })
+
+    it('срок ключа — до конца своего дня; пояс сменили в другой вкладке — срок прежний', async () => {
+      const preferences = fakePreferencesApi({ timeZone: 'America/New_York' })
       const api = fakeApiKeysApi({ history: fakeHistoryApi() })
       const create = vi.spyOn(api, 'create')
-      await renderAt('/settings/api-keys', { api })
+      await renderAt('/settings/api-keys', { api, preferences })
       fireEvent.click(await screen.findByRole('button', { name: 'Створити ключ' }))
       const dialog = await screen.findByRole('dialog', { name: 'Новий ключ API' })
       fireEvent.change(within(dialog).getByRole('textbox', { name: 'Назва' }), {
@@ -361,6 +405,7 @@ describe('откат изменений ключа за период (тикет
       fireEvent.change(within(dialog).getByLabelText(/^Діє до/), {
         target: { value: '2027-12-23' },
       })
+      await zoneFromOtherTab(preferences, 'user-1', 'Asia/Tokyo')
       fireEvent.click(within(dialog).getByRole('button', { name: 'Створити' }))
       await waitFor(() => expect(create).toHaveBeenCalled())
       expect(create.mock.calls[0]?.[1]).toMatchObject({ expiresAt: '2027-12-24T04:59:59.000Z' })

@@ -1,4 +1,11 @@
-import { instantOf, isTimeZone, modernTimeZone, sameTimeZone, wallClockIn } from '@alpi/shared'
+import {
+  instantOf,
+  isCalendarDay,
+  isTimeZone,
+  modernTimeZone,
+  sameTimeZone,
+  wallClockIn,
+} from '@alpi/shared'
 
 // Пояса экрана (тикет crm-build/35, ADR 0007): `project` — часы, которыми записано время задач в базе и
 // в ответах API; `viewer` — часы того, кто смотрит. Личный пояс не выбран или он тот же — `viewer`
@@ -12,13 +19,14 @@ export interface Zones {
   readonly viewer: string
 }
 
-/** Пояс компьютера; браузер его не знает — UTC, как он сам и показывает время. */
-export function browserZone(): string {
+/** Пояс компьютера; имя не «Область/Город» и не UTC (`EET`, `CET`) — null: какой он, не знаем. */
+export function computerZone(): string | null {
   const zone = new Intl.DateTimeFormat().resolvedOptions().timeZone
-  const modern = modernTimeZone(zone)
-  if (isTimeZone(modern)) return modern
-  return isTimeZone(zone) ? zone : 'UTC'
+  return [modernTimeZone(zone), zone].find(isTimeZone) ?? null
 }
+
+/** Часы экрана без проекта — пояс компьютера; он неизвестен — UTC. */
+export const browserZone = (): string => computerZone() ?? 'UTC'
 
 /** Пояса экрана: проекта (адрес без проекта — пояс компьютера) и личный, если он другой. */
 export function zonesOf(project: string | undefined, personal: string | null | undefined): Zones {
@@ -73,6 +81,20 @@ type TaskStart = Pick<TaskTimes, 'startDate' | 'startTime'>
 export function startForViewer({ startDate, startTime }: TaskStart, zones: Zones): TaskStart {
   const seen = toViewer({ startDate, startTime, endDate: null, endTime: null }, zones)
   return { startDate: seen.startDate, startTime: seen.startTime }
+}
+
+const CLOCK = /^([01]\d|2[0-3]):[0-5]\d(:[0-5]\d)?$/
+
+/**
+ * Момент из поля, в котором ещё печатают: `ГГГГ-ММ-ДД` или `ГГГГ-ММ-ДДTЧЧ:ММ` часами `zone`.
+ * Даты нет, она недописана или такого дня нет (31 февраля, год из пяти цифр) — null; времени нет —
+ * начало дня.
+ * Переводить введённое при отрисовке можно только так: `instantOf` на негодной дате бросает ошибку.
+ */
+export function typedInstant(value: string, zone: string): Date | null {
+  const [date = '', time = ''] = value.split('T')
+  if (!isCalendarDay(date)) return null
+  return instantOf({ date, time: CLOCK.test(time) ? time : '00:00' }, zone)
 }
 
 /** Сдвиг пояса в момент `at`: «GMT+1», «GMT-3:30», «GMT». */

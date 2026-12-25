@@ -33,7 +33,8 @@ import {
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useZones } from '../../format/format-provider.tsx'
-import { useZoneHint, useZoneText } from '../../format/zone-mark.tsx'
+import { useZoneHint } from '../../format/zone-mark.tsx'
+import { typedInstant } from '../../format/zones.ts'
 import { Button } from '../../ui/button.tsx'
 import { Checkbox } from '../../ui/checkbox.tsx'
 import { Field, Input, Select } from '../../ui/field.tsx'
@@ -444,8 +445,7 @@ function DateControl({
 }) {
   const { t } = useTranslation('filters')
   const { project } = useZones()
-  const zoneHint = useZoneHint()('project')
-  const differs = useZoneText()('viewer', new Date()) !== ''
+  const zoneHint = useZoneHint()
   const [pending, setPending] = useState<string | null>(null)
   const mode = modeOf(value, pending, any ? 'any' : 'exact')
   const offsets = OFFSET_PRESETS.flatMap(([rule, counts]) =>
@@ -475,12 +475,14 @@ function DateControl({
   }
 
   const [kind = '', rule] = mode.split(':')
+  const text = typeof value === 'string' ? value : ''
+  const date = day ? text : toDateInput(value, project)
   return (
     <>
       <Field
         label={t('date.mode')}
         className="condition-values__item"
-        hint={differs && DAY_RULES.includes(kind) ? t('date.viewerDay') : undefined}
+        hint={DAY_RULES.includes(kind) && zoneHint('viewer') ? t('date.viewerDay') : undefined}
       >
         <Select
           size="sm"
@@ -500,9 +502,9 @@ function DateControl({
           label={t('editor.value')}
           type="date"
           disabled={disabled}
-          value={day ? (typeof value === 'string' ? value : '') : toDateInput(value, project)}
+          value={date}
           // У своего поля и дня рождения — просто дата, без пояса.
-          hint={day ? undefined : zoneHint}
+          hint={day ? undefined : zoneHint('project', typedInstant(date, project))}
           onValue={(next) => onChange(day ? next || undefined : fromDateInput(next, project))}
         />
       )}

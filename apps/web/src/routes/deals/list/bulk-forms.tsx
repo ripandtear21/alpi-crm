@@ -37,7 +37,7 @@ import { tasksQueryKey, useTasksApi } from '../../../components/task-form/tasks-
 import { TaskTypeChips } from '../../../components/task-type-chips/task-type-chips.tsx'
 import { useZones } from '../../../format/format-provider.tsx'
 import { useZoneHint } from '../../../format/zone-mark.tsx'
-import { toProject } from '../../../format/zones.ts'
+import { toProject, typedInstant } from '../../../format/zones.ts'
 import { Button } from '../../../ui/button.tsx'
 import { Checkbox } from '../../../ui/checkbox.tsx'
 import { DialogActions } from '../../../ui/dialog.tsx'
@@ -487,7 +487,7 @@ function TaskTemplateInputs({
   const [subject, setSubject] = useState('')
   // Дата и время — часами смотрящего, с которыми окно открылось (тикет crm-build/35).
   const [zones] = useState(useZones())
-  const [zoneHint] = useState(useZoneHint()('viewer'))
+  const zoneHint = useZoneHint(zones)
   const [date, setDate] = useState(() => todayIn(zones.viewer))
   const [time, setTime] = useState('')
   const [note, setNote] = useState('')
@@ -507,11 +507,10 @@ function TaskTemplateInputs({
     // Конец задачи на время — через полчаса, как в форме задачи.
     const typed = toInput({
       ...newDraft({
-        today: todayIn(zones.viewer),
+        today: date,
         typeId,
         ownerId: owner,
         links: { deal: null, contacts: [], organization: null },
-        startDate: date,
         startTime: date === '' ? '' : time,
       }),
       subject,
@@ -553,7 +552,11 @@ function TaskTemplateInputs({
         <Field label={tTasks('form.startDate')} error={problems.date}>
           <DateInput type="date" value={date} onValue={setDate} />
         </Field>
-        <Field label={tTasks('form.startTime')} hint={zoneHint} error={problems.time}>
+        <Field
+          label={tTasks('form.startTime')}
+          hint={zoneHint('viewer', typedInstant(`${date}T${time}`, zones.viewer))}
+          error={problems.time}
+        >
           <DateInput type="time" disabled={date === ''} value={time} onValue={setTime} />
         </Field>
       </div>

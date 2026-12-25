@@ -16,6 +16,7 @@ import { useState } from 'react'
 import { I18nextProvider } from 'react-i18next'
 import { afterEach, describe, expect, it } from 'vitest'
 import { fieldDef, fieldGroup } from '../../../components/custom-fields/fake-custom-fields-api.ts'
+import { typePart, typeWhole } from '../../../components/date-input/type-date.ts'
 import {
   DealLabelsApiError,
   DealLabelsApiProvider,
@@ -372,6 +373,21 @@ describe('массовое действие человека с личным п�
         endTime: '01:30',
       },
     })
+  })
+
+  it('чей пояс — по введённой дате: зимой в Киеве и Йоханнесбурге одно время, летом — нет', async () => {
+    const opened = await open('deals.task', { personal: 'Africa/Johannesburg' })
+    const date = await opened.dialog.findByLabelText('Дата початку')
+    const hint = () => opened.dialog.queryByText(/^Ваш часовий пояс/)?.textContent
+    typeWhole(date, '2027-01-15')
+    expect(hint()).toBeUndefined()
+    typeWhole(date, '2027-07-15')
+    expect(hint()).toBe('Ваш часовий пояс: Africa/Johannesburg (GMT+2)')
+    // Дату переписывают — окно на месте.
+    typePart(date)
+    typeWhole(date, '20277-07-15')
+    typeWhole(date, '2027-07-16')
+    expect(hint()).toBe('Ваш часовий пояс: Africa/Johannesburg (GMT+2)')
   })
 
   it('дата выигрыша — часами проекта', async () => {

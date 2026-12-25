@@ -1,9 +1,10 @@
 import type { FilterCondition } from '@alpi/shared'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { I18nextProvider } from 'react-i18next'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { typePart, typeWhole } from '../components/date-input/type-date.ts'
 import { type ConditionDraft, ConditionRow } from '../components/filter-menu/condition-row.tsx'
 import { MergeList } from '../components/merge/undo-merge.tsx'
 import {
@@ -22,7 +23,7 @@ import { ChangeText } from '../routes/settings/history/change-text.tsx'
 import { fakeTaskCalendarApi } from '../routes/tasks/calendar/fake-calendar-api.ts'
 import { TasksCalendarPage } from '../routes/tasks/calendar/tasks-calendar-page.tsx'
 import { InZones } from '../test/in-zones.tsx'
-import { settle } from '../test/settle.ts'
+import { zoneFromOtherTab } from '../test/other-tab.ts'
 import { fakePreferencesApi } from './fake-preferences-api.ts'
 import { FormatProvider } from './format-provider.tsx'
 import type { PreferencesApi } from './preferences-api.ts'
@@ -36,6 +37,8 @@ import { zonesOf } from './zones.ts'
 const NOW = '2026-12-10T23:30:00Z'
 const MADRID = 'Europe/Madrid'
 const NEW_YORK = 'America/New_York'
+/** Зимой — те же часы, что в Киеве, летом — нет. */
+const JOHANNESBURG = 'Africa/Johannesburg'
 
 beforeEach(() => {
   vi.stubEnv('TZ', 'Asia/Tokyo')
@@ -133,6 +136,30 @@ describe('форма задачи', () => {
     expect(field('Дата початку').value).toBe('2026-12-11')
   })
 
+  it.each([
+    ['дату стёрли', 'Дата початку', ''],
+    ['в дате набрали первую цифру', 'Дата початку', null],
+    ['31 февраля', 'Дата початку', '2026-02-31'],
+    ['год из пяти цифр', 'Дата початку', '20265-07-15'],
+    ['время не дописали', 'Час початку', null],
+  ])('%s — форма и введённое на месте, подпись по сегодняшнему дню', async (_, label, typed) => {
+    for (const [personal, today, july] of [
+      [NEW_YORK, ['GMT-5'], ['GMT-4']],
+      [null, [], []],
+    ] as const) {
+      await openForm(personal, fakeTasksApi())
+      setValue('Тема', 'Подзвонити Олені')
+      if (typed === null) typePart(field(label))
+      else typeWhole(field(label), typed)
+      expect(field('Тема').value).toBe('Подзвонити Олені')
+      expect(marks()).toEqual(today)
+      // Дописали — подпись по введённой дате: летом сдвиг другой.
+      typeWhole(field('Дата початку'), '2026-07-15')
+      expect(field('Тема').value).toBe('Подзвонити Олені')
+      expect(marks()).toEqual(july)
+    }
+  })
+
   it('задача на день и без даты — одна дата у всех', async () => {
     const api = fakeTasksApi()
     const task = fakeTask({ startDate: '2026-12-10' })
@@ -169,13 +196,7 @@ describe('форма задачи', () => {
     expect(marks()).toEqual(before === null ? [] : [mark])
 
     // Пояс сменили в другой вкладке.
-    preferences.saved.timeZone = after
-    await act(async () => {
-      rememberZone('user-1', after)
-      window.dispatchEvent(new Event('storage'))
-    })
-    await waitFor(() => expect(preferences.reads).toHaveLength(2))
-    await settle()
+    await zoneFromOtherTab(preferences, 'user-1', after)
     expect(times()).toBe('2026-12-15 09:00 – 09:30 2026-12-15')
     // Подпись видна: часы этой формы — уже не те, что на остальном экране.
     expect(marks()).toEqual([mark])
@@ -222,8 +243,30 @@ describe('календарь задач', () => {
         </TasksApiProvider>
       </InZones>,
     )
-    await screen.findByText('Пізній дзвінок', { exact: false })
+    await screen.findAllByText('Пізній дзвінок', { exact: false })
   }
+
+  /** Перетащить задачу; отдаёт изменение, которое ушло на сервер. */
+  async function drag(task: Element | null, target: Element | null, tasks: FakeTasksApi) {
+    const data = new Map<string, string>()
+    const dataTransfer = {
+      get types() {
+        return [...data.keys()]
+      },
+      setData: (type: string, value: string) => data.set(type, value),
+      getData: (type: string) => data.get(type) ?? '',
+    }
+    const before = tasks.calls.update.length
+    fireEvent.dragStart(task as Element, { dataTransfer })
+    fireEvent.dragOver(target as Element, { dataTransfer })
+    fireEvent.drop(target as Element, { dataTransfer })
+    await waitFor(() => expect(tasks.calls.update).toHaveLength(before + 1))
+    return tasks.calls.update.at(-1)?.change
+  }
+
+  /** Строка «без часу» дня. */
+  const allDay = (name: string) =>
+    within(screen.getByRole('region', { name })).getByRole('list', { name: 'Без часу' })
 
   it('задача стоит в дне и часе смотрящего; подпись пояса — только у того, чьи часы другие', async () => {
     const tasks = fakeTasksApi()
@@ -252,27 +295,53 @@ describe('календарь задач', () => {
 
     // Перетащили на 10:00 — своих, а не проекта; длительность прежняя.
     const hours = screen.getByRole('region', { name: /10 грудня 2026 — за годинами$/ })
-    const data = new Map<string, string>()
-    const dataTransfer = {
-      get types() {
-        return [...data.keys()]
-      },
-      setData: (type: string, value: string) => data.set(type, value),
-      getData: (type: string) => data.get(type) ?? '',
-    }
-    const block = screen.getByText('Пізній дзвінок', { exact: false }).closest('li') as HTMLElement
-    const target = hours.querySelector('[data-time="10:00"]') as HTMLElement
-    fireEvent.dragStart(block, { dataTransfer })
-    fireEvent.dragOver(target, { dataTransfer })
-    fireEvent.drop(target, { dataTransfer })
-    await waitFor(() => expect(tasks.calls.update).toHaveLength(1))
-    expect(tasks.calls.update[0]?.change).toEqual({
+    const block = screen.getByText('Пізній дзвінок', { exact: false }).closest('li')
+    expect(await drag(block, hours.querySelector('[data-time="10:00"]'), tasks)).toEqual({
       startDate: '2026-12-10',
       startTime: '17:00',
       endDate: '2026-12-10',
       endTime: '18:00',
     })
   })
+
+  const CALL = {
+    subject: 'Пізній дзвінок',
+    startDate: '2026-12-08',
+    startTime: '16:30',
+    endDate: '2026-12-08',
+    endTime: '17:30',
+  }
+
+  it('звонок, который у смотрящего идёт через полночь: в строке «без часу» видно время, и перенос его не снимает', async () => {
+    const tasks = fakeTasksApi()
+    tasks.tasks.push(fakeTask(CALL))
+    await openCalendar('Asia/Tokyo', tasks)
+    const call = within(allDay('вівторок, 8 грудня 2026')).getByRole('listitem')
+    expect(call.textContent).toBe('23:30–00:30 Пізній дзвінок')
+    // У всех остальных звонок остаётся звонком на время: ушли только новые дни.
+    expect(await drag(call, allDay('четвер, 10 грудня 2026'), tasks)).toEqual({
+      startDate: '2026-12-10',
+      startTime: '16:30',
+      endDate: '2026-12-10',
+      endTime: '17:30',
+    })
+  })
+
+  it.each([null, NEW_YORK])(
+    'из сетки часов в строку «без часу» — время снимается (пояс %s)',
+    async (personal) => {
+      const tasks = fakeTasksApi()
+      tasks.tasks.push(fakeTask(CALL))
+      await openCalendar(personal, tasks)
+      const call = screen.getByText('Пізній дзвінок', { exact: false }).closest('li')
+      expect(await drag(call, allDay('четвер, 10 грудня 2026'), tasks)).toEqual({
+        startDate: '2026-12-10',
+        startTime: null,
+        endDate: '2026-12-10',
+        endTime: null,
+      })
+    },
+  )
 })
 
 function Moments({ onRead }: { onRead: (moments: string) => void }) {
@@ -316,32 +385,92 @@ describe('день проекта: даты выигрыша, проигрыша
     expect(document.querySelector('.ui-field__hint')).toBeNull()
   })
 
-  it('журнал изменений: выигрыш и время задачи — часами проекта с подписью, создание — своими', () => {
-    const change = (name: string, value: string) => (
-      <p>
-        <ChangeText
-          projectId="project-1"
-          item={{ entityType: 'deal', field: name, change: { from: null, to: value } }}
-          name={() => null}
-        />
-      </p>
+  it('подсказка поля — по введённой дате: зимой в Киеве и Йоханнесбурге одно время, летом — нет', () => {
+    render(
+      <InZones personal={JOHANNESBURG}>
+        <Moments onRead={() => {}} />
+      </InZones>,
     )
-    const all = (
-      <>
-        {change('wonAt', '2026-12-01T23:30:00Z')}
-        {change('startTime', '10:00')}
-        {change('createdAt', '2026-12-01T23:30:00Z')}
-      </>
-    )
-    const texts = () => [...document.querySelectorAll('p')].map((p) => p.textContent)
-    render(<InZones personal={NEW_YORK}>{all}</InZones>)
-    expect(texts()[0]).toContain('02.12.2026 01:30 GMT+2')
-    expect(texts()[1]).toContain('10:00 GMT+2')
-    expect(texts()[2]).toContain('01.12.2026 18:30')
-    cleanup()
-    render(<InZones personal={null}>{all}</InZones>)
-    expect(texts()[0]).toContain('02.12.2026 01:30')
-    expect(texts().join('')).not.toContain('GMT')
+    const hints = () =>
+      [...document.querySelectorAll('.ui-field__hint')].map((hint) => hint.textContent)
+    expect(hints()).toEqual([])
+    typeWhole(field('Створена'), '2026-07-10T12:00')
+    typeWhole(field('Дата виграшу'), '2026-07-10T12:00')
+    expect(hints()).toEqual([
+      'Ваш часовий пояс: Africa/Johannesburg (GMT+2)',
+      'Часовий пояс проєкту: Europe/Kyiv (GMT+3)',
+    ])
+    typePart(field('Створена'))
+    typeWhole(field('Дата виграшу'), '20265-07-10T12:00')
+    expect(hints()).toEqual([])
+  })
+
+  describe('предпросмотр отката', () => {
+    type Values = Record<string, string | null>
+    /** Каждое поле записи — своей строкой: было `from`, стане `to`. */
+    function changes(personal: string | null, from: Values, to: Values, language?: 'ru') {
+      cleanup()
+      const record = Object.keys(to).map((name) => ({
+        field: name,
+        change: { from: from[name] ?? null, to: to[name] ?? null },
+      }))
+      render(
+        <InZones personal={personal} {...(language ? { language } : {})}>
+          {record.map((row) => (
+            <p key={row.field}>
+              <ChangeText
+                projectId="project-1"
+                item={{ entityType: 'task', ...row }}
+                record={record}
+                name={() => null}
+              />
+            </p>
+          ))}
+        </InZones>,
+      )
+      return [...document.querySelectorAll('p')].map((p) => p.textContent)
+    }
+
+    it('выигрыш — часами проекта с подписью, создание — своими', () => {
+      const moment = '2026-12-01T23:30:00Z'
+      const sale = { wonAt: moment, createdAt: moment }
+      expect(changes(NEW_YORK, {}, sale)).toEqual([
+        'було: порожньо, стане: 02.12.2026 01:30 GMT+2',
+        'було: порожньо, стане: 01.12.2026 18:30',
+      ])
+      expect(changes(null, {}, sale)).toEqual([
+        'було: порожньо, стане: 02.12.2026 01:30',
+        'було: порожньо, стане: 02.12.2026 01:30',
+      ])
+    })
+
+    it('дата и время задачи — часами проекта; сдвиг в подписи — на дату самой задачи', () => {
+      const july = { startDate: '2026-07-01', startTime: '10:00', endDate: '2026-07-01' }
+      const december = { startDate: '2026-12-10', startTime: '11:00', endDate: '2026-12-10' }
+      expect(changes(NEW_YORK, july, december)).toEqual([
+        'було: 01.07.2026 GMT+3, стане: 10.12.2026 GMT+2',
+        'було: 10:00 GMT+3, стане: 11:00 GMT+2',
+        'було: 01.07.2026 GMT+3, стане: 10.12.2026 GMT+2',
+      ])
+      expect(changes(null, july, december).join('')).not.toContain('GMT')
+      // Подпись — только у той даты, на которую часы разные.
+      expect(changes(JOHANNESBURG, july, december)[1]).toBe('було: 10:00 GMT+3, стане: 11:00')
+    })
+
+    it('даты задачи в записи нет — вместо сдвига слова; задача на день — без подписи', () => {
+      const time = { startTime: '10:00' }
+      const moved = { startTime: '11:00' }
+      expect(changes(NEW_YORK, time, moved)).toEqual([
+        'було: 10:00 (час проєкту), стане: 11:00 (час проєкту)',
+      ])
+      expect(changes(NEW_YORK, time, moved, 'ru')).toEqual([
+        'было: 10:00 (время проекта), станет: 11:00 (время проекта)',
+      ])
+      expect(changes(null, time, moved)).toEqual(['було: 10:00, стане: 11:00'])
+      expect(changes(NEW_YORK, { startDate: '2026-12-10' }, { startDate: '2026-12-11' })).toEqual([
+        'було: 10.12.2026, стане: 11.12.2026',
+      ])
+    })
   })
 
   it('последний день отката слияния — один у всех', () => {
@@ -408,6 +537,18 @@ describe('даты в фильтре', () => {
       )
       expect(row.textContent).not.toContain(VIEWER_DAY)
     }
+  })
+
+  it('чей это день — по самой дате: зимой в Киеве и Йоханнесбурге одно время, летом — нет', () => {
+    const day = (value: string): FilterCondition => ({ field: 'wonAt', op: 'gt', value })
+    expect(openRow(JOHANNESBURG, day('2026-12-09T22:00:00.000Z')).row.textContent).not.toContain(
+      'Часовий пояс',
+    )
+    expect(openRow(JOHANNESBURG, day('2026-07-09T21:00:00.000Z')).row.textContent).toContain(
+      'Часовий пояс проєкту: Europe/Kyiv (GMT+3)',
+    )
+    // Недописанный день: подсказка не мешает его дописать.
+    expect(openRow(NEW_YORK, day('unfinished')).row.textContent).toContain('Europe/Kyiv (GMT+2)')
   })
 
   it('«сьогодні» — день того, кто смотрит: об этом сказано тому, чьи часы не как у проекта', () => {

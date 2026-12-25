@@ -1,4 +1,4 @@
-import { dayStart, fullPermissions, type RolePermissions } from '@alpi/shared'
+import { dayStart, fullPermissions, type RolePermissions, todayIn } from '@alpi/shared'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createMemoryHistory, RouterProvider } from '@tanstack/react-router'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
@@ -6,9 +6,12 @@ import { I18nextProvider } from 'react-i18next'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { typePart, typeWhole } from '../../../components/date-input/type-date.ts'
 import { fakeProjectsApi } from '../../../components/project-switcher/fake-projects-api.ts'
+import { fakePreferencesApi } from '../../../format/fake-preferences-api.ts'
+import type { PreferencesApi } from '../../../format/preferences-api.ts'
 import { createI18n, type Language } from '../../../i18n/index.ts'
 import { resources } from '../../../i18n/resources.ts'
 import { createAppRouter } from '../../../router.tsx'
+import { zoneFromOtherTab } from '../../../test/other-tab.ts'
 import { projectToday } from '../../../test/project-clock.ts'
 import { fakeAuthApi } from '../../auth/fake-auth-api.ts'
 import { fakeFieldsApi } from '../fields/fake-fields-api.ts'
@@ -25,7 +28,13 @@ async function renderAt(
     language = 'uk',
     permissions = fullPermissions(),
     api = fakeWebhooksApi({ permissions }),
-  }: { language?: Language; permissions?: RolePermissions; api?: FakeWebhooksApi } = {},
+    preferences,
+  }: {
+    language?: Language
+    permissions?: RolePermissions
+    api?: FakeWebhooksApi
+    preferences?: PreferencesApi
+  } = {},
 ) {
   const queryClient = new QueryClient()
   const router = createAppRouter({
@@ -34,6 +43,7 @@ async function renderAt(
     projects: fakeProjectsApi(),
     fields: fakeFieldsApi({ permissions }),
     webhooks: api,
+    ...(preferences ? { preferences } : {}),
     queryClient,
   })
   render(
@@ -414,6 +424,31 @@ describe('экран вебхуков: «наздогнати події з да
       fireEvent.click(button)
       if (method === 'catchUp') await screen.findByRole('dialog')
       else await waitFor(() => expect(api.calls.at(-1)?.method).toBe(method))
+    },
+  )
+
+  // Тикет crm-build/35: поле стоит в журнале постоянно, а не открывается окном.
+  it.each([
+    ['Невдалі з дати', 'Надіслати всі невдалі з дати', 'retryFailed'],
+    ['Події з дати', 'Наздогнати події з дати', 'catchUp'],
+  ])(
+    '«%s»: день — своими часами; пояс сменили в другой вкладке — введённый день прежний',
+    async (label, action, method) => {
+      const mine = 'America/New_York'
+      const preferences = fakePreferencesApi({ timeZone: mine })
+      const api = await renderAt('/settings/webhooks', { preferences })
+      const log = await openLog()
+      const day = todayIn(mine)
+      fireEvent.change(within(log).getByLabelText(label), { target: { value: day } })
+      await zoneFromOtherTab(preferences, 'user-1', 'Asia/Tokyo')
+      fireEvent.click(within(log).getByRole('button', { name: action }))
+      if (method === 'catchUp') {
+        const dialog = await screen.findByRole('dialog')
+        fireEvent.click(within(dialog).getByRole('button', { name: 'Наздогнати' }))
+      }
+      const sent = () => api.calls.find((call) => call.method === method)
+      await waitFor(() => expect(sent()).toBeTruthy())
+      expect(sent()?.input).toMatchObject({ since: dayStart(day, mine).toISOString() })
     },
   )
 

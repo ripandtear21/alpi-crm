@@ -94,6 +94,24 @@ test('Часовой пояс человека: предложение, врем
   const own = `${TAG}: своя`
   const form = await fillTask(page, own, '2031-01-15', '10:00')
   await expect(form.locator('.task-form__zone')).toHaveText('GMT-5')
+  // Дату переписывают клавишами: пока она недописана, форма и введённое на месте. 5 мая — чтобы
+  // порядок «день — месяц» в поле был не важен; лишняя цифра — год из пяти цифр.
+  const date = form.getByLabel('Дата початку')
+  await date.focus()
+  for (const key of ['Backspace', ...'05052031']) {
+    await page.keyboard.press(key)
+    await expect(form.getByLabel('Тема')).toHaveValue(own)
+  }
+  await expect(date).toHaveValue('2031-05-05')
+  await expect(form.locator('.task-form__zone')).toHaveText('GMT-4')
+  await page.keyboard.press('7')
+  await expect(form.getByLabel('Тема')).toHaveValue(own)
+  await form.getByLabel('Час початку').focus()
+  await page.keyboard.press('Backspace')
+  await expect(form.getByLabel('Тема')).toHaveValue(own)
+  await date.fill('2031-01-15')
+  await form.getByLabel('Час початку').fill('10:00')
+  await expect(form.locator('.task-form__zone')).toHaveText('GMT-5')
   await form.getByRole('button', { name: 'Зберегти' }).click()
   await expect(form).toBeHidden()
   await expect(row(page, own)).toContainText('15.01.2031 10:00 GMT-5')
