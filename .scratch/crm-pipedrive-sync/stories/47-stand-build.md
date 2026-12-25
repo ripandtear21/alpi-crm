@@ -9,18 +9,21 @@ Kind: pr · Epic: crm-pipedrive-sync · Ticket: 47 · PR: - · Language: ru
 
 ## 2. Страницы собирает Vite, без pnpm
 
-Code: `apps/api/src/cli/local-stand.ts:133-140` · key lines: 134, 136, 140
+Code: `apps/api/src/cli/local-stand.ts:133-143` · key lines: 133, 135, 141, 143
 ```ts
-    const code = await exitCode(
-      spawn(process.execPath, [VITE_ENTRY, 'build', '--logLevel', 'error'], {
-        cwd: deps.webRoot ?? WEB_ROOT,
-        env,
-        stdio: ['ignore', 'inherit', 'inherit'],
-      }),
-    )
+    const vite = spawn(process.execPath, [VITE_ENTRY, 'build', '--logLevel', 'error'], {
+      cwd: deps.webRoot ?? WEB_ROOT,
+      env,
+      stdio: ['ignore', 'inherit', 'inherit'],
+    })
+    const code = await exitCode(vite)
+    // Убитая сигналом сборка сама ничего не напишет: например, системе не хватило памяти.
+    if (vite.signalCode) {
+      throw new StandError(`Страницы CRM не собрались: сборку остановил сигнал ${vite.signalCode}`)
+    }
     if (code !== 0) throw new StandError('Страницы CRM не собрались: ошибка выше')
 ```
-- Что делает: запускает Vite пакета `apps/web` тем же Node, что и стенд. Уровень `error` печатает только ошибки. Код не 0 — стенд дальше не идёт.
+- Что делает: запускает Vite пакета `apps/web` тем же Node, что и стенд. Уровень `error` печатает только ошибки. Код не 0 — стенд дальше не идёт. Сборку убил сигнал — сообщение называет его: выше в этом случае пусто.
 - Почему здесь: место названо в тикете. Без pnpm нет ни сверки зависимостей, ни установки, ни вопроса с клавиатуры, и папка хранилища не важна.
 - Без него: в окружении, где сверка находит изменение, pnpm снова начал бы установку, а без `PNPM_HOME` захотел бы удалить `node_modules`.
 - Требование: [Что сделать](../issues/47-stand-build.md#что-сделать)
@@ -42,7 +45,7 @@ Code: `apps/api/src/cli/local-stand.ts:115-117` · key lines: 115
 
 ## 4. Тест: ошибка видна, стенд не запущен
 
-Code: `apps/api/src/cli/local-stand.test.ts:573-581` · key lines: 574, 576, 581
+Code: `apps/api/src/cli/local-stand.test.ts:585-593` · key lines: 586, 588, 593
 ```ts
     const { root, screen, code } = upWithPage("import './net-takogo-faila.js'\n")
     expect(await code).toBe(1)
@@ -68,13 +71,14 @@ Code: `apps/api/src/cli/local-stand.test.ts:573-581` · key lines: 574, 576, 581
 ## 6. Как проверено
 
 - Локально ничего не запускалось. Прогон 51762025750 на GitHub, 22 задания, все зелёные: пять способов установки pnpm на Linux и macOS, тесты стенда в ветке и на main, пять намеренных поломок.
+- После review добавлены сообщение о сигнале и удаление папки стенда после тестов сборки. Их проверяет прогон 51763855286.
 - Подробности и чего прогон не проверял — в «Результате» тикета.
 
 ## Проверить себя
 
 1. Почему не хватило бы передать стенду `PNPM_HOME`?
    - Ответ: она возвращает только папку хранилища. Сверка зависимостей во втором pnpm всё равно нашла бы изменение и запустила установку.
-   - Строки: `apps/api/src/cli/local-stand.ts:133-140`
+   - Строки: `apps/api/src/cli/local-stand.ts:133-143`
 2. Страницы не собрались. Что с базой и что увидит владелец?
    - Ответ: база не поднималась. На экране ошибка Vite, под ней «Страницы CRM не собрались: ошибка выше», код выхода 1.
-   - Строки: `apps/api/src/cli/local-stand.test.ts:573-581`
+   - Строки: `apps/api/src/cli/local-stand.test.ts:585-593`
