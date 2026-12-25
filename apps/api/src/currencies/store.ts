@@ -10,7 +10,6 @@ import {
   type ProjectCurrencies,
 } from '@alpi/shared'
 import { type Kysely, type SqlBool, sql } from 'kysely'
-import type { FilterParam } from '../filters/compile.ts'
 
 // Валюты проекта в базе (тикет crm-build/38): чем проверяются сделки, деньги своих полей, фильтры,
 // заявки и загрузка из Pipedrive. Экран и маршруты — currencies.ts.
@@ -146,23 +145,4 @@ export async function unknownFilterCurrency(
   return (
     conditions.find(({ codes }) => codes.some((code) => !known.has(String(code))))?.path ?? null
   )
-}
-
-/** Текст отказа по условию с валютой, которой в проекте нет. */
-export const UNKNOWN_FILTER_CURRENCY = 'такой валюты в проекте нет'
-
-/**
- * Разобранный параметр `filter` (readFilterParam) — с проверкой валют по списку проекта. Сохранённый
- * фильтр проверен при сохранении и читается без неё: удалённую с тех пор валюту он просто не найдёт.
- */
-export async function withKnownCurrencies(
-  db: Kysely<Database>,
-  entity: ConditionEntity,
-  param: FilterParam,
-): Promise<FilterParam> {
-  if (!param.ok || param.filter === undefined) return param
-  const path = await unknownFilterCurrency(db, entity, param.filter)
-  return path === null
-    ? param
-    : { ok: false, path: `filter${path}`, message: UNKNOWN_FILTER_CURRENCY }
 }

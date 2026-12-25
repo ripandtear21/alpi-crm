@@ -19,7 +19,6 @@ import { Hono } from 'hono'
 import { type Kysely, sql } from 'kysely'
 import { requestAuthor } from '../api-keys/actor.ts'
 import { recordInRequest } from '../audit/record.ts'
-import { withKnownCurrencies } from '../currencies/store.ts'
 import { dealColumns, dealInScope } from '../deals/scope.ts'
 import {
   type CsvValue,
@@ -338,11 +337,9 @@ export async function readContactListQuery(c: Ctx): Promise<Result<ContactListQu
   )
   // У ключа API «я» нет — ни в filter=, ни в сохранённом фильтре.
   const me = c.get('actor').type === 'user'
-  const filter = await withKnownCurrencies(
-    c.get('db'),
-    'contacts',
-    readFilterParam('contacts', c.req.query('filter'), custom, { me }),
-  )
+  const filter = await readFilterParam(c.get('db'), 'contacts', c.req.query('filter'), custom, {
+    me,
+  })
   if (!filter.ok) {
     if (filter.unknownCustomField !== undefined) return unknownField(filter.unknownCustomField)
     return invalid(filter.path, filter.message)

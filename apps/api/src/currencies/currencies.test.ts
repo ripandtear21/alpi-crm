@@ -905,6 +905,16 @@ describe('валюты проекта', () => {
     expect(await reason()).toEqual(['archived_currency'])
     const [kept] = source.fields
     expect((await setFields(source, [{ id: kept?.id }])).status).toBe(200)
+    // Правят ключ, а не валюту: архивная остаётся. Другую архивную и новую строку с нею не выбрать.
+    const renamed = await json<IntakeSourceSummary>(
+      await setFields(source, [{ key: 'budget2', target: 'amount', currency: 'PLN' }]),
+    )
+    expect(renamed.fields).toMatchObject([{ key: 'budget2', currency: 'PLN' }])
+    const [row] = renamed.fields
+    const second = { key: 'budget3', target: 'amount', currency: 'PLN' }
+    for (const fields of [target('USD'), [{ id: row?.id }, second], [...target('PLN'), second]]) {
+      await refused(await setFields(renamed, fields), 422, { code: 'CURRENCY_ARCHIVED' })
+    }
   })
 
   // ---- Описание API ---------------------------------------------------------------------------

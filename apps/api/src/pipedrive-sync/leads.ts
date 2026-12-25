@@ -111,7 +111,7 @@ export interface PdLead {
   /** Удалён в Pipedrive (`is_deleted` — у записи вебхука или сверки). */
   deleted: boolean
   amount: number
-  /** Валюта суммы; null — у лида нет суммы, и сделка получит валюту проекта по умолчанию. */
+  /** Валюта суммы; null — Pipedrive её не назвал: у записанной сделки остаётся её валюта. */
   currency: string | null
   ownerPipedriveId: number | null
   creatorPipedriveId: number | null
@@ -272,6 +272,7 @@ async function leadRow(trx: Transaction<Database>, pipedriveId: string) {
       'primary_contact_id',
       'trashed_contact_id',
       'organization_id',
+      'currency',
     ])
     .where('id', '=', id)
     .forUpdate()
@@ -474,8 +475,10 @@ async function writeLead(
       blocked = true
     }
   }
-  const currency = pd.currency ?? (await defaultCurrency(trx))
-  verdict(UNKNOWN_CURRENCY, (await projectCurrencies(trx)).has(currency))
+  // Умолчание — только новой сделке: в настройках его меняют, а сумма записанной должна остаться той же.
+  const currency = pd.currency ?? row?.currency ?? (await defaultCurrency(trx))
+  const currencies = await projectCurrencies(trx, { lock: true, archivedUsable: true })
+  verdict(UNKNOWN_CURRENCY, currencies.has(currency))
 
   // PENDING_LINK — одна на все связи: блокирующая без этапа или контакта, иначе (организация)
   // — нет. Воронку записанной сделки-лида синхронизация не меняет.
@@ -516,7 +519,7 @@ async function writeLead(
     'deal',
     { custom_fields: leadCustomFields(raw, ctx.fields) },
     ctx.fields,
-    { entityType: 'lead', id: pd.pipedriveId },
+    { unmappedAs: { entityType: 'lead', id: pd.pipedriveId }, currencies },
   )
   issues.raise.push(...unmappedFieldIssues(projectId, 'deal', mapped.unmappedFields))
 

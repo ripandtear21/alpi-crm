@@ -4,7 +4,6 @@ import {
   can,
   type FilterGroup,
   hasStandalone,
-  parseFilter,
   parseFilterColumns,
   type SavedFilterResponse,
   type SavedFiltersErrorCode,
@@ -15,8 +14,8 @@ import {
 import { sql } from 'kysely'
 import { recordInRequest } from '../audit/record.ts'
 import { type Ctx, type Outcome, ok, refuse } from '../contacts/http.ts'
-import { UNKNOWN_FILTER_CURRENCY, unknownFilterCurrency } from '../currencies/store.ts'
 import { closedRefs } from '../filters/closed-refs.ts'
+import { parseNewFilter } from '../filters/compile.ts'
 import { type CatalogField, loadConditionCatalog } from '../filters/custom.ts'
 import { requestAccess } from '../middleware/permissions.ts'
 import type { MemberAccess } from '../roles/access.ts'
@@ -114,15 +113,13 @@ async function parseConditions(
   input: unknown,
 ): Promise<Result<FilterGroup>> {
   const custom = await catalogOf(req, entity)
-  const parsed = parseFilter(entity, input, custom)
+  const parsed = await parseNewFilter(req.c.get('db'), entity, input, custom)
   if (!parsed.ok) {
     const unknown = parsed.error.unknownCustomField
     return unknown === undefined
       ? invalid(`conditions${parsed.error.path}`, parsed.error.message)
       : refuse(422, 'CUSTOM_FIELD_UNKNOWN', { field: unknown })
   }
-  const currency = await unknownFilterCurrency(req.c.get('db'), entity, parsed.filter)
-  if (currency !== null) return invalid(`conditions${currency}`, UNKNOWN_FILTER_CURRENCY)
   if (req.viewer.type === 'api_key') {
     const me = pathOfMe(entity, parsed.filter, custom)
     if (me !== null) return invalid(`conditions${me}`, 'значения «я» у ключа API нет')

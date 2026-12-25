@@ -865,16 +865,21 @@ export function customValueMapper(
  * поле): по ним узнаются поля брони и пакетов. Проблемы UNMAPPED_FIELD поднимает вызывающий
  * после своей транзакции (`raiseUnmappedFields`). Пользуются тикеты 09 и 11. `unmappedAs` —
  * запись `pipedrive_unmapped`, когда она не `entity` с числовым id записи (лид — тип ссылки
- * `lead` и id-uuid, тикет 17). `movedCurrencies` — валюты, которых в списке проекта может не быть, но
- * принять их надо: запись переехала с ними из другого проекта (deals.ts).
+ * `lead` и id-uuid, тикет 17). `currencies` — валюты, которые годятся деньгам, если вызывающий их уже
+ * прочитал (deals.ts, leads.ts); нет — список проекта.
  */
 export async function mapCustomValues(
   trx: Transaction<Database>,
   entity: FieldEntity,
   pdRecord: unknown,
   fields: ReadonlyMap<string, PdField>,
-  unmappedAs?: { entityType: PipedriveEntityType; id: string },
-  movedCurrencies: ReadonlySet<string> = new Set(),
+  {
+    unmappedAs,
+    currencies: known,
+  }: {
+    unmappedAs?: CustomCopy['unmappedAs']
+    currencies?: ProjectCurrencies
+  } = {},
 ): Promise<MappedCustom> {
   const pdId = isObject(pdRecord) ? pdInt(pdRecord.id) : null
   if (pdId === null && !unmappedAs) throw new Error('запись Pipedrive без id')
@@ -898,10 +903,9 @@ export async function mapCustomValues(
   const optionLinks =
     values.length === 0 ? new Map<string, string>() : await linkedIds(trx, 'field_option')
   const hasMoney = [...crmFields.values()].some((field) => field.type === 'money')
-  const currencies: ProjectCurrencies = new Map([
-    ...[...movedCurrencies].map((code) => [code, { archived: false }] as const),
-    ...(hasMoney ? await projectCurrencies(trx, { lock: true, archivedUsable: true }) : []),
-  ])
+  const currencies =
+    known ??
+    (hasMoney ? await projectCurrencies(trx, { lock: true, archivedUsable: true }) : new Map())
 
   const custom: Record<string, FieldValue> = {}
   const unmapped: Record<string, unknown> = {}
@@ -944,7 +948,7 @@ export interface CustomCopy {
   projectId: string
   id: string
   entity: FieldEntity
-  unmappedAs?: { entityType: PipedriveEntityType; id: string }
+  unmappedAs?: { entityType: PipedriveEntityType; id: string } | undefined
 }
 
 /**
@@ -973,7 +977,7 @@ export async function fillCustomValues(
     ) as ready
   `.execute(trx)
   if (!rows[0]?.ready) return
-  const mapped = await mapCustomValues(trx, entity, raw, fields, unmappedAs)
+  const mapped = await mapCustomValues(trx, entity, raw, fields, { unmappedAs })
   issues.raise.push(...unmappedFieldIssues(copy.projectId, entity, mapped.unmappedFields))
   await sql`
     update ${sql.table(entity)} set custom = custom || ${JSON.stringify(mapped.custom)}::jsonb

@@ -25,12 +25,13 @@ import {
   relativeDayRange,
   type StageEntryValue,
 } from '@alpi/shared'
-import { expressionBuilder, type RawBuilder, type SqlBool, sql } from 'kysely'
+import { expressionBuilder, type Kysely, type RawBuilder, type SqlBool, sql } from 'kysely'
 import {
   contactScopePredicate,
   dealShowsPrimaryContact,
   liveContactInScope,
 } from '../contacts/scope.ts'
+import { unknownFilterCurrency } from '../currencies/store.ts'
 import { nextTaskStateSql } from '../deals/next-task.ts'
 import { dealColumns, dealInClosedPipeline, dealInScope } from '../deals/scope.ts'
 import { type TaskScopeRole, taskReadPredicate } from '../tasks/scope.ts'
@@ -1233,10 +1234,28 @@ export function compileDealFilter(
   return sql<SqlBool>`(${compiled} and deal.archived_at is null)`
 }
 
+/**
+ * Фильтр, который назвал запрос: разбор (parseFilter) и проверка валют по списку проекта (тикет
+ * crm-build/38). Архивная валюта годится: по ней ищут старые сделки. Сохранённый фильтр проверен при
+ * сохранении и читается одним parseFilter: удалённую с тех пор валюту он просто не найдёт.
+ */
+export async function parseNewFilter(
+  db: Kysely<Database>,
+  entity: ConditionEntity,
+  value: unknown,
+  custom: readonly CatalogField[],
+): Promise<ReturnType<typeof parseFilter>> {
+  const parsed = parseFilter(entity, value, custom)
+  if (!parsed.ok) return parsed
+  const path = await unknownFilterCurrency(db, entity, parsed.filter)
+  if (path === null) return parsed
+  return { ok: false, error: { path, message: 'такой валюты в проекте нет' } }
+}
+
 /** Наибольшая длина параметра `filter` (JSON) в строке запроса. */
 const MAX_FILTER_PARAM = 20_000
 
-export type FilterParam =
+type FilterParam =
   | { ok: true; filter: FilterGroup | undefined }
   | {
       ok: false
@@ -1251,12 +1270,13 @@ export type FilterParam =
  * пользовательским полям — из каталога `custom` того, кто смотрит. `me` — есть ли у него «я»:
  * у ключа API нет (тикет crm-api/03), и фильтр с «я» у поля-пользователя — ошибка запроса.
  */
-export function readFilterParam(
+export async function readFilterParam(
+  db: Kysely<Database>,
   entity: ConditionEntity,
   raw: string | undefined,
   custom: readonly CatalogField[] = [],
   { me = true }: { me?: boolean } = {},
-): FilterParam {
+): Promise<FilterParam> {
   if (raw === undefined) return { ok: true, filter: undefined }
   if (raw.length > MAX_FILTER_PARAM) {
     return { ok: false, path: 'filter', message: 'слишком длинный фильтр' }
@@ -1267,7 +1287,7 @@ export function readFilterParam(
   } catch {
     return { ok: false, path: 'filter', message: 'фильтр — не JSON' }
   }
-  const parsed = parseFilter(entity, value, custom)
+  const parsed = await parseNewFilter(db, entity, value, custom)
   if (!parsed.ok) {
     return {
       ok: false,

@@ -1,5 +1,5 @@
 import { type Database, withProject } from '@alpi/db'
-import { cutText, isCalendarDay } from '@alpi/shared'
+import { cutText, isCalendarDay, type ProjectCurrencies } from '@alpi/shared'
 import { type Kysely, sql, type Transaction } from 'kysely'
 import { z } from 'zod'
 import { keepMovedCurrencies, moneyCurrencies, projectCurrencies } from '../currencies/store.ts'
@@ -597,8 +597,7 @@ interface Resolved {
 /**
  * Проверки сделки в проекте транзакции без изменений в базе: валюта, воронка и этап, причина
  * проигрыша, контакт, организация. Проблемы — в `issues` (поднимаются не прошедшие, закрываются
- * прошедшие). null — есть блокирующая проблема. `moved` — валюты живой копии другого проекта, из
- * которого сделка переехала: их здесь может не быть в списке.
+ * прошедшие). null — есть блокирующая проблема. `currencies` — валюты, которые годятся сумме.
  */
 async function check(
   trx: Transaction<Database>,
@@ -606,7 +605,7 @@ async function check(
   pd: PdDeal,
   row: DealRow | null,
   issues: PendingIssues,
-  moved: ReadonlySet<string>,
+  currencies: ProjectCurrencies,
 ): Promise<Resolved | null> {
   const key = (code: string) => dealKey(projectId, pd.pipedriveId, code)
   let blocked = false
@@ -618,8 +617,7 @@ async function check(
     }
   }
 
-  const currency = pd.currency ?? ''
-  verdict(UNKNOWN_CURRENCY, moved.has(currency) || (await projectCurrencies(trx)).has(currency))
+  verdict(UNKNOWN_CURRENCY, currencies.has(pd.currency ?? ''))
 
   // PENDING_LINK — одна проблема на все связи сделки: блокирующая, если без связи сделку не
   // записать (воронка, этап, причина, контакт), иначе (организация) — нет.
@@ -743,18 +741,25 @@ async function writeDeal(
   }
 
   const blocked = { id: row?.id ?? null, outcome: 'blocked', current: false } as const
-  const moved = new Set(leaving ? [leaving.currency, ...moneyCurrencies(leaving.custom)] : [])
-  const resolved = await check(trx, projectId, pd, row, issues, moved)
+  // Сделка, которая переехала, может нести валюту, которой здесь нет: сумма — свою, деньги своих полей —
+  // свои. Другая валюта, сменённая вместе с переездом, проверяется по списку, как у новой сделки.
+  const listed = await projectCurrencies(trx, { lock: true, archivedUsable: true })
+  const withMoved = (codes: readonly string[]): ProjectCurrencies =>
+    new Map([...listed, ...codes.map((code) => [code, { archived: false }] as const)])
+  const forAmount = withMoved(leaving ? [leaving.currency] : [])
+  const resolved = await check(trx, projectId, pd, row, issues, forAmount)
   if (resolved === null) return blocked
   const owner = await ensureOwner(trx, projectId, pd.ownerPipedriveId, ctx.users, issues)
   if (owner.blocked) return blocked
 
   const { contactId, trashedContactId } = resolved.contact
-  const mapped = await mapCustomValues(trx, 'deal', raw, ctx.fields, undefined, moved)
+  const mapped = await mapCustomValues(trx, 'deal', raw, ctx.fields, {
+    currencies: withMoved(moneyCurrencies(leaving?.custom)),
+  })
   // Переезд не меняет ни суммы, ни валюты и не отказывает: чужая валюта встаёт в список архивной.
   await keepMovedCurrencies(
     trx,
-    [pd.currency ?? '', ...moneyCurrencies(mapped.custom)].filter((code) => moved.has(code)),
+    [pd.currency ?? '', ...moneyCurrencies(mapped.custom)].filter((code) => !listed.has(code)),
   )
   issues.raise.push(...unmappedFieldIssues(projectId, ENTITY, mapped.unmappedFields))
 

@@ -564,20 +564,36 @@ describe('лиды Pipedrive', () => {
     expect(await openIssues(missing)).toEqual([])
   })
 
-  it('лид без суммы получает валюту проекта по умолчанию, а не всегда EUR (тикет crm-build/38)', async () => {
+  // Тикет crm-build/38: умолчание меняют в настройках, а сумма записанной сделки должна остаться той же.
+  it('лид без валюты: новой сделке — валюта проекта по умолчанию, записанной — прежняя, хотя умолчание сменили', async () => {
     const id = '0b6e2f7a-3838-4c1d-9a00-000000000038'
     const setDefault = async (code: string) => {
       const list = sync.owner.updateTable('project_currency').where('project_id', '=', alpi)
       await list.set({ is_default: false }).execute()
       await list.set({ is_default: true }).where('code', '=', code).execute()
     }
-    await setDefault('UAH')
+    const write = async (extra: Record<string, unknown>) => {
+      const [written] = await upsertLead(ctx, lead(id, { person_id: null, ...extra }))
+      const { amount, currency } = await leadDeal(id)
+      return [written?.outcome, Number(amount), currency]
+    }
     try {
-      expect((await upsertLead(ctx, lead(id, { person_id: null })))[0]?.outcome).toBe('created')
+      await setDefault('USD')
+      expect(await write({})).toEqual(['created', 0, 'USD'])
+      await setDefault('UAH')
+      // Новая версия без суммы и с суммой без валюты.
+      expect(await write({ update_time: T2 })).toEqual(['updated', 0, 'USD'])
+      expect(await write({ update_time: T3, value: { amount: 500 } })).toEqual([
+        'updated',
+        500,
+        'USD',
+      ])
+      // Названная валюта ставится.
+      const named = { amount: 500, currency: 'EUR' }
+      expect(await write({ update_time: T4, value: named })).toEqual(['updated', 500, 'EUR'])
     } finally {
       await setDefault('EUR')
     }
-    expect((await leadDeal(id)).currency).toBe('UAH')
   })
 
   it('лид без персоны — сделка без контакта; персону добавили — контакт стоит, убрали — снят (тикет 35)', async () => {

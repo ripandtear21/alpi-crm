@@ -32,7 +32,6 @@ import {
   dealsShowTheirContacts,
 } from '../contacts/scope.ts'
 import { shownName } from '../contacts/shown-name.ts'
-import { withKnownCurrencies } from '../currencies/store.ts'
 import { unknownColumnText } from '../export/csv.ts'
 import { type CustomValues, visibleCustom } from '../fields/values.ts'
 import { compileDealFilter, dealRottenSinceSql, readFilterParam } from '../filters/compile.ts'
@@ -399,11 +398,7 @@ async function readFilters(c: Ctx, ctx: DealContext): Promise<Result<DealFilters
   // У ключа API (actorId null) «я» нет — ни в owner=, ни в filter=, ни в сохранённом фильтре
   // (тикет crm-api/03).
   const me = ctx.actorId !== null
-  const filter = await withKnownCurrencies(
-    ctx.db,
-    'deals',
-    readFilterParam('deals', c.req.query('filter'), custom, { me }),
-  )
+  const filter = await readFilterParam(ctx.db, 'deals', c.req.query('filter'), custom, { me })
   if (!filter.ok) {
     if (filter.unknownCustomField !== undefined) return unknownField(filter.unknownCustomField)
     return invalid(filter.path, filter.message)

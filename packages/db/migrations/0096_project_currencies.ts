@@ -13,10 +13,17 @@ import { type Kysely, type RawBuilder, sql } from 'kysely'
 //   внешнего ключа нет), в сумму источника заявок, в цену товара. Ставит триггер, с правами владельца.
 //   Такая валюта не удаляется, только уходит в архив: её может вернуть отмена изменений. У прежних
 //   записей отметка — по ним самим (и в корзине, и слитым) и по истории изменений.
-// - Блокировки. История — самая большая таблица, поэтому она читается до первой блокировки. Таблица
-//   сделок блокируется последней; под блокировкой она просматривается дважды: отметка и проверка
-//   внешнего ключа (третий раз — если у проекта есть денежные поля). NOT VALID с отдельной VALIDATE
-//   ждать меньше не даёт: мигратор ведёт все миграции одной транзакцией.
+// - Что ждёт. Мигратор ведёт все миграции одной транзакцией, поэтому взятая блокировка держится до её
+//   конца. История — самая большая таблица, и читается она до всех этих блокировок. Дальше чтения идут, а
+//   записи ждут: товаров, контактов и организаций — с установки их триггеров, источников и сделок — с
+//   `lock table` (сделки последними; под ней таблица сделок просматривается дважды, отметкой и внешним
+//   ключом, и третий раз, если у проекта есть денежные поля). Чтения сделок и источников ждут только
+//   снятия прежних проверок: это последние команды, они таблиц не читают.
+// - NOT VALID с отдельной VALIDATE записям ждать меньше не даёт: просмотр тот же, а блокировка от
+//   ADD CONSTRAINT всё равно держится до конца транзакции. Чтениям внешний ключ не мешает и так.
+// - `lock table … in exclusive mode`, а не блокировка от триггера: она дожидается тех, кто уже взял
+//   сделку `for update`. Иначе такой запрос ждал бы миграцию, а она в конце — его. Запрос, который успел
+//   сделки только прочитать и потом пишет в них, так сцепиться может: одного из двух база прервёт.
 // - Курсы (exchange_rate, 0035) и столбцы цен товара (0011) остаются с прежними валютами: их меняют
 //   crm-build/39 и crm-build/40.
 // - Откат: валюту вне трёх прежняя схема не примет, поэтому откат с ней отказывает и ничего не меняет.
@@ -72,10 +79,17 @@ export async function up(db: Kysely<unknown>): Promise<void> {
     db,
     sql`
       select distinct l.project_id,
-          case when l.field = 'currency' then v.value #>> '{}' else v.value ->> 'currency' end as code
+          case
+            when l.entity_type = 'product' then upper(right(l.field, 3))
+            when l.field = 'currency' then v.value #>> '{}'
+            else v.value ->> 'currency'
+          end as code
         from change_log l cross join lateral (values (l.before), (l.after)) as v (value)
-        where l.entity_type in ('deal', 'contact', 'organization')
-          and (l.field = 'currency' or l.field like 'custom.%')
+        where (l.entity_type in ('deal', 'contact', 'organization')
+            and (l.field = 'currency' or l.field like 'custom.%'))
+          -- Цену, которую стёрли, может вернуть отмена правок ключа API (products.ts, productHistory).
+          or (l.entity_type = 'product' and l.field in ('priceEur', 'priceUah', 'priceUsd')
+            and v.value <> 'null'::jsonb)
     `,
   )
 
@@ -139,9 +153,7 @@ export async function up(db: Kysely<unknown>): Promise<void> {
     `,
   )
 
-  await sql`
-    alter table intake_source_field drop constraint intake_source_field_currency_values
-  `.execute(db)
+  await sql`lock table intake_source_field in exclusive mode`.execute(db)
   await mark(
     db,
     sql`
@@ -159,10 +171,10 @@ export async function up(db: Kysely<unknown>): Promise<void> {
 
   for (const name of CUSTOM_TABLES) {
     const table = sql.table(name)
-    // Отсюда и до конца транзакции записи сделок ждут. Отметки по ним — уже под блокировкой: валюту,
-    // которую записали во время чтения истории, она не пропустит.
+    // Отметка по сделкам — уже под блокировкой: валюту, которую записали во время чтения истории, она
+    // не пропустит.
     if (name === 'deal') {
-      await sql`alter table deal drop constraint deal_currency_check`.execute(db)
+      await sql`lock table deal in exclusive mode`.execute(db)
       await mark(db, sql`select distinct project_id, currency as code from deal`)
       await sql`
         alter table deal add constraint deal_currency_fkey
@@ -208,6 +220,12 @@ export async function up(db: Kysely<unknown>): Promise<void> {
     create trigger project_starter_currencies after insert on project
       for each row execute function project_starter_currencies()
   `.execute(db)
+
+  // Последними: DROP CONSTRAINT останавливает и чтения, до конца транзакции.
+  await sql`
+    alter table intake_source_field drop constraint intake_source_field_currency_values
+  `.execute(db)
+  await sql`alter table deal drop constraint deal_currency_check`.execute(db)
 }
 
 export async function down(db: Kysely<unknown>): Promise<void> {

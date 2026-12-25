@@ -1,4 +1,4 @@
-import { type ProjectCurrency, STARTER_CURRENCIES } from '@alpi/shared'
+import type { ProjectCurrency } from '@alpi/shared'
 import { type CurrenciesApi, CurrenciesApiError } from './currencies-api.tsx'
 
 // Подставной клиент валют для тестов (тикет crm-build/38): список в памяти, отказы — как у сервера в
@@ -11,12 +11,6 @@ export function projectCurrency(
   return { position: 1, isDefault: false, archivedAt: null, used: false, ...overrides }
 }
 
-/** Начальный список проекта: по умолчанию EUR. */
-export const starterCurrencies = (): ProjectCurrency[] =>
-  STARTER_CURRENCIES.map((code, index) =>
-    projectCurrency({ code, position: index + 1, isDefault: code === 'EUR' }),
-  )
-
 export interface FakeCurrenciesApi extends CurrenciesApi {
   currencies: ProjectCurrency[]
   /** Изменения, которые ушли, по порядку. */
@@ -24,7 +18,7 @@ export interface FakeCurrenciesApi extends CurrenciesApi {
   failNext: CurrenciesApiError | null
 }
 
-export function fakeCurrenciesApi(currencies = starterCurrencies()): FakeCurrenciesApi {
+export function fakeCurrenciesApi(currencies: ProjectCurrency[]): FakeCurrenciesApi {
   const sorted = () => structuredClone([...api.currencies].sort((a, b) => a.position - b.position))
   const find = (code: string) => {
     const found = api.currencies.find((currency) => currency.code === code)

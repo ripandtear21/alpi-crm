@@ -734,10 +734,11 @@ interface NewDeal {
   amount: number
   /** Сумму указали: 0 тогда — заполненная сумма (deal.amount_entered). */
   amountEntered: boolean
-  /** Нет — валюта проекта по умолчанию. */
+  /**
+   * Нет — валюта проекта по умолчанию. Из тела запроса — уже проверенная (currencyUsable); взятая у
+   * другой сделки вместе с суммой или строками товаров годится и архивная.
+   */
   currency: CurrencyCode | undefined
-  /** Валюта взята у другой сделки вместе с суммой или строками товаров: годится и архивная. */
-  copiedCurrency?: boolean
   ownerId: string | null
   expectedCloseDate: string | null
   /** Значения пользовательских полей из тела запроса. */
@@ -828,10 +829,6 @@ async function insertDeal(
     ? ok(deal.copiedCustom)
     : await prepareCustom(ctx, 'deal', {}, deal.custom)
   if (!custom.ok) return custom
-  if (!deal.copiedCurrency) {
-    const usable = await currencyUsable(ctx.db, deal.currency)
-    if (!usable.ok) return usable
-  }
   const currency = deal.currency ?? (await defaultCurrency(ctx.db))
   const place = await placement(ctx, ctx.viewer.pipelines, deal.pipelineId, deal.stageId)
   if (!place.ok) return place
@@ -1012,6 +1009,8 @@ async function createDeal(
 
   const insert = () =>
     rollbackOnRefusal(ctx, async () => {
+      const usable = await currencyUsable(ctx.db, fields.value.currency)
+      if (!usable.ok) return usable
       if (labels.length > 0) {
         const locked = await lockLabels(ctx, labels)
         if (!locked.ok) return locked
@@ -1256,7 +1255,6 @@ async function duplicateDeal(c: Ctx, ctx: DealContext, id: string): Promise<Resu
         amount: Number(source.amount),
         amountEntered: source.amount_entered,
         currency: source.currency,
-        copiedCurrency: true,
         ownerId: owner.ok ? owner.value : ctx.actorId,
         expectedCloseDate: source.expected_close_date,
         custom: {},
@@ -1388,7 +1386,6 @@ async function upsellOf(
         amount: fill?.fields.amount ?? 0,
         amountEntered: fill?.fields.amount !== undefined,
         currency: withProducts ? source.currency : undefined,
-        copiedCurrency: withProducts,
         ownerId: fill?.fields.ownerId ?? ctx.actorId,
         expectedCloseDate: fill?.fields.expectedCloseDate ?? null,
         custom: custom ?? {},

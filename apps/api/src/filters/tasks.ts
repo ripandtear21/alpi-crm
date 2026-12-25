@@ -8,7 +8,6 @@ import {
   readFilterId,
   savedListFilter,
 } from '../contacts/list.ts'
-import { withKnownCurrencies } from '../currencies/store.ts'
 import type { TaskScopeRole } from '../tasks/scope.ts'
 import type { TimeZones } from '../time-zone/zones.ts'
 import { compileFilter, readFilterParam } from './compile.ts'
@@ -58,11 +57,7 @@ export async function readTaskListFilter(
     : []
   // У ключа API «я» нет — ни в filter=, ни в сохранённом фильтре.
   const me = requestAuthor(c.get('actor')).actorId !== null
-  const param = await withKnownCurrencies(
-    db,
-    'tasks',
-    readFilterParam('tasks', raw, custom, { me }),
-  )
+  const param = await readFilterParam(db, 'tasks', raw, custom, { me })
   if (!param.ok) {
     return param.unknownCustomField === undefined
       ? invalid(param.path, param.message)

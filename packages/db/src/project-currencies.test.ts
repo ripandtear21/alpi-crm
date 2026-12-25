@@ -164,11 +164,12 @@ describe('список валют проекта (0096_project_currencies)', () 
     await moneyField('c')
     await contact('c', { budget: { amount: 10, currency: 'USD' }, note: 'текст', tags: ['x'] })
     await history('c', 'contact', 'custom.budget', { amount: 5, currency: 'EUR' }, null)
-    // В `d` — только цена товара: ноль — тоже цена.
+    // В `d` — цена товара (ноль — тоже цена) и цена, которую уже стёрли.
     await owner
       .insertInto('product')
       .values({ project_id: at('d').id, name: 'Пакет', price_uah: 0 })
       .execute()
+    await history('d', 'product', 'priceUsd', 40, null)
 
     const kept = await deals()
     await migrateToLatest(owner)
@@ -185,7 +186,7 @@ describe('список валют проекта (0096_project_currencies)', () 
     expect(await usedCodes('a')).toEqual(['EUR', 'USD'])
     expect(await usedCodes('b')).toEqual(['EUR', 'UAH'])
     expect(await usedCodes('c')).toEqual(['EUR', 'USD'])
-    expect(await usedCodes('d')).toEqual(['UAH'])
+    expect(await usedCodes('d')).toEqual(['UAH', 'USD'])
   })
 
   it('новый проект получает начальный список; удаление проекта уносит его вместе со сделками', async () => {

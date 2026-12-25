@@ -401,8 +401,16 @@ async function checkFields(
   if (input.some((item) => 'target' in item && !mapsIntakeTarget(permissions, item.target))) {
     return refuse(403, 'PERMISSION_DENIED')
   }
+  // Правка строки приходит новой строкой вместо прежней: её валюта — не выбор, годится и архивная.
+  const replaced = before.filter((f) => !kept.includes(f.id)).map((f) => f.currency)
   for (const item of input) {
-    const problem = await checkCurrency(db, 'currency' in item ? item.currency : undefined)
+    if (!('currency' in item)) continue
+    const same = replaced.indexOf(item.currency)
+    if (same !== -1) {
+      replaced.splice(same, 1)
+      continue
+    }
+    const problem = await checkCurrency(db, item.currency)
     if (problem === 'unknown') return invalid('fields')
     if (problem === 'archived') return refuse(422, 'CURRENCY_ARCHIVED')
   }

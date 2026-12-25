@@ -1515,7 +1515,7 @@ describe('запись', () => {
       for (const project of [alpi, franch]) {
         await syncProjectFields(sync.appDb, project, 'deal', [money], new Set([MONEY_KEY]))
       }
-      await listed(alpi, ['SEK', 'NOK', 'DKK', 'CZK', 'HUF'])
+      await listed(alpi, ['SEK', 'NOK', 'DKK', 'CZK', 'HUF', 'RON', 'BGN'])
       await listed(franch, [], ['CZK'])
     })
 
@@ -1595,6 +1595,32 @@ describe('запись', () => {
         blocking: true,
       })
       expect(await list(franch)).not.toHaveProperty('HUF')
+    })
+
+    it('переезд: валюта своего поля сумме не годится, валюта суммы — своему полю', async () => {
+      await write(deal(1713, { ...won, currency: 'RON', ...custom('BGN') }))
+      const swapped = { ...won, ...there, currency: 'BGN', ...custom('BGN') }
+      const [blocked] = await write(deal(1713, swapped))
+      expect(blocked?.outcome).toBe('blocked')
+      expect(await openIssues(1713)).toContainEqual({
+        code: 'UNKNOWN_CURRENCY',
+        project_id: franch,
+        blocking: true,
+      })
+      expect((await dealIn(1713)).deleted_at).toBeNull()
+
+      const [moved] = await write(
+        deal(1713, { ...won, ...there, currency: 'RON', ...custom('RON') }),
+      )
+      expect(moved?.outcome).toBe('created')
+      expect(await dealIn(1713, franch)).toMatchObject({
+        amount: '70.50',
+        currency: 'RON',
+        custom: {},
+      })
+      const codes = await list(franch)
+      expect(codes).toMatchObject({ RON: 'archived' })
+      expect(codes).not.toHaveProperty('BGN')
     })
   })
 
