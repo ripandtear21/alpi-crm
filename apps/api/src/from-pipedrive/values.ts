@@ -56,9 +56,10 @@ function publicUrl(raw: string): string {
   } catch {
     return raw.split(/[?#]/, 1)[0] ?? ''
   }
-  const secret =
-    isPipedrive(url.hostname) ||
-    [...url.searchParams.keys()].some((name) => SECRET_PARAM.test(name))
+  const names = [url.search, url.hash].flatMap((part) => [
+    ...new URLSearchParams(part.slice(1)).keys(),
+  ])
+  const secret = isPipedrive(url.hostname) || names.some((name) => SECRET_PARAM.test(name))
   if (!secret && url.username === '' && url.password === '') return raw
   url.username = ''
   url.password = ''
@@ -282,12 +283,10 @@ const FILE_REASONS: Readonly<Record<string, UnacceptedReason>> = {
   empty: 'file_empty',
 }
 
-/** Адрес внешнего файла: `https:`, не Pipedrive и без ключей; иначе null. */
+/** Адрес внешнего файла: `https:` (readExternalUrl), не Pipedrive и без ключей; иначе null. */
 function fileUrl(raw: unknown): string | null {
   const href = readExternalUrl(raw)
-  if (href === undefined) return null
-  const url = new URL(href)
-  return url.protocol !== 'https:' || isPipedrive(url.hostname) ? null : publicText(href)
+  return href === undefined || isPipedrive(new URL(href).hostname) ? null : publicText(href)
 }
 
 /** Файлы записи, которые не перенеслись. */

@@ -104,6 +104,32 @@ describe('адреса и ключи', () => {
     expect(publicText('api_token=abcdef і access_token=zzz')).toBe('api_token=… і access_token=…')
   })
 
+  it.each([
+    'upload_token',
+    'client_secret',
+    'password',
+    'Signature',
+    'Credential',
+    'Policy',
+    'Expires',
+    'sig',
+    'X-Amz-Date',
+    'key',
+    'access-key',
+    'apiKey',
+  ])('параметр %s один, без других признаков ключа, — адрес без параметров', (name) => {
+    const [link] = fileItems({
+      1: { name: 'a', reason: 'no_url', url: `https://files.example.com/a?x=1&${name}=0123abcd` },
+    })
+    expect(link?.url).toBe('https://files.example.com/a')
+    expect(valueText(`Див. https://files.example.com/a?${name}=0123abcd`)).toBe(
+      'Див. https://files.example.com/a',
+    )
+    expect(publicText(`https://files.example.com/a#${name}=0123abcd`)).toBe(
+      'https://files.example.com/a',
+    )
+  })
+
   it('обычный адрес и текст — как есть', () => {
     const text = 'https://example.com/a?page=2#b і ціна 5'
     expect(publicText(text)).toBe(text)
