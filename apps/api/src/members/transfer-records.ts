@@ -299,6 +299,8 @@ export const transferMemberRecords: BulkAction = {
     let dealt = 0
     /** Кому досталась сделка: номер получателя. */
     const ofDeal = new Map<string, number>()
+    /** Запись, которую закрыли между двумя запросами, второй раз не берём. */
+    const seen = new Set<string>()
     // Открытое всех видов, потом закрытое: чья будет открытая запись, от закрытых не зависит.
     for (const closed of [false, true]) {
       for (const kind of TRANSFER_KINDS) {
@@ -321,6 +323,8 @@ export const transferMemberRecords: BulkAction = {
             dealt++
             continue
           }
+          if (seen.has(id)) continue
+          seen.add(id)
           if (toUserIds.length === 0) {
             keys.push(`${table}:${id}`)
             continue
