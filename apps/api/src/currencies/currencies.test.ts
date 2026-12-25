@@ -9,7 +9,8 @@ import {
   type ProjectCurrency,
 } from '@alpi/shared'
 import { sql } from 'kysely'
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { createApp } from '../app.ts'
 import { DEAL_CHANGE_REGISTRY } from '../deals/bulk-change.ts'
 import type { DealView } from '../deals/store.ts'
 import {
@@ -26,9 +27,10 @@ import { pathError, problemOf } from '../testing/problem.ts'
 
 // Валюты проекта (тикет crm-build/38) на настоящем PostgreSQL, API ходит ролью приложения: список,
 // права, ключ API, зеркало; архивная, чужая и незнакомая валюта у сделки, своего поля, фильтра,
-// заявки, копии, слияния и отмены. Миграция — packages/db/src/project-currencies.test.ts, переезд между
-// проектами — pipedrive-sync/deals.test.ts. Добавлять валюты API пока не даёт, поэтому `PLN` и другие
-// встают в список служебной ролью. Имена — выдуманные.
+// заявки, копии, слияния и отмены; добавление и проверка курса у подставного НБУ (тикет crm-build/40).
+// Миграция — packages/db/src/project-currencies.test.ts, переезд между проектами —
+// pipedrive-sync/deals.test.ts. Там, где добавление не проверяется, валюты встают в список служебной
+// ролью. Имена — выдуманные.
 
 describe('валюты проекта', () => {
   let h: ApiHarness
@@ -404,16 +406,6 @@ describe('валюты проекта', () => {
       `.execute(h.owner)
     })
 
-    it('добавление закрыто с понятной причиной', async () => {
-      const before = await all()
-      const res = await call(admin, 'POST', '/currencies', { code: 'GBP' })
-      await refused(res, 409, {
-        code: 'CURRENCY_ADD_CLOSED',
-        detail: 'Добавлять валюты пока нельзя: итоги в гривне считаются только по EUR, UAH и USD.',
-      })
-      expect(await all()).toEqual(before)
-    })
-
     it('две транзакции: валюту ставят, пока её удаляют, — 409; пока убирают в архив — архив проходит', async () => {
       const put = (code: string, id: string) => (trx: ApiHarness['owner']) =>
         sql`update deal set currency = ${code} where id = ${id}`.execute(trx)
@@ -470,6 +462,211 @@ describe('валюты проекта', () => {
     })
   })
 
+  // ---- Добавление -----------------------------------------------------------------------------
+
+  describe('добавление (тикет crm-build/40)', () => {
+    type Added = { currency: ProjectCurrency; outcome: string; rate: string }
+
+    afterEach(async () => {
+      await sql`
+        delete from project_currency where code not in ('EUR', 'UAH', 'USD', 'PLN')
+      `.execute(h.owner)
+      await sql`delete from exchange_rate`.execute(h.owner)
+    })
+
+    /** Приложение с подставным НБУ: есть курс, курса нет, отказ 502, молчание. */
+    function withNbu(
+      answer: 'rate' | 'empty' | 'down' | 'silent',
+      onAsk: () => Promise<unknown> = async () => {},
+    ) {
+      const asked: string[] = []
+      const fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+        const { searchParams } = new URL(String(input))
+        const cc = searchParams.get('valcode') ?? ''
+        const day = searchParams.get('date') ?? ''
+        asked.push(cc)
+        await onAsk()
+        if (answer === 'silent') {
+          return new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener('abort', () => reject(new Error('оборвано')))
+          })
+        }
+        if (answer === 'down') return new Response('', { status: 502 })
+        if (answer === 'empty') return new Response('[]')
+        const exchangedate = `${day.slice(6)}.${day.slice(4, 6)}.${day.slice(0, 4)}`
+        return new Response(JSON.stringify([{ rate: 4.5, cc, exchangedate }]))
+      }) as typeof globalThis.fetch
+      const app = createApp({ auth: h.auth, db: h.appDb, rates: { fetch, timeoutMs: 400 } })
+      const add = (
+        code: unknown,
+        { who = admin, ...options }: RequestOptions & { who?: SignedInUser } = {},
+      ) => who.call(app, 'POST', '/v1/currencies', { project, body: { code }, ...options })
+      return { add, asked }
+    }
+    const savedRates = async () =>
+      (await h.owner.selectFrom('exchange_rate').select(['currency', 'rate', 'source']).execute())
+
+    it('новая — в конец списка, с записью в журнале; курс сохранён, и итоги его увидят сразу', async () => {
+      const { add } = withNbu('rate')
+      const added = await json<Added>(await add('SEK'), 201)
+      expect(added).toEqual({
+        currency: { code: 'SEK', position: 5, isDefault: false, archivedAt: null, used: false },
+        outcome: 'added',
+        rate: 'published',
+      })
+      expect((await all()).at(-1)).toEqual(added.currency)
+      expect((await audit()).at(-1)).toMatchObject({
+        action: 'currency.created',
+        entity_id: 'SEK',
+        details: { name: 'SEK' },
+      })
+      expect(await savedRates()).toEqual([{ currency: 'SEK', rate: '4.500000', source: 'nbu' }])
+      // Новую валюту сразу можно поставить сделке, а использованную — уже не удалить.
+      const deal = await newDeal({ amount: 5, currency: 'SEK' })
+      await refused(await call(admin, 'DELETE', '/currencies/SEK'), 409, {
+        code: 'CURRENCY_IN_USE',
+      })
+      await h.owner.deleteFrom('deal').where('id', '=', deal.id).execute()
+    })
+
+    it('НБУ не публикует и НБУ не ответил — разные ответы, а валюта добавлена', async () => {
+      const cases = [
+        ['CZK', 'empty', 'not_published'],
+        ['HUF', 'down', 'unavailable'],
+        ['RON', 'silent', 'unavailable'],
+      ] as const
+      for (const [code, answer, rate] of cases) {
+        const { add } = withNbu(answer)
+        const started = Date.now()
+        expect(await json<Added>(await add(code), 201)).toMatchObject({ outcome: 'added', rate })
+        // Молчащий НБУ не держит человека дольше общего предела (здесь — 0,4 с).
+        expect(Date.now() - started, code).toBeLessThan(3_000)
+        expect(await find(code), code).toMatchObject({ code, archivedAt: null })
+      }
+      expect(await savedRates()).toEqual([])
+      // Приложение без НБУ — то же «неизвестно».
+      expect(
+        await json<Added>(await call(admin, 'POST', '/currencies', { code: 'ISK' }), 201),
+      ).toMatchObject({ rate: 'unavailable' })
+    })
+
+    it('НБУ спрашивают после фиксации: валюта уже видна другим, транзакций приложение не держит', async () => {
+      const seen: unknown[] = []
+      const { add } = withNbu('rate', async () => {
+        const { rows } = await sql<{ added: number; open: number }>`
+          select
+            (select count(*)::int from project_currency
+              where project_id = ${project}::uuid and code = 'NOK') as added,
+            (select count(*)::int from pg_stat_activity
+              where usename = 'alpi_test_currencies_api' and state like 'idle in transaction%'
+            ) as open
+        `.execute(h.owner)
+        seen.push(rows[0])
+      })
+      await json(await add('NOK'), 201)
+      expect(seen).toEqual([{ added: 1, open: 0 }])
+    })
+
+    it('повтор — «уже есть», архивная — возврат, удалённая — снова новая; дублей нет', async () => {
+      const { add, asked } = withNbu('rate')
+      const before = await all()
+      const written = await audit()
+      expect(await json<Added>(await add('PLN'))).toMatchObject({ outcome: 'exists' })
+      expect(await all()).toEqual(before)
+      expect(await audit()).toEqual(written)
+      expect(asked).toEqual(['PLN'])
+
+      const usd = await json<Added>(await add('USD'))
+      expect(usd).toMatchObject({
+        outcome: 'restored',
+        currency: { code: 'USD', position: 3, isDefault: false, archivedAt: null },
+      })
+      expect((await audit()).at(-1)).toMatchObject({
+        action: 'currency.updated',
+        entity_id: 'USD',
+        details: { name: 'USD', before: { archived: true }, after: { archived: false } },
+      })
+
+      await json(await add('SEK'), 201)
+      expect((await call(admin, 'DELETE', '/currencies/SEK')).status).toBe(204)
+      expect(await json<Added>(await add('SEK'), 201)).toMatchObject({ outcome: 'added' })
+      expect((await all()).map(({ code }) => code)).toEqual(['EUR', 'UAH', 'USD', 'PLN', 'SEK'])
+    })
+
+    it('два одинаковых добавления сразу: одна строка, одна запись в журнале', async () => {
+      const { add } = withNbu('empty')
+      const count = (await audit()).length
+      const answers = await Promise.all([add('SEK'), add('SEK'), add('NOK')])
+      const outcomes = await Promise.all(answers.map(async (res) => (await res.json()) as Added))
+      const [first, second, third] = outcomes.map(({ outcome }) => outcome)
+      expect([first, second].sort()).toEqual(['added', 'exists'])
+      expect(third).toBe('added')
+      const tail = (await all()).slice(4)
+      expect(tail.map(({ code }) => code).sort()).toEqual(['NOK', 'SEK'])
+      expect(tail.map(({ position }) => position)).toEqual([5, 6])
+      expect((await audit()).slice(count).map(({ action }) => action)).toEqual([
+        'currency.created',
+        'currency.created',
+      ])
+      // Порядок доказан: второе добавление стоит за первым и находит его валюту.
+      const res = await whileOpen(
+        (trx) =>
+          sql`
+            insert into project_currency (project_id, code, position)
+            values (${project}::uuid, 'DKK', 9)
+          `.execute(trx),
+        () => add('DKK'),
+      )
+      expect(await json<Added>(res)).toMatchObject({ outcome: 'exists' })
+    })
+
+    it('не код валюты — 400, и НБУ не спрашивают; без права — 403, и тоже не спрашивают', async () => {
+      const { add, asked } = withNbu('rate')
+      const before = await all()
+      for (const code of ['sek', 'EURO', '', 'S1K', null, 5, undefined]) {
+        await refused(await add(code), 400, pathError('INVALID_INPUT', 'code'))
+      }
+      await refused(
+        await add('SEK', { body: { code: 'SEK', isDefault: true } }),
+        400,
+        pathError('INVALID_INPUT', 'isDefault'),
+      )
+      expect((await add('SEK', { who: viewer })).status).toBe(403)
+      expect(asked).toEqual([])
+      expect(await all()).toEqual(before)
+    })
+
+    it('другой проект: списки раздельны, а ответ не выдаёт, что валюта у кого-то уже есть', async () => {
+      const { add, asked } = withNbu('rate')
+      const mine = await json<Added>(await add('SEK'), 201)
+      const theirs = await json<Added>(await add('SEK', { project: other }), 201)
+      expect(theirs).toEqual({ ...mine, currency: { ...mine.currency, position: 4 } })
+      // Курс уже в базе, но НБУ спрошен и во второй раз.
+      expect(asked).toEqual(['SEK', 'SEK'])
+      expect((await call(admin, 'DELETE', '/currencies/SEK')).status).toBe(204)
+      expect((await all(other)).map(({ code }) => code)).toContain('SEK')
+    })
+
+    it('EUR и USD проверка не записывает: их курс и время — только от загрузки; UAH не спрашивают', async () => {
+      const { add, asked } = withNbu('rate')
+      for (const code of ['EUR', 'USD', 'UAH']) {
+        expect(await json<Added>(await add(code)), code).toMatchObject({ rate: 'published' })
+      }
+      expect(asked).toEqual(['EUR', 'USD'])
+      expect(await savedRates()).toEqual([])
+    })
+
+    it('повтор по Idempotency-Key: прежний ответ с заголовком, второй записи нет', async () => {
+      const { add } = withNbu('rate')
+      const headers = { 'idempotency-key': randomUUID() }
+      const first = await json<Added>(await add('SEK', { headers }), 201)
+      const again = await add('SEK', { headers })
+      expect(again.headers.get('idempotent-replayed')).toBe('true')
+      expect(again.headers.get('content-type')).toMatch(/^application\/json/)
+      expect(await json<Added>(again, 201)).toEqual(first)
+    })
+  })
+
   // ---- Права ----------------------------------------------------------------------------------
 
   describe('права', () => {
@@ -519,6 +716,8 @@ describe('валюты проекта', () => {
           await call(admin, 'PUT', '/currencies/order', { codes: ['UAH', 'EUR', 'USD', 'PLN'] }),
         )
         expect((await find('PLN'))?.archivedAt).not.toBeNull()
+        await json(await call(admin, 'POST', '/currencies', { code: 'CZK' }), 201)
+        expect((await call(admin, 'DELETE', '/currencies/CZK')).status).toBe(204)
         await refused(await createDeal({ currency: 'EUR' }), 409, {
           code: 'PROJECT_MIRROR_READ_ONLY',
         })
@@ -639,7 +838,7 @@ describe('валюты проекта', () => {
       expect(plain.currency).toBe('EUR')
     })
 
-    it('валюта без курса и цены каталога: цену строки вводят, неполного итога в гривне нет', async () => {
+    it('валюта без курса и цены каталога: цену строки вводят, в итоге её сумма стоит отдельно', async () => {
       const today = new Date().toISOString().slice(0, 10)
       await h.owner
         .insertInto('exchange_rate')
@@ -662,14 +861,16 @@ describe('валюты проекта', () => {
 
       await newDeal({ amount: 2, currency: 'EUR' })
       const totals = async (codes: string[]) =>
-        json<{ sums: Record<string, number>; totalUah?: number }>(
+        json<{ sums: Record<string, number>; totalUah?: number; unrated?: object }>(
           await call(admin, 'GET', `/deals/totals?filter=${filterOf('in', codes)}`),
         )
       const eur = await totals(['EUR'])
       expect(eur.totalUah).toBe((eur.sums.EUR ?? 0) * 50)
+      expect(eur).not.toHaveProperty('unrated')
       const both = await totals(['EUR', 'PLN'])
       expect(both.sums.PLN).toBeGreaterThanOrEqual(5)
-      expect(both).not.toHaveProperty('totalUah')
+      expect(both.totalUah).toBe(eur.totalUah)
+      expect(both.unrated).toEqual({ PLN: both.sums.PLN })
     })
 
     it('слияние переносит сумму в архивной валюте, отмена слияния возвращает прежнее', async () => {

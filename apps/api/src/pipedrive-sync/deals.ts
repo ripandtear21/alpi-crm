@@ -706,6 +706,14 @@ async function writeDeal(
   ) {
     const live = row.deleted_at === null
     if (live) await clearInvented(trx, row, pd)
+    // Сделку правили в CRM позже этой версии: правка остаётся. Валюту версии с тех пор добавили в
+    // список — проблемы больше нет, иначе сверка перечитывала бы сделку каждую ночь.
+    if (
+      !sameTime(pd.updatedAt, row.updated_at) &&
+      (await projectCurrencies(trx)).has(pd.currency ?? '')
+    ) {
+      issues.resolve.push(dealKey(projectId, pd.pipedriveId, UNKNOWN_CURRENCY))
+    }
     // Та же версия, но организации в проекте раньше не было (PENDING_LINK) — досвязать. Только
     // живой сделке и только той же версией: в более старой версии организация могла быть другой.
     if (

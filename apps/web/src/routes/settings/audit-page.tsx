@@ -245,6 +245,7 @@ function useSummary(permissions: RolePermissions | null) {
       case 'contact_language.created':
       case 'contact_language.deleted':
       // Тикет crm-build/38: валюты проекта — кодом.
+      case 'currency.created':
       case 'currency.deleted':
         return text(entry.details.name)
       case 'currency.updated': {

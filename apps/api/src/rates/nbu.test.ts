@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { fetchNbuRates, NBU_EXCHANGE_URL, NBU_TIMEOUT_MS } from './nbu.ts'
+import { fetchLatestRate, fetchNbuRates, NBU_EXCHANGE_URL, NBU_TIMEOUT_MS } from './nbu.ts'
 
 // Разбор ответа НБУ (тикет crm-rates/01). Сеть не ходит: fetch подменён, ответы — записанные
 // образцы формата НБУ с выдуманными числами (fixtures/).
@@ -111,5 +111,49 @@ describe('fetchNbuRates', () => {
       const { fetch } = fakeFetch((valcode) => json(valcode === 'EUR' ? body : USD_SAMPLE))
       await expect(fetchNbuRates('2026-11-27', { fetch }), body).rejects.toThrow(/НБУ/)
     }
+  })
+})
+
+describe('fetchLatestRate (тикет crm-build/40)', () => {
+  /** НБУ с курсом PLN на `days` (ГГГГ-ММ-ДД); на остальные — пустой массив. */
+  function plnOn(days: string[], broken: string[] = []) {
+    const asked: string[] = []
+    const fetch = (async (input: string | URL | Request) => {
+      const raw = new URL(String(input)).searchParams.get('date') ?? ''
+      const day = `${raw.slice(0, 4)}-${raw.slice(4, 6)}-${raw.slice(6)}`
+      asked.push(day)
+      if (broken.includes(day)) return json('', 502)
+      if (!days.includes(day)) return json('[]')
+      const exchangedate = `${raw.slice(6)}.${raw.slice(4, 6)}.${raw.slice(0, 4)}`
+      return json(JSON.stringify([{ rate: 11 + days.indexOf(day), cc: 'PLN', exchangedate }]))
+    }) as typeof globalThis.fetch
+    return { fetch, asked }
+  }
+
+  it('курс на сегодня — один запрос', async () => {
+    const { fetch, asked } = plnOn(['2026-12-02', '2026-12-01'])
+    expect(await fetchLatestRate('PLN', '2026-12-02', { fetch })).toEqual({
+      currency: 'PLN',
+      rateDate: '2026-12-02',
+      rate: 11,
+    })
+    expect(asked).toEqual(['2026-12-02'])
+  })
+
+  it('сегодня выходной — ближайший прежний день, а не любой', async () => {
+    const { fetch } = plnOn(['2026-11-25', '2026-11-27'])
+    expect(await fetchLatestRate('PLN', '2026-11-29', { fetch })).toEqual({
+      currency: 'PLN',
+      rateDate: '2026-11-27',
+      rate: 12,
+    })
+  })
+
+  it('пусто на все дни — null; ошибка хотя бы на один — исключение, а не «курса нет»', async () => {
+    const none = plnOn([])
+    expect(await fetchLatestRate('PLN', '2026-12-02', { fetch: none.fetch })).toBeNull()
+    expect(none.asked).toHaveLength(11)
+    const { fetch } = plnOn([], ['2026-11-28'])
+    await expect(fetchLatestRate('PLN', '2026-12-02', { fetch })).rejects.toThrow(/502/)
   })
 })

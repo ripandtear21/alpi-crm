@@ -351,7 +351,7 @@ export function fakeDealsApi(deals: BoardDeal[] = []): FakeDealsApi {
         stage.sums[currency] = (stage.sums[currency] ?? 0) + deal.amount
       }
       if (rates) {
-        for (const stage of result.stages) stage.totalUah = fakeUahTotal(stage.sums, rates)
+        for (const stage of result.stages) Object.assign(stage, fakeUahTotal(stage.sums, rates))
       }
       return result
     },

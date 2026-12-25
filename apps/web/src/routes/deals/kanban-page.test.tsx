@@ -1707,6 +1707,41 @@ describe('панель и колонки канбана как в Pipedrive (т�
     expect(hint.getAttribute('title')).toMatch(/100\s*€/)
   })
 
+  it('валюта без курса: итог по остальным, а её сумма — своей строкой под ним (тикет crm-build/40)', async () => {
+    const deals = [
+      fakeDeal({ title: 'Євро', amount: 100, currency: 'EUR' }),
+      fakeDeal({ title: 'Злоті', amount: 1200, currency: 'PLN' }),
+      fakeDeal({ title: 'Єни', amount: 150.5, currency: 'JPY' }),
+      fakeDeal({ title: 'Лише злоті', amount: 300, currency: 'PLN', stageId: STAGE_CONTACT }),
+      fakeDeal({ title: 'Гривня', amount: 250, currency: 'UAH', stageId: STAGE_PAYMENT }),
+    ]
+    const marks = (name: string) =>
+      [...head(name).querySelectorAll('.kanban-col__unrated .uah-total__unrated')].map((mark) =>
+        mark.textContent?.replace(/\s/g, ' '),
+      )
+    const api = fakeDealsApi(deals)
+    api.rates = RATES
+    await renderKanban({ api })
+    await waitFor(() => expect(visibleSummary('Новий лід')).toBe('≈ 4 550 ₴ · 3 угоди'))
+    expect(marks('Новий лід')).toEqual(['без курсу: 1 200 PLN', 'без курсу: 150,50 JPY'])
+    // Все деньги этапа — без курса: ни «≈ 0 ₴», ни «курс НБУ недоступний».
+    expect(visibleSummary('Контакт')).toBe('1 угода')
+    expect(marks('Контакт')).toEqual(['без курсу: 300 PLN'])
+    expect(head('Контакт').textContent).not.toMatch(/недоступний/)
+    expect(visibleSummary('Оплата')).toBe('≈ 250 ₴ · 1 угода')
+    expect(marks('Оплата')).toEqual([])
+    expect(await axeViolations(head('Новий лід'))).toEqual([])
+    cleanup()
+
+    const russian = fakeDealsApi(deals)
+    russian.rates = RATES
+    await renderKanban({ api: russian, language: 'ru' })
+    const region = await screen.findByRole('region', { name: 'Этап Контакт' })
+    await waitFor(() =>
+      expect(region.querySelector('.kanban-col__unrated')?.textContent).toMatch(/^без курса: 300/),
+    )
+  })
+
   it('склонение для 5 и 21 сделки', async () => {
     const many = (count: number, stageId: string) =>
       Array.from({ length: count }, (_, index) =>

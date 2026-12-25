@@ -20,6 +20,7 @@ import { contactsRoutes } from './contacts/contacts.ts'
 import type { ContactDependents } from './contacts/dependents.ts'
 import { contactListRoutes } from './contacts/list.ts'
 import { currenciesRoutes } from './currencies/currencies.ts'
+import { currencyRateCheck, NO_RATES, type RateCheckDeps } from './currencies/rate-check.ts'
 import { dealLabelsRoutes } from './deal-labels/deal-labels.ts'
 import { dealsRoutes, pipelineAggregatesRoutes } from './deals/deals.ts'
 import { DEAL_CONTACT_DEPENDENTS } from './deals/dependents.ts'
@@ -152,6 +153,11 @@ export interface AppDeps {
    * KEY_UNDO_MAX_OPERATIONS (history/key-undo/key-undo.ts). Меньше — только в тестах.
    */
   keyUndoMaxOperations?: number
+  /**
+   * Запрос курса у НБУ при добавлении валюты (currencies/rate-check.ts); без него валюта добавляется,
+   * а курс — «неизвестно».
+   */
+  rates?: RateCheckDeps
   /** Проверка адреса клиента (auth/client-address.ts); без неё — никакой: тестам она не нужна. */
   watchAddress?: ((ip: string | null) => void) | undefined
   /** Предел команды SQL у чтения, мс (http/query-limit.ts); меньше — только в тестах. */
@@ -295,6 +301,7 @@ export function createApp({
   inbound = NO_INBOUND,
   undo = UNDO_REGISTRY,
   keyUndoMaxOperations,
+  rates = NO_RATES,
   watchAddress,
   readTimeoutMs,
 }: AppDeps) {
@@ -365,6 +372,9 @@ export function createApp({
       .route('/me/preferences', preferencesRoutes(db))
       .route('/projects', projectsRoutes(db))
       .route('/system-audit', systemAuditRoutes(db))
+      // Курс добавленной валюты у НБУ (тикет crm-build/40): до projectContext, чтобы спрашивать после его
+      // фиксации, а не держать транзакцию проекта.
+      .use('/v1/currencies', currencyRateCheck(db, rates))
       .use('*', projectContext(db, readTimeoutMs))
       // Режим зеркала Pipedrive (тикет crm-pipedrive-sync/04, ADR 0008): запись в разделы данных
       // проекта в зеркале — 409 PROJECT_MIRROR_READ_ONLY; до Idempotency-Key и всех разделов

@@ -82,13 +82,74 @@ const button = async (code: string, name: string) =>
 const click = async (code: string, name: string) =>
   fireEvent.click((await button(code, name)) as HTMLElement)
 
+const codeField = (label = 'Код валюти, наприклад PLN') =>
+  screen.findByRole<HTMLInputElement>('combobox', { name: label })
+
 describe('экран «Валюти»', () => {
-  it('список с названиями; добавить нельзя, и сказано почему', async () => {
+  it('список с названиями; в подсказках поля — коды, которых в списке ещё нет', async () => {
     await open()
     expect(await texts()).toEqual(['EUR — євро', 'UAH — українська гривня', 'USD — долар США'])
     expect((await row('EUR')).textContent).toContain('за замовчуванням')
-    expect(screen.queryByRole('button', { name: /^Додати/ })).toBeNull()
-    expect(screen.getByText(/^Додати валюту поки не можна/)).toBeTruthy()
+    const field = await codeField()
+    const hints = [...(document.getElementById(field.getAttribute('list') ?? '')?.children ?? [])]
+    const codes = hints.map((option) => option.getAttribute('value'))
+    expect(codes).toContain('PLN')
+    expect(codes).not.toContain('EUR')
+  })
+
+  describe('добавление (тикет crm-build/40)', () => {
+    async function add(code: string, label?: string) {
+      const field = await codeField(label)
+      fireEvent.change(field, { target: { value: code } })
+      fireEvent.submit(field.closest('form') as HTMLFormElement)
+    }
+    const status = async () => (await screen.findByRole('status')).textContent
+
+    it('курс есть: код — большими буквами, валюта в конце списка, поле очищено', async () => {
+      const api = await open()
+      await add(' pln ')
+      expect(await status()).toBe('Валюту PLN додано.')
+      expect(api.calls).toEqual([['add', 'PLN']])
+      await waitFor(async () => expect((await texts()).at(-1)).toBe('PLN — польський злотий'))
+      expect((await codeField()).value).toBe('')
+    })
+
+    it('НБУ не публикует и НБУ не ответил — разные предупреждения, валюта добавлена', async () => {
+      const api = await open()
+      api.rate = 'not_published'
+      await add('XTS')
+      expect(await status()).toMatch(/^Валюту XTS додано\. НБУ не публікує курс XTS\. Перевірте код/)
+      await waitFor(async () => expect(await rows()).toHaveLength(4))
+      api.rate = 'unavailable'
+      await add('PLN')
+      await waitFor(async () =>
+        expect(await status()).toMatch(/^Валюту PLN додано\. НБУ зараз не відповів/),
+      )
+      await waitFor(async () => expect(await rows()).toHaveLength(5))
+    })
+
+    it('архивная возвращается, действующая — «вже є»; отказ — сообщением, введённое остаётся', async () => {
+      const api = await open()
+      await click('USD', 'В архів')
+      await waitFor(async () => expect((await row('USD')).textContent).toContain('в архіві'))
+      await add('USD')
+      await waitFor(async () => expect(await status()).toBe('Валюту USD повернуто з архіву.'))
+      await add('USD')
+      await waitFor(async () => expect(await status()).toBe('Валюта USD вже є в списку.'))
+      await add('злотий')
+      expect((await screen.findByRole('alert')).textContent).toBe(
+        'Код валюти — три латинські літери, наприклад PLN.',
+      )
+      expect((await codeField()).value).toBe('злотий')
+      expect(api.currencies).toHaveLength(3)
+    })
+
+    it('по-русски', async () => {
+      const api = await open({ language: 'ru' })
+      api.rate = 'unavailable'
+      await add('PLN', 'Код валюты, например PLN')
+      expect(await status()).toMatch(/^Валюта PLN добавлена\. НБУ сейчас не ответил/)
+    })
   })
 
   it('порядок, валюта по умолчанию, архив и возврат', async () => {
@@ -269,11 +330,13 @@ describe('клиент валют', () => {
       return init?.method === 'DELETE' ? new Response(null, { status: 204 }) : Response.json([])
     })
     await api.list('p1')
+    await api.add('p1', 'PLN')
     await api.update('p1', 'USD', { archived: true })
     await api.reorder('p1', ['USD', 'EUR'])
     await api.remove('p1', 'USD')
     expect(sent).toEqual([
       'GET /api/v1/currencies?archived=true',
+      'POST /api/v1/currencies {"code":"PLN"}',
       'PUT /api/v1/currencies/USD {"archived":true}',
       'PUT /api/v1/currencies/order {"codes":["USD","EUR"]}',
       'DELETE /api/v1/currencies/USD',

@@ -1,4 +1,4 @@
-import { type FormEvent, useState } from 'react'
+import { type FormEvent, useId, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useOfflineText } from '../../offline.ts'
 import { RolesApiError } from './roles-api.ts'
@@ -129,14 +129,18 @@ export function RenameForm({
 export function AddForm({
   label,
   pending,
+  suggestions,
   onAdd,
 }: {
   label: string
   pending: boolean
+  /** Подсказки под полем: значение и пояснение к нему; ввести можно и другое. */
+  suggestions?: readonly { value: string; label: string }[]
   /** true — добавлено: поле очищается; при отказе введённое остаётся. */
   onAdd: (name: string) => Promise<boolean>
 }) {
   const { t } = useTranslation('settings')
+  const listId = useId()
   return (
     <form
       className="directory__rename"
@@ -154,7 +158,17 @@ export function AddForm({
         placeholder={label}
         maxLength={MAX_NAME_LENGTH}
         required
+        {...(suggestions ? { list: listId } : {})}
       />
+      {suggestions && (
+        <datalist id={listId}>
+          {suggestions.map((item) => (
+            <option key={item.value} value={item.value}>
+              {item.label}
+            </option>
+          ))}
+        </datalist>
+      )}
       <Button size="sm" type="submit" disabled={pending}>
         {t('directory.add')}
       </Button>

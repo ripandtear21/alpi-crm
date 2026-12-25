@@ -5,11 +5,11 @@ import { type Kysely, sql } from 'kysely'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { loadNbuRates } from './load.ts'
 import { NBU_EXCHANGE_URL } from './nbu.ts'
-import { rateOn, saveRates } from './store.ts'
+import { type RateOnDate, ratesOn, saveRates } from './store.ts'
 
-// Курсы НБУ в базе (тикет crm-rates/01) на embedded PostgreSQL, ролью входа приложения: правило
-// выходных в rateOn, сохранение с заменой и окно догрузки задачи rates-nbu. НБУ подменён
-// fetch-ом с выдуманными курсами; «сегодня» передаётся явно.
+// Курсы НБУ в базе (тикеты crm-rates/01 и crm-build/40) на embedded PostgreSQL, ролью входа приложения:
+// правило выходных в ratesOn, сохранение с заменой, окно догрузки задачи rates-nbu и валюты из списков
+// проектов. НБУ подменён fetch-ом с выдуманными курсами; «сегодня» передаётся явно.
 
 /** Среда, 2 декабря 2026 года: «сегодня» тестов догрузки. */
 const TODAY = '2026-12-02'
@@ -20,9 +20,20 @@ function fakeRate(currency: string, date: string): number {
   return (currency === 'EUR' ? 47 : 41) + day / 100
 }
 
-/** Подставной НБУ: курс на любую дату; запоминает запрошенные даты (ГГГГ-ММ-ДД) по порядку. */
-function fakeNbu() {
+/** Курс одной валюты; нет — null. */
+const rateOn = async (
+  db: Kysely<Database>,
+  currency: string,
+  date: string,
+): Promise<RateOnDate | null> => (await ratesOn(db, [currency], date)).get(currency) ?? null
+
+/**
+ * Подставной НБУ: курс на любую дату; запоминает даты (ГГГГ-ММ-ДД), запрошенные для EUR, и все запросы
+ * («PLN 2026-12-02»). `missing` — валюты, которых НБУ не публикует, `broken` — на них он отвечает 502.
+ */
+function fakeNbu({ missing = [], broken = [] }: { missing?: string[]; broken?: string[] } = {}) {
   const requested: string[] = []
+  const all: string[] = []
   const fetch = (async (input: string | URL | Request) => {
     const url = new URL(String(input))
     expect(`${url.origin}${url.pathname}`).toBe(NBU_EXCHANGE_URL)
@@ -30,6 +41,9 @@ function fakeNbu() {
     const raw = url.searchParams.get('date') ?? ''
     const date = `${raw.slice(0, 4)}-${raw.slice(4, 6)}-${raw.slice(6, 8)}`
     if (valcode === 'EUR') requested.push(date)
+    all.push(`${valcode} ${date}`)
+    if (broken.includes(valcode)) return new Response('', { status: 502 })
+    if (missing.includes(valcode)) return new Response('[]', { status: 200 })
     const body = [
       {
         r030: valcode === 'EUR' ? 978 : 840,
@@ -41,7 +55,7 @@ function fakeNbu() {
     ]
     return new Response(JSON.stringify(body), { status: 200 })
   }) as typeof globalThis.fetch
-  return { fetch, requested }
+  return { fetch, requested, all }
 }
 
 /** Даты от `from` до `to` включительно — своим счётом, не через dates.ts. */
@@ -100,7 +114,7 @@ describe('курсы НБУ в базе', () => {
       .execute()
   }
 
-  describe('rateOn — правило выходных', () => {
+  describe('ratesOn — правило выходных', () => {
     it('курсы на пятницу, нет на субботу и воскресенье: суббота и воскресенье получают пятничный', async () => {
       await saveRates(app, [
         { currency: 'EUR', rateDate: '2026-11-26', rate: 47.0011 },
@@ -135,6 +149,20 @@ describe('курсы НБУ в базе', () => {
     it('пустая таблица — null', async () => {
       expect(await rateOn(app, 'EUR', TODAY)).toBeNull()
       expect(await rateOn(app, 'USD', TODAY)).toBeNull()
+    })
+
+    it('несколько валют разом: у каждой своя дата, валюты без курса в ответе нет', async () => {
+      await saveRates(app, [
+        { currency: 'EUR', rateDate: '2026-12-01', rate: 47 },
+        { currency: 'PLN', rateDate: '2026-11-20', rate: 11.2 },
+        { currency: 'PLN', rateDate: '2026-12-05', rate: 11.9 },
+      ])
+      const rates = await ratesOn(app, ['EUR', 'PLN', 'UAH', 'XTS', 'PLN'], TODAY)
+      expect(Object.fromEntries(rates)).toEqual({
+        EUR: { rate: 47, rateDate: '2026-12-01' },
+        PLN: { rate: 11.2, rateDate: '2026-11-20' },
+        UAH: { rate: 1, rateDate: TODAY },
+      })
     })
   })
 
@@ -257,6 +285,122 @@ describe('курсы НБУ в базе', () => {
       const retry = fakeNbu()
       await loadNbuRates(app, { fetch: retry.fetch, today: TODAY })
       expect(retry.requested).toEqual(['2026-12-01', '2026-12-02', '2026-12-03'])
+    })
+  })
+
+  describe('loadNbuRates — валюты из списков проектов (тикет crm-build/40)', () => {
+    /** Проекты с валютами сверх начальных; `archived` — эти валюты в архиве. */
+    async function projects(...lists: { codes: string[]; archived?: boolean }[]) {
+      for (const [index, { codes, archived = false }] of lists.entries()) {
+        const { id } = await owner
+          .insertInto('project')
+          .values({ code: `r${randomBytes(4).toString('hex')}`, name: `Курси ${index}` })
+          .returning('id')
+          .executeTakeFirstOrThrow()
+        for (const [at, code] of codes.entries()) {
+          await owner
+            .insertInto('project_currency')
+            .values({
+              project_id: id,
+              code,
+              position: at + 4,
+              archived_at: archived ? new Date() : null,
+            })
+            .execute()
+        }
+      }
+    }
+    /** EUR и USD загружены по завтра: у НБУ спрашивают только остальные. */
+    const upToDate = () =>
+      saveRates(app, [
+        { currency: 'EUR', rateDate: '2026-12-03', rate: 47 },
+        { currency: 'USD', rateDate: '2026-12-03', rate: 41 },
+      ])
+    const requestsOf = (nbu: { all: string[] }, code: string) =>
+      nbu.all.filter((line) => line.startsWith(code)).map((line) => line.slice(4))
+    const saved = async (code: string) =>
+      (await rows()).filter((row) => row.currency === code).map((row) => row.date)
+
+    beforeEach(async () => {
+      await sql`
+        delete from project_currency where code not in ('EUR', 'UAH', 'USD')
+      `.execute(owner)
+    })
+
+    it('все валюты всех проектов, и архивные, по одному разу; UAH не спрашивают', async () => {
+      await projects({ codes: ['PLN', 'CHF'] }, { codes: ['PLN'] }, { codes: ['GBP'], archived: true })
+      const nbu = fakeNbu()
+      const result = await loadNbuRates(app, { fetch: nbu.fetch, today: TODAY })
+      const full = datesBetween('2026-11-02', '2026-12-03')
+      for (const code of ['EUR', 'USD', 'PLN', 'CHF', 'GBP']) {
+        expect(requestsOf(nbu, code), code).toEqual(full)
+        expect(await saved(code), code).toEqual(full)
+      }
+      expect(nbu.all).toHaveLength(full.length * 5)
+      expect(result).toEqual({ dates: full, saved: full.length * 5 })
+      // Второй запуск не спрашивает ничего.
+      const again = fakeNbu()
+      await loadNbuRates(app, { fetch: again.fetch, today: TODAY })
+      expect(again.all).toEqual([])
+    })
+
+    it('валюта, которой у НБУ нет: курса не появляется, окно остальных от неё не меняется', async () => {
+      await projects({ codes: ['PLN', 'XTS'] })
+      await upToDate()
+      await saveRates(app, [{ currency: 'PLN', rateDate: '2026-12-01', rate: 11 }])
+      const before = (await rows()).filter((row) => ['EUR', 'USD'].includes(row.currency))
+      const nbu = fakeNbu({ missing: ['XTS'] })
+      const result = await loadNbuRates(app, { fetch: nbu.fetch, today: TODAY })
+      expect(result).toEqual({ dates: [], saved: 2 })
+      expect(requestsOf(nbu, 'PLN')).toEqual(['2026-12-02', '2026-12-03'])
+      expect(requestsOf(nbu, 'XTS')).toHaveLength(32)
+      expect(await saved('XTS')).toEqual([])
+      expect(requestsOf(nbu, 'EUR')).toEqual([])
+      expect((await rows()).filter((row) => ['EUR', 'USD'].includes(row.currency))).toEqual(before)
+    })
+
+    it('давно не загружалась — догоняет 30 дней, а не весь перерыв', async () => {
+      await projects({ codes: ['PLN'] })
+      await upToDate()
+      await saveRates(app, [{ currency: 'PLN', rateDate: '2026-06-01', rate: 11 }])
+      const nbu = fakeNbu()
+      await loadNbuRates(app, { fetch: nbu.fetch, today: TODAY })
+      expect(requestsOf(nbu, 'PLN')).toEqual(datesBetween('2026-11-02', '2026-12-03'))
+    })
+
+    it('сбой одной валюты не мешает другим, а задача падает и повторится', async () => {
+      await projects({ codes: ['CHF', 'PLN'] })
+      const nbu = fakeNbu({ broken: ['CHF'] })
+      await expect(loadNbuRates(app, { fetch: nbu.fetch, today: TODAY })).rejects.toThrow(
+        /502.*CHF/,
+      )
+      const full = datesBetween('2026-11-02', '2026-12-03')
+      for (const code of ['EUR', 'USD', 'PLN']) expect(await saved(code), code).toEqual(full)
+      expect(await saved('CHF')).toEqual([])
+      // Одна неудача — одна попытка: остальные даты этой валюты не ждут по таймауту каждая.
+      expect(requestsOf(nbu, 'CHF')).toHaveLength(1)
+    })
+
+    it('сбой EUR — ошибка о EUR, а валюты проектов загружены', async () => {
+      await projects({ codes: ['CHF', 'PLN'] })
+      const nbu = fakeNbu({ broken: ['EUR', 'CHF'] })
+      await expect(loadNbuRates(app, { fetch: nbu.fetch, today: TODAY })).rejects.toThrow(
+        /502.*EUR/,
+      )
+      expect(await saved('EUR')).toEqual([])
+      expect(await saved('PLN')).toHaveLength(32)
+    })
+
+    it('задачу остановили — следующие валюты не запрашиваются', async () => {
+      await projects({ codes: ['CHF', 'PLN'] })
+      const stop = new AbortController()
+      stop.abort()
+      const nbu = fakeNbu()
+      await loadNbuRates(app, { fetch: nbu.fetch, today: TODAY, signal: stop.signal }).catch(
+        () => undefined,
+      )
+      expect(requestsOf(nbu, 'CHF')).toEqual([])
+      expect(requestsOf(nbu, 'PLN')).toEqual([])
     })
   })
 })

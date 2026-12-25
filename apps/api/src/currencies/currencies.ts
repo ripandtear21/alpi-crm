@@ -1,6 +1,8 @@
 import type { Database } from '@alpi/db'
 import {
+  type AddedCurrency,
   type CurrenciesErrorCode,
+  type CurrencyAddOutcome,
   isCurrencyCode,
   type ProjectAuditAction,
   type ProjectCurrency,
@@ -11,7 +13,6 @@ import { audit } from '../audit/record.ts'
 import { authorOf } from '../change-log/record.ts'
 import { type Ctx, fail, type Refusal, refusalHook, refuse } from '../contacts/http.ts'
 import { unknownKey } from '../fields/common.ts'
-import { problem } from '../http/problem.ts'
 import { type PermissionsEnv, requireStandalone } from '../middleware/permissions.ts'
 import { isoOrNull, readBody } from '../pipelines/directory.ts'
 import { listCurrenciesRoute } from './openapi.ts'
@@ -26,9 +27,9 @@ import { listCurrenciesRoute } from './openapi.ts'
 // - Удаляется только валюта, которую ни разу не записали (first_used_at, триггеры миграции 0096): иначе
 //   409 CURRENCY_IN_USE — её убирают в архив. Валюту по умолчанию не убрать и не удалить, пока не
 //   назначат другую: 409 CURRENCY_DEFAULT.
-// - Добавление закрыто: 409 CURRENCY_ADD_CLOSED.
-//   shortcut: список нельзя пополнить, пока курс и итоги считаются по трём валютам; откроет тикет
-//   crm-build/40.
+// - Добавляется любой код из трёх букв (тикет crm-build/40): есть ли он в ISO 4217, решает человек.
+//   Добавить архивную — вернуть её из архива; добавить действующую — ничего не изменить. Есть ли у НБУ
+//   курс, ответу дописывает rate-check.ts, уже после фиксации.
 // - Изменения — в журнале действий. В истории записей их нет: её читает отмена изменений ключа API, а
 //   ключ список не меняет.
 
@@ -99,6 +100,62 @@ function note(
     ...(code === undefined ? {} : { entity: { type: 'currency', id: code } }),
     details,
   })
+}
+
+/**
+ * Новая валюта — в конец списка. Два одинаковых добавления сразу: второе ждёт на блокировке списка и
+ * получает уже добавленную (`exists`).
+ */
+async function addCurrency(c: Ctx) {
+  const body = await readBody(c)
+  if (!body) return fail(c, invalid(''))
+  const extra = unknownKey(body, ['code'])
+  if (extra !== undefined) return fail(c, invalid(extra))
+  const { code } = body
+  if (!isCurrencyCode(code)) return fail(c, invalid('code'))
+  const db = c.get('db')
+  const projectId = c.get('projectId')
+  const answer = (row: CurrencyRow, outcome: CurrencyAddOutcome) =>
+    c.json<Omit<AddedCurrency, 'rate'>>(
+      { currency: summary(row), outcome },
+      outcome === 'added' ? 201 : 200,
+    )
+
+  await lockCurrencies(db, projectId)
+  // Сначала вставка, а не чтение: список, прочитанный блокировкой, строки соседа ещё не видел.
+  const added = await db
+    .insertInto('project_currency')
+    .values({
+      project_id: projectId,
+      code,
+      position: sql<number>`(
+        select coalesce(max(position), 0) + 1 from project_currency where project_id = ${projectId}
+      )`,
+    })
+    .onConflict((oc) => oc.columns(['project_id', 'code']).doNothing())
+    .returning(COLUMNS)
+    .executeTakeFirst()
+  if (added) {
+    await note(c, 'currency.created', { name: code }, code)
+    return answer(added, 'added')
+  }
+  const own = await db
+    .selectFrom('project_currency')
+    .select(COLUMNS)
+    .where('project_id', '=', projectId)
+    .where('code', '=', code)
+    .executeTakeFirstOrThrow()
+  if (own.archived_at === null) return answer(own, 'exists')
+  const restored = await db
+    .updateTable('project_currency')
+    .set({ archived_at: null, updated_at: sql`now()` })
+    .where('project_id', '=', projectId)
+    .where('code', '=', code)
+    .returning(COLUMNS)
+    .executeTakeFirstOrThrow()
+  const change = { before: { archived: true }, after: { archived: false } }
+  await note(c, 'currency.updated', { name: code, ...change }, code)
+  return answer(restored, 'restored')
 }
 
 /** Архив, возврат и «по умолчанию»: код и записи не меняются. */
@@ -207,9 +264,5 @@ export function currenciesRoutes() {
   app.put('/order', settings, reorderCurrencies)
   app.put('/:code', settings, updateCurrency)
   app.delete('/:code', settings, deleteCurrency)
-  return app.post('/', settings, (c) =>
-    problem(c, 409, 'CURRENCY_ADD_CLOSED' satisfies CurrenciesErrorCode, {
-      detail: 'Добавлять валюты пока нельзя: итоги в гривне считаются только по EUR, UAH и USD.',
-    }),
-  )
+  return app.post('/', settings, addCurrency)
 }

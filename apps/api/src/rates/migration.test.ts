@@ -6,7 +6,8 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
 // Миграция 0035_exchange_rate (тикет crm-rates/01) на embedded PostgreSQL: применяется на чистую
 // базу, откатывается до 0034 и применяется снова. Роль приложения читает и пишет exchange_rate,
-// не удаляет из неё и не получает прав на другие таблицы сверх прежних.
+// не удаляет из неё и не получает прав на другие таблицы сверх прежних. Там же — 0098 (тикет
+// crm-build/40): курс любой валюты проектов.
 
 const BEFORE = '0034_note_history_text'
 const THIS = '0035_exchange_rate'
@@ -167,5 +168,40 @@ describe('миграция 0035_exchange_rate', () => {
       .execute()
     expect(rows).toEqual([{ currency: 'USD', rate: '41.300000' }])
     await expect(sql`delete from exchange_rate`.execute(app)).rejects.toThrow(/permission denied/)
+  })
+
+  it('0098: до неё — только EUR и USD, после — любая, кроме UAH; откат и возврат прежних курсов не меняют', async () => {
+    const PLN = { rate_date: '2026-11-27', currency: 'PLN', rate: 11.2 }
+    const insert = (values: { rate_date: string; currency: string; rate: number }) =>
+      db.insertInto('exchange_rate').values(values).execute()
+    const kept = () =>
+      sql`select * from exchange_rate where currency in ('EUR', 'USD') order by rate_date, currency`
+        .execute(db)
+        .then(({ rows }) => rows)
+    const all = async () =>
+      (await sql<{ n: number }>`select count(*)::int as n from exchange_rate`.execute(db)).rows[0]?.n
+    const migrate = async (to: string) =>
+      expect((await createMigrator(db).migrateTo(to)).error).toBeUndefined()
+
+    await migrate('0097_product_prices')
+    const before = await kept()
+    expect(before).toHaveLength(2)
+    await expect(insert(PLN)).rejects.toThrow(/exchange_rate_currency_check/)
+    await migrate('0098_exchange_rate_currencies')
+    expect(await kept()).toEqual(before)
+    // Ролью приложения: пишут задача и проверка при добавлении валюты.
+    await app.insertInto('exchange_rate').values(PLN).execute()
+    for (const currency of ['UAH', 'pln', 'EURO', '']) {
+      await expect(insert({ ...PLN, currency }), currency).rejects.toThrow(
+        /exchange_rate_currency_check/,
+      )
+    }
+    expect(await all()).toBe(3)
+    await migrate('0097_product_prices')
+    expect(await kept()).toEqual(before)
+    expect(await all()).toBe(2)
+    await expect(insert(PLN)).rejects.toThrow(/exchange_rate_currency_check/)
+    await migrate('0098_exchange_rate_currencies')
+    await insert(PLN)
   })
 })

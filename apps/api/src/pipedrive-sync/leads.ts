@@ -420,6 +420,14 @@ async function writeLead(
   const row = await leadRow(trx, pd.pipedriveId)
   const returns = comesBack(ctx, row, null, pd.updatedAt)
   if (row && !isNewer(pd.updatedAt, row.updated_at) && !returns) {
+    // Валюту версии добавили в список, а сделку правили в CRM позже: правка остаётся, проблемы больше
+    // нет (как у сделки, deals.ts).
+    if (
+      !sameTime(pd.updatedAt, row.updated_at) &&
+      (await projectCurrencies(trx)).has(pd.currency ?? row.currency)
+    ) {
+      issues.resolve.push(key(UNKNOWN_CURRENCY))
+    }
     // Та же версия, а организации в проекте раньше не было (PENDING_LINK) — досвязать, как у
     // сделки: только живой копии и только той же версией.
     if (

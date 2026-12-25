@@ -120,7 +120,7 @@ import {
   menuSearchOf,
   menuStateFromSearch,
 } from './list/list-selection.ts'
-import { UahTotal } from './list/uah-total.tsx'
+import { UahTotal, UnratedSums } from './list/uah-total.tsx'
 import { LostDialog } from './lost-dialog.tsx'
 import { useLostReasonRequired } from './lost-reason-required.ts'
 import { NewDealWindow } from './new-deal-dialog.tsx'
@@ -1689,6 +1689,7 @@ function StageColumn({
   const failed = !moreFailed && loadFailed(deals)
   const items = deals.data?.pages.flatMap((page) => page.items) ?? []
   const count = aggregate?.count ?? 0
+  const unrated = aggregate?.unrated
   const canLoadMore = deals.hasNextPage && items.length < COLUMN_LIMIT
   const rest = count - items.length
 
@@ -1742,14 +1743,22 @@ function StageColumn({
             <UahTotal
               sums={aggregate?.sums ?? {}}
               totalUah={aggregate?.totalUah}
+              unrated={unrated}
               rateDate={rateDate}
               compact
             />
           )}
-          {' · '}
+          {/* Все деньги — в валютах без курса: суммы стоят ниже, в этой строке — только число. */}
+          {unrated && aggregate?.totalUah === undefined ? null : ' · '}
           {/* Число — отдельным узлом: по нему e2e сверяет колонку со списком. */}
           <span className="kanban-col__count">{count}</span> {t('kanban.deals', { count })}
         </p>
+        {/* Своими строками и с переносом: сумма, которой нет в итоге, не прячется за «…». */}
+        {unrated && (
+          <p className="kanban-col__unrated">
+            <UnratedSums unrated={unrated} />
+          </p>
+        )}
       </header>
       <div className="kanban-col__cards">
         {deals.isPending ? (

@@ -141,13 +141,23 @@ describe.each(combos)(
       )
     })
 
-    it('formatMoney: знаков после запятой столько, сколько у валюты (тикет crm-build/38)', () => {
+    it('formatMoney: дробная часть видна у любой валюты, у целой суммы её нет (тикет crm-build/40)', () => {
       const digits = (amount: number, currency: string) =>
         /[.,](\d+)\D*$/.exec(format.formatMoney(amount, currency))?.[1] ?? ''
-      expect(digits(150.5, 'JPY')).toBe('')
-      expect(digits(1.5, 'KWD')).toBe('500')
-      expect(digits(2, 'KWD')).toBe('')
-      expect(digits(1.5, 'PLN')).toBe('50')
+      for (const currency of ['JPY', 'KWD', 'PLN']) {
+        expect(digits(150.5, currency), currency).toBe('50')
+        expect(digits(150, currency), currency).toBe('')
+      }
+      expect(digits(150.55, 'JPY')).toBe('55')
+    })
+
+    it('formatMoney: значком — только EUR, UAH и USD, остальные — кодом (тикет crm-build/40)', () => {
+      expect(format.formatMoney(5, 'USD')).toContain('$')
+      for (const currency of ['CAD', 'PLN', 'JPY']) {
+        const text = format.formatMoney(5, currency)
+        expect(text).toContain(currency)
+        expect(text).not.toMatch(/[$¥]/)
+      }
     })
 
     it('formatNumber: тысячи и дробная часть', () => {

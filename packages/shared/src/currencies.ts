@@ -35,8 +35,25 @@ export type CurrenciesErrorCode =
   | 'CURRENCY_DEFAULT'
   /** Архивную валюту по умолчанию не назначить. */
   | 'CURRENCY_ARCHIVED'
-  /** Добавлять валюты пока нельзя (до тикета crm-build/40). */
-  | 'CURRENCY_ADD_CLOSED'
+
+/**
+ * Что сделало добавление: `added` — валюта новая, `restored` — вернулась из архива, `exists` — уже
+ * действовала, ничего не изменилось.
+ */
+export type CurrencyAddOutcome = 'added' | 'restored' | 'exists'
+
+/**
+ * Есть ли у НБУ курс валюты: `published` — есть, `not_published` — НБУ ответил, что курса нет,
+ * `unavailable` — НБУ не ответил, и это неизвестно. Валюта добавляется в любом случае.
+ */
+export type CurrencyRateState = 'published' | 'not_published' | 'unavailable'
+
+/** Ответ `POST /api/v1/currencies`. */
+export interface AddedCurrency {
+  currency: ProjectCurrency
+  outcome: CurrencyAddOutcome
+  rate: CurrencyRateState
+}
 
 const CODE = /^[A-Z]{3}$/
 

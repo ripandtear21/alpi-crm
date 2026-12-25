@@ -288,8 +288,10 @@ export interface DealTotals {
   /** Все сделки фильтра, не только загруженная страница. */
   count: number
   sums: Partial<Record<CurrencyCode, number>>
-  /** Итог в гривнах по курсу НБУ на `rateDate`; нет — курсов нет. */
+  /** Итог в гривнах по курсу НБУ на `rateDate`; нет — курсов нет или вся сумма — в `unrated`. */
   totalUah?: number
+  /** Суммы в валютах без курса: в `totalUah` не входят (тикет crm-build/40). */
+  unrated?: Partial<Record<CurrencyCode, number>>
   /** Дата курса НБУ (ГГГГ-ММ-ДД); null — курсов нет. */
   rateDate: string | null
 }

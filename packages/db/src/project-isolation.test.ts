@@ -117,6 +117,7 @@ const migrationNames = [
   '0095_more_required_fields',
   '0096_project_currencies',
   '0097_product_prices',
+  '0098_exchange_rate_currencies',
 ]
 
 /**
@@ -515,6 +516,7 @@ describe('схема и изоляция проектов', () => {
         const down = await createMigrator(scratch).migrateTo('0021_webhook_events')
         expect(down.error).toBeUndefined()
         expect(down.results?.map((r) => [r.migrationName, r.direction, r.status])).toEqual([
+          ['0098_exchange_rate_currencies', 'Down', 'Success'],
           ['0097_product_prices', 'Down', 'Success'],
           ['0096_project_currencies', 'Down', 'Success'],
           ['0095_more_required_fields', 'Down', 'Success'],
@@ -675,6 +677,7 @@ describe('схема и изоляция проектов', () => {
           ['0095_more_required_fields', 'Success'],
           ['0096_project_currencies', 'Success'],
           ['0097_product_prices', 'Success'],
+          ['0098_exchange_rate_currencies', 'Success'],
         ])
       } finally {
         await scratch.destroy()
@@ -3601,6 +3604,7 @@ describe('схема и изоляция проектов', () => {
           ['0095_more_required_fields', 'Success'],
           ['0096_project_currencies', 'Success'],
           ['0097_product_prices', 'Success'],
+          ['0098_exchange_rate_currencies', 'Success'],
         ])
         const { rows } = await sql<{
           pipedrive_mirror: boolean

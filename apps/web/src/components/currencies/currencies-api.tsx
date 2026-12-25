@@ -1,4 +1,9 @@
-import { type CurrencyCode, type ProjectCurrency, STARTER_CURRENCIES } from '@alpi/shared'
+import {
+  type AddedCurrency,
+  type CurrencyCode,
+  type ProjectCurrency,
+  STARTER_CURRENCIES,
+} from '@alpi/shared'
 import { useQuery } from '@tanstack/react-query'
 import { type ComponentProps, createContext, type ReactNode, use, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -29,6 +34,8 @@ export type CurrencyChange = { archived: boolean } | { isDefault: true }
 export interface CurrenciesApi {
   /** Все валюты проекта по порядку, вместе с архивными. */
   list(projectId: string): Promise<ProjectCurrency[]>
+  /** Добавляет валюту или возвращает её из архива; ответ говорит, есть ли у НБУ курс. */
+  add(projectId: string, code: CurrencyCode): Promise<AddedCurrency>
   update(projectId: string, code: CurrencyCode, change: CurrencyChange): Promise<ProjectCurrency>
   /** Новый порядок всех валют (с архивными). */
   reorder(projectId: string, codes: CurrencyCode[]): Promise<ProjectCurrency[]>
@@ -61,6 +68,7 @@ export function createCurrenciesApi(
 
   return {
     list: (projectId) => json(send(projectId, 'GET', '?archived=true')),
+    add: (projectId, code) => json(send(projectId, 'POST', '', { code })),
     update: (projectId, code, change) => json(send(projectId, 'PUT', `/${code}`, change)),
     reorder: (projectId, codes) => json(send(projectId, 'PUT', '/order', { codes })),
     remove: async (projectId, code) => {

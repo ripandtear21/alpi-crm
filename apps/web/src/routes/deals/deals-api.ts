@@ -102,8 +102,13 @@ export interface StageAggregate {
   stageId: string
   count: number
   sums: Partial<Record<CurrencyCode, number>>
-  /** Итог в гривнах по курсу НБУ на `rateDate` (тикет crm-rates/02); нет — курсов нет. */
+  /**
+   * Итог в гривнах по курсу НБУ на `rateDate` (тикет crm-rates/02); нет — курсов нет или вся сумма —
+   * в `unrated`.
+   */
   totalUah?: number
+  /** Суммы в валютах без курса: в `totalUah` не входят (тикет crm-build/40). */
+  unrated?: Partial<Record<CurrencyCode, number>>
 }
 
 export interface PipelineAggregates {

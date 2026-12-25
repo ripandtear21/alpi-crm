@@ -1,4 +1,5 @@
-import type { IsoDate } from './dates.ts'
+import type { CurrencyCode } from '@alpi/shared'
+import { addDays, type IsoDate } from './dates.ts'
 
 // Загрузка официального курса НБУ (тикет crm-rates/01; .scratch/crm-rates/spec.md, «Модель»).
 // Адрес постоянный и не берётся из запроса или настроек — подменить его нельзя. Ответ НБУ —
@@ -6,7 +7,7 @@ import type { IsoDate } from './dates.ts'
 // нет, это не ошибка. Ошибка HTTP, таймаут и непонятный ответ — ошибка (задача повторится).
 // В тексте ошибки — валюта, дата и код ответа, без тела ответа.
 
-/** Валюты, курсы которых загружаются: других у сделок нет, UAH — всегда 1. */
+/** Валюты, чей курс загружается всегда. Остальные — из списков проектов (load.ts); UAH — всегда 1. */
 export const RATE_CURRENCIES = ['EUR', 'USD'] as const
 export type RateCurrency = (typeof RATE_CURRENCIES)[number]
 
@@ -17,7 +18,7 @@ export const NBU_TIMEOUT_MS = 10_000
 
 /** Курс одной валюты на дату: гривен за единицу, как публикует НБУ. */
 export interface NbuRate {
-  currency: RateCurrency
+  currency: CurrencyCode
   /** Дата курса из ответа (`exchangedate`). */
   rateDate: IsoDate
   rate: number
@@ -33,24 +34,48 @@ export interface FetchNbuRatesOptions {
 }
 
 /**
- * Курсы EUR и USD на дату `date`. Валюта, на которую НБУ ответил пустым массивом, в результат не
- * попадает. Ошибка HTTP, таймаут или непонятный ответ — исключение.
+ * Курсы валют `currencies` (по умолчанию EUR и USD) на дату `date`. Валюта, на которую НБУ ответил
+ * пустым массивом, в результат не попадает. Ошибка HTTP, таймаут или непонятный ответ — исключение.
  */
 export async function fetchNbuRates(
   date: IsoDate,
   options: FetchNbuRatesOptions,
+  currencies: readonly CurrencyCode[] = RATE_CURRENCIES,
 ): Promise<NbuRate[]> {
   const rates: NbuRate[] = []
-  for (const currency of RATE_CURRENCIES) {
+  for (const currency of currencies) {
     const rate = await fetchRate(currency, date, options)
     if (rate !== null) rates.push(rate)
   }
   return rates
 }
 
+/** За сколько дней до «сегодня» искать последний курс: выходные и праздники с запасом. */
+export const LATEST_RATE_DAYS = 10
+
+/**
+ * Последний курс `currency` на `today` или раньше, не старше LATEST_RATE_DAYS дней; null — НБУ его не
+ * публикует. На сегодня курса нет (выходной) — прежние дни спрашиваются разом. Любая ошибка НБУ —
+ * исключение: «курса нет» можно сказать, только когда НБУ ответил по каждому дню.
+ */
+export async function fetchLatestRate(
+  currency: CurrencyCode,
+  today: IsoDate,
+  options: FetchNbuRatesOptions,
+): Promise<NbuRate | null> {
+  const current = await fetchRate(currency, today, options)
+  if (current !== null) return current
+  const earlier = await Promise.all(
+    Array.from({ length: LATEST_RATE_DAYS }, (_, index) =>
+      fetchRate(currency, addDays(today, -index - 1), options),
+    ),
+  )
+  return earlier.find((rate) => rate !== null) ?? null
+}
+
 /** Курс одной валюты на дату; null — НБУ ответил пустым массивом. */
 async function fetchRate(
-  currency: RateCurrency,
+  currency: CurrencyCode,
   date: IsoDate,
   options: FetchNbuRatesOptions,
 ): Promise<NbuRate | null> {
@@ -91,7 +116,7 @@ export class NbuError extends Error {
 const NBU_DATE = /^(\d{2})\.(\d{2})\.(\d{4})$/
 
 /** Разбор `[{ rate, cc, exchangedate }]`; пустой массив — null. */
-function parseRate(body: unknown, currency: RateCurrency, what: string): NbuRate | null {
+function parseRate(body: unknown, currency: CurrencyCode, what: string): NbuRate | null {
   if (!Array.isArray(body) || body.length > 1) {
     throw new NbuError(`НБУ прислал непонятный ответ: ${what}`)
   }

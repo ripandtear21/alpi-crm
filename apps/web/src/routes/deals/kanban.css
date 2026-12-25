@@ -92,6 +92,16 @@
   white-space: nowrap;
 }
 
+/* «без курсу: 1 200 PLN» — по строке на валюту, без «…»: этих денег нет в итоге (тикет crm-build/40). */
+.kanban-col__unrated {
+  display: grid;
+  margin: 0;
+  color: var(--ink-2);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
 /*
  * Область карточек — до низа окна у каждой колонки (тикет crm-pipedrive-look/61): высота не меньше
  * предела прокрутки, поэтому низ доски ровный и у пустой, и у полной колонки. Фон один у всех

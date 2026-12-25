@@ -48,7 +48,7 @@ import {
   runSyncJob,
 } from '../pipedrive-sync/poll.ts'
 import { runReconcile } from '../pipedrive-sync/reconcile.ts'
-import { todayIn } from '../rates/dates.ts'
+import { NBU_TIMEZONE, todayIn } from '../rates/dates.ts'
 import { loadNbuRates } from '../rates/load.ts'
 import type { FileStorage } from '../storage/storage.ts'
 import { purgeTrash, type TrashRegistry } from '../trash/purge.ts'
@@ -100,8 +100,8 @@ import { purgeWebhookLog } from './webhook-purge.ts'
 // - duplicate-nightly — ежедневно: все пары дублей каждого проекта заново (duplicates/finder.ts).
 //   Надсмотрщик пишет только пары дублей.
 // - rates-nbu — дважды в день: курсы НБУ по датам (rates/load.ts, тикет crm-rates/01), от
-//   последней загруженной даты до завтра. Общий справочник, без withProject; сбой НБУ — ошибка
-//   задачи, pg-boss повторяет.
+//   последней загруженной даты до завтра: EUR, USD и валюты из списков проектов (каждый список — в
+//   withProject). Сами курсы — общий справочник; сбой НБУ — ошибка задачи, pg-boss повторяет.
 // - task-reminders — каждую минуту: напоминания о задачах в колокольчик
 //   (notifications/reminders.ts, тикет crm-tasks/11), проекты по одному, каждый в withProject; там же —
 //   утреннее, о задачах дня без времени (тикет crm-tasks/18);
@@ -343,7 +343,8 @@ export async function startJobs(options: JobsOptions): Promise<Jobs> {
   })
   // Очереди событий: рассылку ставит запись события (events/emit.ts), доставки — рассылка и
   // ручной повтор. Очередь поиска дублей ставят изменения контактов, приём и слияние.
-  // До 64 запросов по 10 с в первый запуск (32 даты × 2 валюты) — полчаса с запасом.
+  // Первый запуск — 64 запроса EUR и USD (32 даты × 2 валюты) и до 32 на каждую другую валюту списков
+  // проектов; запрос — до 10 с, но не ответивший прекращает свою валюту. Полчаса — с запасом.
   await boss.createQueue(QUEUES.ratesNbu, {
     retryLimit: 3,
     retryDelay: 15 * 60,
@@ -477,7 +478,7 @@ export async function startJobs(options: JobsOptions): Promise<Jobs> {
     for (const job of batch) {
       await loadNbuRates(options.db, {
         fetch: ratesFetch,
-        today: todayIn(TIMEZONE),
+        today: todayIn(NBU_TIMEZONE),
         signal: job.signal,
       })
     }

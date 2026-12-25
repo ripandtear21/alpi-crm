@@ -1,4 +1,4 @@
-import type { ProjectCurrency } from '@alpi/shared'
+import { type CurrencyRateState, isCurrencyCode, type ProjectCurrency } from '@alpi/shared'
 import { type CurrenciesApi, CurrenciesApiError } from './currencies-api.tsx'
 
 // Подставной клиент валют для тестов (тикет crm-build/38): список в памяти, отказы — как у сервера в
@@ -16,6 +16,8 @@ export interface FakeCurrenciesApi extends CurrenciesApi {
   /** Изменения, которые ушли, по порядку. */
   calls: unknown[][]
   failNext: CurrenciesApiError | null
+  /** Что НБУ «ответит» о курсе добавленной валюты. */
+  rate: CurrencyRateState
 }
 
 export function fakeCurrenciesApi(currencies: ProjectCurrency[]): FakeCurrenciesApi {
@@ -36,7 +38,21 @@ export function fakeCurrenciesApi(currencies: ProjectCurrency[]): FakeCurrencies
     currencies,
     calls: [],
     failNext: null,
+    rate: 'published',
     list: async () => sorted(),
+    add: (_projectId, code) =>
+      change(['add', code], () => {
+        if (!isCurrencyCode(code)) throw new CurrenciesApiError(400, 'INVALID_INPUT')
+        const known = api.currencies.find((currency) => currency.code === code)
+        if (!known) {
+          const currency = projectCurrency({ code, position: api.currencies.length + 1 })
+          api.currencies.push(currency)
+          return { currency, outcome: 'added' as const, rate: api.rate }
+        }
+        const outcome = known.archivedAt === null ? ('exists' as const) : ('restored' as const)
+        known.archivedAt = null
+        return { currency: known, outcome, rate: api.rate }
+      }),
     update: (_projectId, code, next) =>
       change(['update', code, next], () => {
         const found = find(code)
