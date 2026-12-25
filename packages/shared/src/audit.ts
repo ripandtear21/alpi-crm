@@ -203,6 +203,8 @@ export const SYSTEM_AUDIT_ACTIONS = [
   'auth.two_factor_enabled',
   'auth.two_factor_disabled',
   'auth.backup_codes_regenerated',
+  /** Вход владельца системы сброшен командой на сервере (тикет crm-build/37); автора нет. */
+  'auth.owner_sign_in_reset',
   /** Действия владельца системы с учётными записями (плагин admin). */
   'admin.user_created',
   'admin.role_set',

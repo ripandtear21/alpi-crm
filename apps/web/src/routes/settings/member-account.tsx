@@ -11,7 +11,7 @@ import { RolesApiError } from './roles-api.ts'
 // не пропадает. Запрос — сразу, не через useMutation: без сети тот отложил бы сброс до её появления.
 
 interface AccountDialogProps {
-  member: MemberSummary
+  member: Pick<MemberSummary, 'name' | 'email'>
   errorText: (error: unknown) => string
   onClose: () => void
 }
@@ -140,7 +140,7 @@ export function ResetSignInDialog({
 
 /**
  * Имя и email; поле кода появляется, когда email другой. Без права менять вход (`emailEditable`) —
- * только имя.
+ * только имя. Своё имя в личных настройках — это же окно (тикет crm-build/37).
  */
 export function MemberProfileDialog({
   member,
@@ -167,7 +167,7 @@ export function MemberProfileDialog({
         name: initial.name || initial.email,
       })}
       submit={t('members.account.save')}
-      disabled={!newName && !newEmail}
+      disabled={name.trim() === '' || (!newName && !newEmail)}
       errorText={(error) =>
         error instanceof RolesApiError && error.code === 'EMAIL_TAKEN'
           ? t('members.account.emailTaken')

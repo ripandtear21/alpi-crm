@@ -739,8 +739,8 @@ const profileRoute = createRoute({
   getParentRoute: () => projectRoute,
   path: 'profile',
   component: function ProfileRoute() {
-    const { session } = profileRoute.useRouteContext()
-    return <ProfilePage user={session.user} />
+    const { session, members } = profileRoute.useRouteContext()
+    return <ProfilePage user={session.user} members={members} />
   },
 })
 

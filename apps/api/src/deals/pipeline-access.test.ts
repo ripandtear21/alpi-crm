@@ -71,6 +71,7 @@ const NO_DEALS = new Set([
   'POST /members/:userId/enable',
   'POST /members/:userId/temporary-password',
   'POST /members/:userId/reset-sign-in',
+  'PATCH /members/me',
   'PATCH /members/:userId',
   'GET /teams',
   'POST /teams',
