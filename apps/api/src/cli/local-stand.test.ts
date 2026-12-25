@@ -1,12 +1,14 @@
 import { type ChildProcess, execFileSync, spawn } from 'node:child_process'
 import {
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
   realpathSync,
   rmSync,
   statSync,
+  writeFileSync,
 } from 'node:fs'
 import { request } from 'node:http'
 import { connect } from 'node:net'
@@ -16,7 +18,7 @@ import { fileURLToPath } from 'node:url'
 import { createDb, type Database } from '@alpi/db'
 import { PROJECT_HEADER, type ProjectSummary } from '@alpi/shared'
 import { type Kysely, sql } from 'kysely'
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { DEALS, fakeLoadPipedrive, LOAD_TOKEN } from '../pipedrive-sync/load-fake.ts'
 import { fakePipedrive } from '../pipedrive-sync/probe-fake.ts'
 import { totp } from '../testing/totp.ts'
@@ -26,7 +28,9 @@ import { runInTerminal, slowPs } from './testing/terminal.ts'
 
 // Локальный стенд (тикет crm-pipedrive-sync/30) целиком: настоящие процессы `pnpm stand up`
 // (база, API, клиент) во временной папке, команды стенда и поддельный Pipedrive. Тесты идут по
-// порядку и продолжают состояние одного стенда. Клиент не собирается (--no-build).
+// порядку и продолжают состояние одного стенда. Клиент не собирается (--no-build); сборку проверяет
+// последний раздел. Он в этом же файле, потому что порт стенда постоянный: файлы Vitest идут
+// одновременно, и второй стенд занял бы порт первого.
 
 // На Windows стенд отказывается работать (local-stand.ts): прав 0700 и ps там нет.
 const onPosix = describe.skipIf(process.platform === 'win32')
@@ -501,4 +505,115 @@ onPosix('остановка, повторный запуск и удаление
       expect(wrong.text).toContain('pnpm stand up')
     }
   })
+})
+
+// Тикет crm-pipedrive-sync/47: настоящий Vite, но страницы маленькие, во временной папке — apps/web
+// тест не трогает. Стенд прежних разделов к этому времени удалён.
+onPosix('up со сборкой страниц', () => {
+  const STAND = new URL('./local-stand.ts', import.meta.url).href
+  const UP = `
+    const { runLocalStand } = await import(${JSON.stringify(STAND)})
+    const env = process.env
+    process.exitCode = await runLocalStand(['up'], { env, webRoot: env.TEST_WEB_ROOT })
+  `
+  let started: { root: string; child: ChildProcess; code: Promise<number | null> } | undefined
+
+  // И после упавшего теста: внутри папки — база, а уборка брошенных баз тестов её не узнаёт.
+  afterEach(async () => {
+    if (!started) return
+    const { root, child, code } = started
+    started = undefined
+    child.kill('SIGINT')
+    // Вывод закрыт — завершились и сборка, и стенд: они пишут в те же каналы.
+    await code
+    const database = join(root, 'stand', 'data', 'postmaster.pid')
+    if (existsSync(database)) throw new Error(`база не остановлена, папка оставлена: ${root}`)
+    rmSync(root, { recursive: true, force: true })
+  })
+
+  /**
+   * Стенд со страницей, у которой такой скрипт; `onBuild` выполняет сама сборка. `code` — код
+   * выхода, когда весь вывод получен.
+   */
+  function upWithPage(script: string, onBuild = '') {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'stand-build-')))
+    const web = join(root, 'web')
+    const bin = join(root, 'bin')
+    mkdirSync(web)
+    mkdirSync(bin)
+    writeFileSync(join(web, 'index.html'), '<script type="module" src="/main.js"></script>\n')
+    writeFileSync(join(web, 'main.js'), script)
+    // Сборка сама записывает своё окружение.
+    writeFileSync(
+      join(web, 'vite.config.mjs'),
+      `import { writeFileSync } from 'node:fs'
+writeFileSync('env.json', JSON.stringify(process.env))
+${onBuild}
+export default {}
+`,
+    )
+    // Вместо pnpm — отметка о запуске: стенду он не нужен.
+    const pnpm = `#!/bin/sh\ntouch '${root}/pnpm-called'\nexit 1\n`
+    writeFileSync(join(bin, 'pnpm'), pnpm, { mode: 0o755 })
+    const child = spawn(process.execPath, ['--input-type=module', '-e', UP], {
+      env: {
+        ...env,
+        PNPM_HOME: join(root, 'net-takoi-papki'),
+        TMPDIR: tmpdir(),
+        PATH: `${bin}:${process.env.PATH}`,
+        ALPI_STAND_DIR: join(root, 'stand'),
+        TEST_WEB_ROOT: web,
+      },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    })
+    const code = new Promise<number | null>((resolve) => child.once('close', resolve))
+    started = { root, child, code }
+    const screen = { out: '', err: '' }
+    const opened = new Promise<'открыта'>((resolve) => {
+      child.stdout.on('data', (chunk: Buffer) => {
+        screen.out += chunk
+        if (screen.out.includes('CRM открыта: ')) resolve('открыта')
+      })
+    })
+    child.stderr.on('data', (chunk: Buffer) => {
+      screen.err += chunk
+    })
+    return { root, child, screen, code, opened }
+  }
+
+  it('страницы не собрались — ошибка сборки на экране, код 1, стенд не запущен', async () => {
+    const { root, screen, code } = upWithPage("import './net-takogo-faila.js'\n")
+    expect(await code).toBe(1)
+    const [error, after] = screen.err.split('Страницы CRM не собрались: ошибка выше\n')
+    expect(error).toContain('net-takogo-faila.js')
+    expect(after).toBe('')
+    expect(screen.out).toBe('Собираю страницы CRM…\n')
+    expect(existsSync(join(root, 'stand', 'run.json'))).toBe(false)
+    expect(existsSync(join(root, 'stand', 'data', 'PG_VERSION'))).toBe(false)
+    expect(existsSync(join(root, 'pnpm-called'))).toBe(false)
+  })
+
+  it('сборку убил сигнал — он назван, стенд не запущен', async () => {
+    const { root, screen, code } = upWithPage('', "process.kill(process.pid, 'SIGKILL')")
+    expect(await code).toBe(1)
+    expect(screen.err).toBe('Страницы CRM не собрались: сборку остановил сигнал SIGKILL\n')
+    expect(screen.out).toBe('Собираю страницы CRM…\n')
+    expect(existsSync(join(root, 'stand', 'data', 'PG_VERSION'))).toBe(false)
+  })
+
+  it('собрались — без лишнего вывода, без pnpm и без переменных терминала', async () => {
+    const { root, child, screen, code, opened } = upWithPage("console.log('страница')\n")
+    expect(await Promise.race([opened, code]), screen.err).toBe('открыта')
+    expect(screen.out).toMatch(/^Собираю страницы CRM…\nПоднимаю базу…\n/)
+    expect(screen.err).toBe('')
+    expect(existsSync(join(root, 'web', 'dist', 'index.html'))).toBe(true)
+    expect(existsSync(join(root, 'pnpm-called'))).toBe(false)
+    const seen = JSON.parse(readFileSync(join(root, 'web', 'env.json'), 'utf8'))
+    expect(seen).toHaveProperty('PATH')
+    for (const name of ['PIPEDRIVE_API_TOKEN', 'WEBHOOK_SECRET_KEY', 'DATABASE_URL', 'PNPM_HOME']) {
+      expect(seen).not.toHaveProperty(name)
+    }
+    child.kill('SIGINT')
+    expect(await code).toBe(0)
+  }, 120_000)
 })
