@@ -1,4 +1,4 @@
-import type { BulkJobProgress } from '@alpi/shared'
+import type { BulkJobProgress, TransferKind } from '@alpi/shared'
 import { Hono } from 'hono'
 import { recordInRequest } from '../audit/record.ts'
 import { type BulkDeps, type BulkJobSummary, COLUMNS, summary } from '../bulk/routes.ts'
@@ -17,9 +17,11 @@ import {
 // Передача записей участника (тикет crm-build/28; прежде — только открытых сделок, crm-deals/09):
 // `POST /v1/members/:userId/transfer` (снаружи — /api/v1/...), тело — MemberTransferRequest: какие
 // виды записей и кому (одному, нескольким поровну или без ответственного). Участник может быть уже
-// отключён. Право — «користувачі та ролі: змінювати», как у отключения, и право на записи каждого
-// выбранного вида. Передачу выполняет массовая операция (transfer-records.ts): здесь — проверки,
-// строка bulk_job, запись в журнал опасных действий и постановка в очередь, одной транзакцией.
+// отключён. Закрытые сделки и выполненные задачи уходят, только если их назвал `closedKinds` (тикет
+// crm-build/36). Право — «користувачі та ролі: змінювати», как у отключения, и право на записи каждого
+// выбранного вида, открытые они или закрытые. Передачу выполняет массовая операция
+// (transfer-records.ts): здесь — проверки, строка bulk_job, запись в журнал опасных действий и
+// постановка в очередь, одной транзакцией.
 //
 // Отдельный маршрут, а не POST /v1/bulk-jobs: права другие, а получатель проверяется до запуска
 // (422), а не только по записи в журнале ошибок.
@@ -45,7 +47,7 @@ export function memberTransferRoutes({ actions, enqueue }: BulkDeps) {
       const input = typeof body === 'object' && body !== null ? body : {}
       const params = readMemberTransfer({ ...input, fromUserId: c.req.param('userId') })
       if (typeof params === 'string') return fail(400, 'INVALID_MEMBER', { path: params })
-      const { fromUserId, kinds, toUserIds } = params
+      const { fromUserId, kinds, closedKinds, toUserIds } = params
 
       const db = c.var.db
       // Участник текущего проекта, в том числе отключённый.
@@ -62,7 +64,7 @@ export function memberTransferRoutes({ actions, enqueue }: BulkDeps) {
         PROJECT_TEAMS,
         permissions.pipelines,
       )
-      const denied = kinds.find(
+      const denied = [...kinds, ...closedKinds].find(
         (kind) =>
           !mayTransfer({ permissions, viewer }, kind, toUserIds) ||
           (kind === 'deals' && !personInScope(fromUserId, permissions.scopes.deals.write, viewer)),
@@ -78,8 +80,15 @@ export function memberTransferRoutes({ actions, enqueue }: BulkDeps) {
         if (recipients.length < toUserIds.length) return fail(422, 'OWNER_NOT_MEMBER')
       }
 
-      const recordsOf = await memberRecords(db, { permissions, viewer }, fromUserId)
-      const records = recordsOf(fromUserId)
+      const numbers = async (of: readonly TransferKind[], closed: boolean) => {
+        const counted = await memberRecords(
+          db,
+          { permissions, viewer },
+          { userId: fromUserId, closed },
+        )
+        const records = counted(fromUserId)
+        return Object.fromEntries(of.map((kind) => [kind, records[kind]]))
+      }
       const row = await db
         .insertInto('bulk_job')
         .values({
@@ -100,7 +109,8 @@ export function memberTransferRoutes({ actions, enqueue }: BulkDeps) {
           selection: 'filter',
           fromUserId,
           toUserIds,
-          records: Object.fromEntries(kinds.map((kind) => [kind, records[kind]])),
+          records: await numbers(kinds, false),
+          ...(closedKinds.length > 0 ? { closedRecords: await numbers(closedKinds, true) } : {}),
         },
       })
       // В той же транзакции: откатился запуск — задачи в очереди нет, и наоборот.

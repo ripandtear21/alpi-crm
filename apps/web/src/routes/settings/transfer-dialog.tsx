@@ -1,8 +1,11 @@
 import {
   type BulkJobProgress,
+  CLOSED_TRANSFER_KINDS,
+  type ClosedTransferKind,
   type MemberListEntry,
   type MemberRecords,
   type MemberSummary,
+  type MemberTransferRequest,
   type TeamSummary,
   TRANSFER_KINDS,
   type TransferKind,
@@ -26,6 +29,9 @@ import type { MembersApi } from './members-api.ts'
 // передача идёт на сервере, а её ход открывается по `transferJobId` списка участников. Права и
 // охват проверяет API; окно показывает его отказ текстом.
 //
+// Закрытые сделки и выполненные задачи — одной отдельной галочкой с их числом (тикет crm-build/36);
+// она снята: без неё они остаются за участником.
+//
 // Участник вёл команду и отключён — вверху окна выбор нового тимлида, для каждой его команды свой
 // (тикет crm-build/30). Под ним — действующие ключи API отключённого (member-keys.tsx, тикет
 // crm-build/29): передача от них не зависит.
@@ -43,6 +49,15 @@ const POLL_MS = 1000
 /** Сколько записей всех видов. */
 export const recordsTotal = (records: MemberRecords | undefined): number =>
   TRANSFER_KINDS.reduce((sum, kind) => sum + (records?.[kind] ?? 0), 0)
+
+/** Какое закрытое числится за участником — из видов, которые роль вправе передавать. */
+export const closedKindsOf = (
+  member: MemberListEntry,
+  kinds: readonly TransferKind[],
+): ClosedTransferKind[] =>
+  CLOSED_TRANSFER_KINDS.filter(
+    (kind) => kinds.includes(kind) && (member.closedRecords?.[kind] ?? 0) > 0,
+  )
 
 type Step =
   | { kind: 'choose' }
@@ -121,6 +136,8 @@ export function TransferDialog({
   const undoable =
     canUndo && transferred && progress !== undefined && progress.processed > progress.failed
   const held = kinds.filter((kind) => (member.records?.[kind] ?? 0) > 0)
+  const closed = closedKindsOf(member, kinds)
+  const anything = held.length + closed.length > 0
   const others = members.filter((m) => !m.disabled && m.userId !== member.userId)
   return (
     <Dialog
@@ -146,10 +163,11 @@ export function TransferDialog({
       {member.disabled && keys}
 
       {step.kind === 'choose' &&
-        (held.length > 0 ? (
+        (anything ? (
           <TransferForm
-            records={member.records}
+            member={member}
             kinds={held}
+            closedKinds={closed}
             recipients={others}
             errorText={errorText}
             onSubmit={async (input) => {
@@ -173,7 +191,7 @@ export function TransferDialog({
           {!transferred && !job.isError && (
             <p className="members__hint">{t('members.transfer.background')}</p>
           )}
-          {transferred && held.length > 0 && (
+          {transferred && anything && (
             <Button size="sm" type="button" onClick={() => setStep({ kind: 'choose' })}>
               {t('members.transfer.more')}
             </Button>
@@ -196,22 +214,26 @@ export function TransferDialog({
 
 /** Какие записи и кому. */
 function TransferForm({
-  records,
+  member,
   kinds,
+  closedKinds,
   recipients,
   errorText,
   onSubmit,
 }: {
-  records: MemberRecords | undefined
+  member: MemberListEntry
   /** Виды, которых у участника больше нуля. */
   kinds: readonly TransferKind[]
+  /** То же о закрытых сделках и выполненных задачах. */
+  closedKinds: readonly ClosedTransferKind[]
   recipients: MemberSummary[]
   errorText: (error: unknown) => string
-  onSubmit: (input: { kinds: TransferKind[]; toUserIds: string[] }) => Promise<void>
+  onSubmit: (input: MemberTransferRequest) => Promise<void>
 }) {
   const { t } = useTranslation('settings')
   const formId = useId()
   const [skipped, setSkipped] = useState<readonly TransferKind[]>([])
+  const [withClosed, setWithClosed] = useState(false)
   const [toQueue, setToQueue] = useState(false)
   const [people, setPeople] = useState<readonly string[]>([])
   const [message, setMessage] = useState<string | null>(null)
@@ -220,11 +242,13 @@ function TransferForm({
   // Задачи без ответственного не бывает: в очередь она не уходит.
   const allowed = (kind: TransferKind) => !(toQueue && kind === 'tasks')
   const chosen = kinds.filter((kind) => allowed(kind) && !skipped.includes(kind))
+  const closedAllowed = closedKinds.filter(allowed)
+  const chosenClosed = withClosed ? closedAllowed : []
   // Получателя могли отключить, пока окно открыто.
   const toUserIds = toQueue
     ? []
     : recipients.flatMap((m) => (people.includes(m.userId) ? [m.userId] : []))
-  const ready = chosen.length > 0 && (toQueue || toUserIds.length > 0)
+  const ready = chosen.length + chosenClosed.length > 0 && (toQueue || toUserIds.length > 0)
 
   async function submit(event: FormEvent) {
     event.preventDefault()
@@ -232,7 +256,11 @@ function TransferForm({
     setMessage(null)
     setPending(true)
     try {
-      await onSubmit({ kinds: chosen, toUserIds })
+      await onSubmit({
+        kinds: chosen,
+        ...(chosenClosed.length > 0 ? { closedKinds: chosenClosed } : {}),
+        toUserIds,
+      })
     } catch (error) {
       setMessage(errorText(error))
       setPending(false)
@@ -241,13 +269,12 @@ function TransferForm({
 
   return (
     <form className="transfer-dialog__form" onSubmit={submit}>
-      <p className="members__hint">{t('members.transfer.hint')}</p>
       <fieldset disabled={pending}>
         <legend>{t('members.transfer.what')}</legend>
         {kinds.map((kind) => (
           <Checkbox
             key={kind}
-            label={t(`members.transfer.kinds.${kind}`, { number: records?.[kind] ?? 0 })}
+            label={t(`members.transfer.kinds.${kind}`, { number: member.records?.[kind] ?? 0 })}
             checked={chosen.includes(kind)}
             disabled={!allowed(kind)}
             onChange={(event) =>
@@ -257,7 +284,30 @@ function TransferForm({
             }
           />
         ))}
-        {toQueue && kinds.includes('tasks') && (
+        {closedKinds.length > 0 && (
+          <>
+            <Checkbox
+              label={t('members.transfer.closed.label', {
+                // Без ответственного задачи не уходят — и в числе их нет.
+                list: (closedAllowed.length > 0 ? closedAllowed : closedKinds)
+                  .map((kind) =>
+                    t(`members.transfer.closed.${kind}`, {
+                      number: member.closedRecords?.[kind] ?? 0,
+                    }),
+                  )
+                  .join(', '),
+              })}
+              aria-describedby={`${formId}-closed`}
+              checked={chosenClosed.length > 0}
+              disabled={closedAllowed.length === 0}
+              onChange={(event) => setWithClosed(event.target.checked)}
+            />
+            <p className="members__hint" id={`${formId}-closed`}>
+              {t('members.transfer.closed.hint')}
+            </p>
+          </>
+        )}
+        {toQueue && [...kinds, ...closedKinds].includes('tasks') && (
           <p className="members__hint">{t('members.transfer.tasksNeedOwner')}</p>
         )}
       </fieldset>

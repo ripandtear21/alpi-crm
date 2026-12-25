@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import {
   fullPermissions,
   type IntakeSourceWithKey,
+  type MemberListEntry,
   type PipelineAccess,
   ROLE_TEMPLATES,
   type RolePermissions,
@@ -565,6 +566,57 @@ describe('доступ роли к воронкам: настройка и де�
     expect([job.total, job.failed]).toEqual([1, 0])
     expect((await dealRow(visible)).owner_id).toBe(manager.id)
     expect((await dealRow(hidden)).owner_id).toBe(leaving.id)
+  })
+
+  it('передача закрытых сделок и выполненных задач (тикет crm-build/36): чужая воронка не видна и не тронута', async () => {
+    const leaving = await h.signIn()
+    await join(leaving, project, { ...managerPermissions(), pipelines: [open.id] })
+    const wonIn = (pipelineId: string, ownerId = leaving.id) =>
+      dealOf(pipelineId, { ownerId, status: 'won' })
+    const doneOf = async (dealId: string | null) => {
+      const { id } = await make('/v1/tasks', {
+        typeId: taskType,
+        subject: 'Рахунок',
+        ownerId: leaving.id,
+        startDate: '2026-01-10',
+        ...(dealId === null ? {} : { dealId }),
+      })
+      await json(call(admin, 'POST', `/v1/tasks/${id}/complete`, {}))
+      return id
+    }
+    const [visible, hidden] = [await wonIn(open.id), await wonIn(closed.id)]
+    const tasks = {
+      moved: [await doneOf(visible), await doneOf(null)],
+      // Сделка другого человека в той же воронке — задача её называла бы.
+      kept: [await doneOf(hidden), await doneOf(await wonIn(closed.id, manager.id))],
+    }
+    const numbers = async (user: SignedInUser) =>
+      (
+        await json<MemberListEntry[]>(call(user, 'GET', '/members?include=records'))
+      ).find((member) => member.userId === leaving.id)?.closedRecords
+    expect(await numbers(admin)).toEqual({ deals: 2, tasks: 4 })
+    expect(await numbers(chief)).toEqual({ deals: 1, tasks: 2 })
+
+    const started = await json<{ id: string }>(
+      chief.call(bulk.app, 'POST', `/v1/members/${leaving.id}/transfer`, {
+        project,
+        body: { kinds: [], closedKinds: ['deals', 'tasks'], toUserIds: [manager.id] },
+      }),
+      202,
+    )
+    await bulk.run(started.id)
+    expect(await json(call(chief, 'GET', `/v1/bulk-jobs/${started.id}`))).toMatchObject({
+      total: 3,
+      failed: 0,
+    })
+    expect((await dealRow(visible)).owner_id).toBe(manager.id)
+    expect((await dealRow(hidden)).owner_id).toBe(leaving.id)
+    const ownersOf = async (ids: string[]) =>
+      (await h.owner.selectFrom('task').select('owner_id').where('id', 'in', ids).execute()).map(
+        (task) => task.owner_id,
+      )
+    expect(await ownersOf(tasks.moved)).toEqual([manager.id, manager.id])
+    expect(await ownersOf(tasks.kept)).toEqual([leaving.id, leaving.id])
   })
 
   it('задача закрытой сделки видна исполнителю без сделки; правка связь не стирает', async () => {
