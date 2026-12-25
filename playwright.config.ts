@@ -19,6 +19,9 @@ export default defineConfig({
   use: {
     ...devices['Desktop Chrome'],
     locale: 'uk-UA',
+    // Пояс браузера — пояс проекта seed: иначе CRM предлагает сменить часовой пояс, а введённое
+    // время понимает иначе, чем ждут сценарии (тикет crm-build/35).
+    timezoneId: 'Europe/Kyiv',
     trace: 'retain-on-failure',
     screenshot: 'only-on-failure',
   },
@@ -75,7 +78,7 @@ export default defineConfig({
       // в календаре, колокольчик. Свой стенд и своя база; пояс браузера — пояс проекта seed.
       name: 'crm-tasks',
       testMatch: 'crm-tasks-acceptance.spec.ts',
-      use: { viewport: { width: 1440, height: 900 }, timezoneId: 'Europe/Kyiv' },
+      use: { viewport: { width: 1440, height: 900 } },
     },
     {
       // Экраны сценария приёмки crm-filters (тикет crm-filters/11): меню «Фільтр» с вкладками и
@@ -86,7 +89,7 @@ export default defineConfig({
       // падении — общие настройки `use` выше.
       name: 'crm-filters',
       testMatch: 'crm-filters-acceptance.spec.ts',
-      use: { viewport: { width: 1440, height: 900 }, timezoneId: 'Europe/Kyiv' },
+      use: { viewport: { width: 1440, height: 900 } },
     },
     {
       // Быстрое добавление «+» в шапке (тикет crm-pipedrive-look/21): на экране «Задачі» P —
@@ -98,6 +101,13 @@ export default defineConfig({
       use: { viewport: { width: 1440, height: 900 } },
     },
     {
+      // Свой часовой пояс (тикет crm-build/35): компьютер менеджера — в Нью-Йорке, проект — в
+      // Киеве. Общий стенд e2e/global-setup.ts; свой менеджер и задачи 2031 года — с основным
+      // сценарием не пересекается. Пояса вкладок задаёт сам сценарий.
+      name: 'personal-time-zone',
+      testMatch: 'personal-time-zone.spec.ts',
+    },
+    {
       // Экраны сценария приёмки crm-pipedrive-look (тикет crm-pipedrive-look/38) менеджером без
       // прав администратора: вход и меню, личные настройки форматов, канбан и боковая панель,
       // «Програно», закреплённые и форматированные заметки, «+» и клавиши, правка суммы в
@@ -105,7 +115,7 @@ export default defineConfig({
       // пояс проекта seed.
       name: 'crm-pipedrive-look',
       testMatch: 'crm-pipedrive-look-acceptance.spec.ts',
-      use: { viewport: { width: 1440, height: 900 }, timezoneId: 'Europe/Kyiv' },
+      use: { viewport: { width: 1440, height: 900 } },
     },
     {
       // Основной сценарий приёмки на общем стенде e2e/global-setup.ts.
