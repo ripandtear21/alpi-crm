@@ -67,9 +67,10 @@ import type { SyncedUser } from './users.ts'
 //   проекте зеркала, где эта копия есть (несколько — ALPI, chooseProject); первая ссылка решает,
 //   как у заметок: её копии нет — отказ PENDING_LINK, повтор следующим запуском. Файл без них, но
 //   с заметкой (`note_id`) — к записи заметки. Только задача (`activity_id`) — к самой задаче (тикет
-//   46), её копии нет — тот же отказ. Только товар — не переносится (`no_record`).
-// - Прежний код файлы одной задачи пропускал и помечал `no_target`. Новый так не помечает: каждый
-//   помеченный запрашивается по id ещё один раз (runFiles) и получает задачу или новый исход.
+//   46), её копии нет — тот же отказ. Только товар — не переносится (`no_target`).
+// - Прежний код и файлы одной задачи помечал `no_target`. Каждый помеченный запрашивается по id ещё один
+//   раз (runFiles); проверенные этим кодом помнит `checked`. Прежний код этого поля не знает и теряет
+//   его, а отметки понимает: после возврата на него и обратно неперенесённые файлы спросят снова.
 // - Путь на диске — только ключ хранилища `<id проекта>/<id файла CRM>` (objectKey); имя из
 //   Pipedrive в путь не попадает.
 // - Скачивание — только `GET /v1/files/{id}/download` клиентом с токеном в заголовке (client.ts:
@@ -653,7 +654,7 @@ async function writeFile(
 
 /**
  * Исход переноса файла: `downloaded` — скачан и записан; `link` — строка-ссылка или запись-ссылка; `exists` — уже
- * перенесён; `no_record` — не к чему привязать; `deleted` — удалён в Pipedrive; `not_found` —
+ * перенесён; `no_target` — не к чему привязать; `deleted` — удалён в Pipedrive; `not_found` —
  * Pipedrive его больше не отдаёт; `no_mirror` — проект вышел из зеркала; `not_note_file` —
  * картинка заметки указывает на чужой файл (belongsToNote), не переносится.
  */
@@ -661,20 +662,17 @@ export type FileOutcome =
   | 'downloaded'
   | 'link'
   | 'exists'
-  | 'no_record'
+  | 'no_target'
   | 'deleted'
   | 'not_found'
   | 'no_mirror'
   | 'not_note_file'
 
 /** Исходы без переноса, после которых файл не повторяется (FilesState.settled). */
-type SettledOutcome = Extract<FileOutcome, 'deleted' | 'not_found' | 'no_record'>
-
-/** Исход прежнего кода: файл только задачи или товара. Такие запрашиваются снова один раз (runFiles). */
-const OLD_NO_TARGET = 'no_target'
+type SettledOutcome = Extract<FileOutcome, 'deleted' | 'not_found' | 'no_target'>
 
 const isSettled = (outcome: FileOutcome): outcome is SettledOutcome =>
-  outcome === 'deleted' || outcome === 'not_found' || outcome === 'no_record'
+  outcome === 'deleted' || outcome === 'not_found' || outcome === 'no_target'
 
 /**
  * Перенос файла `pd` к записи `target`: внешний — строка-ссылка, больше предела или пустой —
@@ -898,13 +896,17 @@ export interface FilesState {
   spent: number
   /**
    * Файлы, пройденные без переноса и без отказа (id → исход): удалены в Pipedrive (`deleted`),
-   * Pipedrive их больше не отдаёт (`not_found`), не к чему привязать — только товар (`no_record`;
-   * запись, ушедшая в корзину за время скачивания, — отказ PENDING_LINK, не сюда). `no_target` —
-   * исход прежнего кода, ждёт повторного запроса. Входят в `done`; картинки заметок `deleted` и
-   * `not_found` больше не запрашиваются. Перенос файла позже (восстановлен в Pipedrive) снимает его
-   * отсюда.
+   * Pipedrive их больше не отдаёт (`not_found`), не к чему привязать — только товар (`no_target`;
+   * запись, ушедшая в корзину за время скачивания, — отказ PENDING_LINK, не сюда). Входят в `done`;
+   * картинки заметок `deleted` и `not_found` больше не запрашиваются. Перенос файла позже
+   * (восстановлен в Pipedrive) снимает его отсюда.
    */
-  settled: Record<string, SettledOutcome | typeof OLD_NO_TARGET>
+  settled: Record<string, SettledOutcome>
+  /**
+   * Файлы `no_target`, которые проверил код, знающий про файлы задач (тикет 46). Остальные `no_target`
+   * поставил прежний код: их запрашивают снова.
+   */
+  checked: string[]
   /**
    * Картинки заметок, чужие для заметки (`not_note_file`): пары `<проект>:<id файла>`. В этом
    * проекте не запрашиваются снова; отказы скачивания (`failures`) — отдельно, по id файла.
@@ -934,9 +936,8 @@ const stateSchema = z.object({
   inFlight: z.number().int().positive().nullable().catch(null),
   day: z.string().nullable().catch(null),
   spent: z.number().nonnegative().catch(0),
-  settled: z
-    .record(z.string(), z.enum(['deleted', 'not_found', 'no_record', OLD_NO_TARGET]))
-    .catch({}),
+  settled: z.record(z.string(), z.enum(['deleted', 'not_found', 'no_target'])).catch({}),
+  checked: z.array(z.string()).catch([]),
   foreignImages: z.array(z.string()).catch([]),
   done: z.number().int().nonnegative().catch(0),
   total: z.number().int().nonnegative().catch(0),
@@ -1236,12 +1237,15 @@ export async function runFiles(opts: FilesJobOptions): Promise<FilesResult> {
         const { [key]: _done, ...failures } = s.failures
         const { [key]: _was, ...settled } = s.settled
         if (isSettled(outcome)) settled[key] = outcome
+        const checked = s.checked.filter((id) => id !== key)
+        if (outcome === 'no_target') checked.push(key)
         const downloaded = outcome === 'downloaded'
         if (downloaded) closed.host = s.redirectHost
         return {
           ...finish(s, null),
           failures,
           settled,
+          checked,
           lastGoodFile: downloaded ? id : s.lastGoodFile,
           redirectHost: downloaded ? null : s.redirectHost,
         }
@@ -1347,7 +1351,7 @@ export async function runFiles(opts: FilesJobOptions): Promise<FilesResult> {
   async function listed(pd: PdFile, removed: ReadonlySet<number>): Promise<FileOutcome> {
     if (pd.deleted) return 'deleted'
     const where = await fileTarget(ctx, pd)
-    if (where === null) return 'no_record'
+    if (where === null) return 'no_target'
     if (await alreadyDone(ctx, where.projectId, pd.pipedriveId)) return 'exists'
     if (removed.has(pd.pipedriveId)) return 'exists'
     const outcome = await transferFile(ctx, client, pd, where)
@@ -1430,12 +1434,13 @@ export async function runFiles(opts: FilesJobOptions): Promise<FilesResult> {
       }
     }
 
-    // Файлы, которые прежний код пропустил как `no_target` (тикет 46): по id, один раз — у взятого
-    // другой исход. Не уместились в долю суток — остальные помечены и ждут следующего запуска.
+    // Файлы, которые прежний код пропустил как `no_target` (тикет 46): по id, один раз. Не уместились в
+    // долю суток — остальные помечены и ждут следующего запуска.
     const skipped = await filesState(db)
+    const checked = new Set(skipped.checked)
     for (const [key, outcome] of Object.entries(skipped.settled)) {
       const id = Number(key)
-      if (outcome === OLD_NO_TARGET) await attempt(id, undefined, () => byId(id))
+      if (outcome === 'no_target' && !checked.has(key)) await attempt(id, undefined, () => byId(id))
     }
 
     // 3. Новые и изменённые файлы с прошлого запуска; первый запуск — всё старое пройдёт проход.

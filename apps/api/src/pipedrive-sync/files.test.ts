@@ -1324,7 +1324,8 @@ describe('файлы Pipedrive: доработка круга 1', () => {
     expect(run.status).toBe('done')
     let state = await filesState(app)
     expect(state.failures).toEqual({})
-    expect(state.settled['7971']).toBe('no_record')
+    expect(state.settled['7971']).toBe('no_target')
+    expect(state.checked).toContain('7971')
     expect(state.done).toBe(passed.done + 1)
     expect(state.done).toBe(state.total)
 

@@ -163,7 +163,10 @@ describe('файл Pipedrive, прикреплённый к задаче', () =>
       'franch task 3002 5102',
     ])
     expect(downloads(base).filter((path) => path.includes('5103'))).toEqual([])
-    expect((await filesState(base.app)).settled).toEqual({ 5108: 'no_record' })
+    expect(await filesState(base.app)).toMatchObject({
+      settled: { 5108: 'no_target' },
+      checked: ['5108'],
+    })
     await expectQuiet(base)
   })
 
@@ -212,7 +215,7 @@ describe('база, которую загрузил код 6de299d2', () => {
     base.fake.mark()
     const run = await files(base)
     expect(run).toMatchObject({ status: 'done', failed: [] })
-    expect(run.files).toEqual({ downloaded: 2, link: 1, no_record: 1, not_found: 1 })
+    expect(run.files).toEqual({ downloaded: 2, link: 1, no_target: 1, not_found: 1 })
     expect(await placed(base)).toEqual([
       `alpi deal ${DEAL} ${FILE}`,
       'alpi task 3001 5101',
@@ -231,8 +234,8 @@ describe('база, которую загрузил код 6de299d2', () => {
     ])
     expect(await written(base)).toEqual(expect.arrayContaining(before))
     const state = await filesState(base.app)
-    expect(state.settled).toEqual({ 5104: 'no_record', 5105: 'not_found' })
-    expect(state).toMatchObject({ done: 7, total: 7 })
+    expect(state.settled).toEqual({ 5104: 'no_target', 5105: 'not_found' })
+    expect(state).toMatchObject({ checked: ['5104'], done: 7, total: 7 })
 
     base.fake.mark()
     await files(base)
@@ -264,6 +267,32 @@ describe('база, которую загрузил код 6de299d2', () => {
       ...ids.map((id) => `alpi task 3001 ${id}`),
     ])
     expect(downloads(base).sort()).toEqual(ids.map((id) => `/v1/files/${id}/download`))
+    await expectQuiet(base)
+  })
+
+  it('посреди дозагрузки вернули прежний код, потом снова новый — ни один файл не потерян', async () => {
+    const base = await opened('task_files_rollback')
+    addFile(base, 5100, { deal_id: null, product_id: 1 })
+    const ids = [5101, 5102, 5103]
+    for (const id of ids) taskFile(base, id)
+    await skippedByOldCode(base, [5100, ...ids])
+    const { spent } = await filesState(base.app)
+    expect((await files(base, (spent + 70.5) / 10_000)).status).toBe('budget')
+    const { settled } = await filesState(base.app)
+    expect(Object.keys(settled)).toEqual(expect.arrayContaining(['5100', '5103']))
+    // Прежний код читает только эти исходы, а с незнакомым теряет все отметки; своё поле `checked` он
+    // не сохраняет.
+    const known = ['deleted', 'not_found', 'no_target']
+    expect(Object.values(settled).filter((outcome) => !known.includes(outcome))).toEqual([])
+    await sql`
+      update pipedrive_cursor set backfill_state = backfill_state - 'checked'
+      where backfill_state ? 'checked'
+    `.execute(base.owner)
+    expect((await files(base)).failed).toEqual([])
+    expect(await placed(base)).toEqual([
+      `alpi deal ${DEAL} ${FILE}`,
+      ...ids.map((id) => `alpi task 3001 ${id}`),
+    ])
     await expectQuiet(base)
   })
 
