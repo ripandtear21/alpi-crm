@@ -10,6 +10,7 @@ import ruDeals from '../locales/ru/deals.json'
 import ruDuplicates from '../locales/ru/duplicates.json'
 import ruFieldsSettings from '../locales/ru/fields-settings.json'
 import ruFilters from '../locales/ru/filters.json'
+import ruFromPipedrive from '../locales/ru/from-pipedrive.json'
 import ruHistory from '../locales/ru/history.json'
 import ruHome from '../locales/ru/home.json'
 import ruIntakeSources from '../locales/ru/intake-sources.json'
@@ -33,6 +34,7 @@ import ukDeals from '../locales/uk/deals.json'
 import ukDuplicates from '../locales/uk/duplicates.json'
 import ukFieldsSettings from '../locales/uk/fields-settings.json'
 import ukFilters from '../locales/uk/filters.json'
+import ukFromPipedrive from '../locales/uk/from-pipedrive.json'
 import ukHistory from '../locales/uk/history.json'
 import ukHome from '../locales/uk/home.json'
 import ukIntakeSources from '../locales/uk/intake-sources.json'
@@ -70,6 +72,7 @@ const uk = {
   filters: ukFilters,
   profile: ukProfile,
   'deal-labels': ukDealLabels,
+  'from-pipedrive': ukFromPipedrive,
 }
 
 // Русский обязан повторять структуру украинского: пропущенный ключ — ошибка typecheck.
@@ -97,6 +100,7 @@ const ru: typeof uk = {
   filters: ruFilters,
   profile: ruProfile,
   'deal-labels': ruDealLabels,
+  'from-pipedrive': ruFromPipedrive,
 }
 
 export const resources = { uk, ru }

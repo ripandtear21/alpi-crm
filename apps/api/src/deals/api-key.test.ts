@@ -1411,6 +1411,8 @@ describe('запросы сделок по ключу API', () => {
       'post /deals/{id}/move',
       // Дни сделки на этапах (тикет crm-pipedrive-look/34): только чтение.
       'get /deals/{id}/stage-entries',
+      // Непринятые значения Pipedrive (тикет crm-pipedrive-sync/45): только чтение.
+      'get /deals/{id}/from-pipedrive',
       // Метки на сделке по одной (тикет crm-pipedrive-look/42).
       'put /deals/{id}/labels/{labelId}',
       'delete /deals/{id}/labels/{labelId}',

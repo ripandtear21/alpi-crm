@@ -940,6 +940,7 @@ describe('задачи по сессии', () => {
         'get /tasks/{id}/files/{fileId}',
         'delete /tasks/{id}/files/{fileId}',
         'post /tasks/{id}/files/{fileId}/restore',
+        'get /tasks/{id}/from-pipedrive',
       ].sort(),
     )
     expect(Object.keys(doc.webhooks)).toEqual(

@@ -7,6 +7,7 @@ import {
   sql,
 } from 'kysely'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { unmappedRows } from '../from-pipedrive/unaccepted.ts'
 import { type ApiHarness, startApiHarness } from '../testing/api-harness.ts'
 import { purgeRecordUnmapped } from '../trash/unmapped.ts'
 import { contactPipedriveInfo } from './pipedrive-info.ts'
@@ -102,6 +103,15 @@ describe('метки и мессенджеры контакта: план под
         labels: ['Мітка 1', 'Мітка 2'],
         messengers: [],
       })
+    })
+    expect(plan).toMatch(byRecord)
+    expect(plan).not.toContain('Seq Scan')
+  })
+
+  it('непринятые значения (тикет crm-pipedrive-sync/45): ссылки — тем же индексом', async () => {
+    const [plan] = await plans(async (db) => {
+      const rows = await unmappedRows(db, ['contact'], [survivor, merged])
+      expect(rows.map((row) => row.id)).toEqual(['1', '2'])
     })
     expect(plan).toMatch(byRecord)
     expect(plan).not.toContain('Seq Scan')

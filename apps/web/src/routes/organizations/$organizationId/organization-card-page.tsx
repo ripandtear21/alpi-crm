@@ -24,6 +24,7 @@ import {
 import { useDescribeCustomChange } from '../../../components/custom-fields/custom-change.tsx'
 import { CustomFieldGroups } from '../../../components/custom-fields/custom-field-groups.tsx'
 import { customOf } from '../../../components/custom-fields/custom-fields-api.tsx'
+import { FromPipedriveSection } from '../../../components/from-pipedrive/unaccepted-list.tsx'
 import { contactHint } from '../../../components/phone-field/contact-hint.tsx'
 import {
   projectQueryKey,
@@ -297,6 +298,14 @@ function OrganizationCardScreen({
               failed={deals.isError}
             />
           </section>
+          <FromPipedriveSection
+            projectId={projectId}
+            entity="organizations"
+            id={record.id}
+            className="record-card__block"
+            heading="h2"
+            headingClassName="record-card__block-head"
+          />
         </aside>
         <div className="record-card__main">
           <Timeline

@@ -852,6 +852,7 @@ describe('контакты, организации, заметки и справ
         'get /users',
         'get /teams',
         ...['deals', 'contacts', 'organizations'].flatMap((entity) => [
+          `get /${entity}/{id}/from-pipedrive`,
           `get /${entity}/{id}/notes`,
           `post /${entity}/{id}/notes`,
           `patch /${entity}/{id}/notes/{noteId}`,

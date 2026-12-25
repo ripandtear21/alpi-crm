@@ -296,6 +296,7 @@ const READS: Checks = {
     { path: `/v1/deals/${w.open.deal}/history`, status: 200 },
   ],
   'GET /v1/deals/:id/stage-entries': closedDeal(() => '/stage-entries'),
+  'GET /v1/deals/:id/from-pipedrive': closedDeal(() => '/from-pipedrive'),
   'GET /v1/deals/:id/merges': (w) => [
     ...closedDeal(() => '/merges')(w),
     { path: `/v1/deals/${w.open.deal}/merges`, status: 200 },
@@ -342,6 +343,9 @@ const READS: Checks = {
     { path: `/v1/contacts/${w.contact}/removal`, status: 403 },
   ],
   'GET /v1/contacts/:id/merges': (w) => [{ path: `/v1/contacts/${w.contact}/merges` }],
+  'GET /v1/contacts/:id/from-pipedrive': (w) => [
+    { path: `/v1/contacts/${w.contact}/from-pipedrive`, status: 200 },
+  ],
   'GET /v1/contacts/:id/registrations': (w) => [
     { path: `/v1/contacts/${w.contact}/registrations`, status: 200 },
   ],
@@ -365,6 +369,9 @@ const READS: Checks = {
   'GET /v1/organizations/export.csv': () => [{ path: '/v1/organizations/export.csv' }],
   'GET /v1/organizations/:id': (w) => [
     { path: `/v1/organizations/${w.organization}`, status: 200 },
+  ],
+  'GET /v1/organizations/:id/from-pipedrive': (w) => [
+    { path: `/v1/organizations/${w.organization}/from-pipedrive`, status: 200 },
   ],
   'GET /v1/organizations/:id/timeline': (w) => [
     { path: `/v1/organizations/${w.organization}/timeline`, status: 200 },
@@ -408,6 +415,9 @@ const READS: Checks = {
     { path: '/v1/tasks/owners?for=filter&withDisabled=true', status: 200 },
   ],
   'GET /v1/tasks/:id': (w) => [{ path: `/v1/tasks/${w.hidden.task}`, status: 200 }],
+  'GET /v1/tasks/:id/from-pipedrive': (w) => [
+    { path: `/v1/tasks/${w.hidden.task}/from-pipedrive`, status: 200 },
+  ],
   'GET /v1/notifications': () => [{ path: '/v1/notifications', status: 200 }],
   'GET /v1/notifications/unread-count': () => [
     { path: '/v1/notifications/unread-count', status: 200 },
