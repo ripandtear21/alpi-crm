@@ -318,6 +318,135 @@ describe('экран пользователей', () => {
     ])
   })
 
+  describe('закрытые сделки и выполненные задачи (тикет crm-build/36)', () => {
+    const LABEL = {
+      uk: 'Також закриті угоди: 5, виконані задачі: 8',
+      ru: 'Также закрытые сделки: 5, выполненные задачи: 8',
+    }
+    function withClosed(closed: FakeMembersApi['closedRecords'][string] = { deals: 5, tasks: 8 }) {
+      const api = withRecords()
+      api.closedRecords['user-2'] = closed
+      return api
+    }
+    const box = (dialog: ReturnType<typeof within>, name: string) =>
+      dialog.getByRole('checkbox', { name }) as HTMLInputElement
+    const sent = (api: FakeMembersApi) => api.calls.find((c) => c.method === 'transfer')?.args[1]
+
+    it('галочка снята: запрос прежний', async () => {
+      const api = withClosed()
+      await renderAt('/settings/users', 'uk', api)
+      const dialog = await openTransfer()
+      expect(box(dialog, LABEL.uk).checked).toBe(false)
+      fireEvent.click(box(dialog, 'Власник'))
+      fireEvent.click(dialog.getByRole('button', { name: 'Передати' }))
+      expect(await dialog.findByText('Готово: передано 7 з 7.')).toBeTruthy()
+      expect(sent(api)).toEqual({ kinds: ['deals', 'contacts'], toUserIds: ['user-1'] })
+      // Закрытое осталось: его можно передать следом.
+      fireEvent.click(await dialog.findByRole('button', { name: 'Передати інші записи' }))
+      expect(box(dialog, LABEL.uk).checked).toBe(false)
+    })
+
+    it.each([
+      [
+        'uk',
+        'Передати записи: Олена',
+        'Передати',
+        'Без позначки вони залишаться за користувачем. З нею зміниться лише відповідальний: статус, дати й суми ті самі. Відкриті задачі закритої угоди підуть разом із нею.',
+      ],
+      [
+        'ru',
+        'Передать записи: Олена',
+        'Передать',
+        'Без отметки они останутся за пользователем. С ней сменится только ответственный: статус, даты и суммы те же. Открытые задачи закрытой сделки уйдут вместе с ней.',
+      ],
+    ] as const)(
+      '%s: с галочкой уходит и закрытое; у неё — число и пояснение',
+      async (language, title, send, hint) => {
+        const api = withClosed()
+        await renderAt('/settings/users', language, api)
+        fireEvent.click(await screen.findByRole('button', { name: title }))
+        const dialog = within(await screen.findByRole('dialog', { name: title }))
+        const closed = box(dialog, LABEL[language])
+        const note = document.getElementById(closed.getAttribute('aria-describedby') ?? '')
+        expect(note?.textContent).toBe(hint)
+        fireEvent.click(closed)
+        fireEvent.click(box(dialog, 'Власник'))
+        fireEvent.click(dialog.getByRole('button', { name: send }))
+        await waitFor(() =>
+          expect(sent(api)).toEqual({
+            kinds: ['deals', 'contacts'],
+            closedKinds: ['deals', 'tasks'],
+            toUserIds: ['user-1'],
+          }),
+        )
+        expect(await dialog.findByText(/20/)).toBeTruthy()
+      },
+    )
+
+    it('в общую очередь — только закрытые сделки, без задач', async () => {
+      const api = withClosed()
+      await renderAt('/settings/users', 'uk', api)
+      const dialog = await openTransfer()
+      fireEvent.click(box(dialog, LABEL.uk))
+      fireEvent.click(dialog.getByRole('radio', { name: /^У загальну чергу/ }))
+      expect(box(dialog, 'Також закриті угоди: 5').checked).toBe(true)
+      expect(dialog.getByText(/^Задача завжди має відповідального/)).toBeTruthy()
+      expect(dialog.queryByText(/Відкриті задачі закритої угоди/)).toBeNull()
+      fireEvent.click(dialog.getByRole('button', { name: 'Передати' }))
+      await waitFor(() =>
+        expect(sent(api)).toEqual({
+          kinds: ['deals', 'contacts'],
+          closedKinds: ['deals'],
+          toUserIds: [],
+        }),
+      )
+    })
+
+    it('одни выполненные задачи: в очередь нельзя, людям можно', async () => {
+      const api = withClosed({ tasks: 8 })
+      api.records['user-2'] = {}
+      await renderAt('/settings/users', 'uk', api)
+      const dialog = await openTransfer()
+      const label = 'Також виконані задачі: 8'
+      fireEvent.click(box(dialog, label))
+      fireEvent.click(dialog.getByRole('radio', { name: /^У загальну чергу/ }))
+      expect([box(dialog, label).checked, box(dialog, label).disabled]).toEqual([false, true])
+      const submit = dialog.getByRole('button', { name: 'Передати' }) as HTMLButtonElement
+      expect(submit.disabled).toBe(true)
+      fireEvent.click(dialog.getByRole('radio', { name: /^Учасникам/ }))
+      fireEvent.click(box(dialog, 'Власник'))
+      fireEvent.click(submit)
+      expect(await dialog.findByText('Готово: передано 8 з 8.')).toBeTruthy()
+      expect(sent(api)).toEqual({ kinds: [], closedKinds: ['tasks'], toUserIds: ['user-1'] })
+    })
+
+    it('осталось только закрытое: после отключения окно само не открывается, кнопка есть', async () => {
+      const api = withClosed()
+      api.records['user-2'] = {}
+      await renderAt('/settings/users', 'uk', api)
+      fireEvent.click(await screen.findByRole('button', { name: 'Вимкнути Олена' }))
+      expect(await screen.findByRole('button', { name: 'Увімкнути Олена' })).toBeTruthy()
+      expect(screen.queryByRole('dialog')).toBeNull()
+      const dialog = await openTransfer()
+      expect(box(dialog, LABEL.uk).checked).toBe(false)
+    })
+
+    it('вида, который роль не передаёт, в галочке нет; закрытого нет — нет и галочки', async () => {
+      const access = accessOf('admin')
+      access.permissions.actions.tasks = ['view']
+      const api = fakeMembersApi({ access })
+      api.records['user-2'] = { deals: 3 }
+      api.closedRecords['user-2'] = { deals: 5, tasks: 8 }
+      api.records['user-1'] = { deals: 1 }
+      await renderAt('/settings/users', 'uk', api)
+      const dialog = await openTransfer()
+      expect(box(dialog, 'Також закриті угоди: 5')).toBeTruthy()
+      fireEvent.click(screen.getByRole('button', { name: 'Передати записи: Власник' }))
+      const other = within(await screen.findByRole('dialog', { name: 'Передати записи: Власник' }))
+      expect(other.queryByRole('checkbox', { name: /^Також/ })).toBeNull()
+    })
+  })
+
   it('отказ передачи — текстом в окне, выбор остаётся', async () => {
     const api = withRecords()
     await renderAt('/settings/users', 'uk', api)

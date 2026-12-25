@@ -1,5 +1,7 @@
 import type { Database } from '@alpi/db'
 import {
+  CLOSED_TRANSFER_KINDS,
+  type ClosedTransferKind,
   can,
   hasStandalone,
   type MemberRecords,
@@ -19,8 +21,8 @@ import {
 import { type BulkAction, type BulkContext, BulkRecordError } from '../bulk/registry.ts'
 import { type ChangeAuthor, recordChanges } from '../change-log/record.ts'
 import { contactScopePredicate } from '../contacts/scope.ts'
-import { dealColumns, dealInScope, personInScope } from '../deals/scope.ts'
-import { handOverDeal, openDeal } from '../deals/transfer.ts'
+import { dealColumns, dealInClosedPipeline, dealInScope, personInScope } from '../deals/scope.ts'
+import { closedDeal, handOverDeal, openDeal } from '../deals/transfer.ts'
 import type { Viewer } from '../roles/scope.ts'
 import { reassign } from '../tasks/deal-transfer.ts'
 import { taskReadPredicate, taskWritePredicate } from '../tasks/scope.ts'
@@ -38,11 +40,17 @@ import type { MemberContext } from './service.ts'
 // - Нескольким — поровну по кругу. Кому достанется запись, решается один раз, при выборе, и лежит в
 //   самом выборе (`contact:<id>:<номер получателя>`): повтор порции отдаст её тому же.
 // - Без ответственного остаются сделки, контакты и организации; у задачи он обязателен.
-// - Закрытые сделки, выполненные задачи и записи в корзине остаются за участником: это история.
+// - Закрытые сделки и выполненные задачи передаются, только если их назвали отдельно (`closedKinds`,
+//   тикет crm-build/36): теми же людям и по тем же правилам; меняется один ответственный. Прежнее
+//   «остаются за участником: это история» отменено 2026-12-25. Записи в корзине остаются.
+// - Сначала раздаётся открытое, потом закрытое: открытые записи достаются тем же людям, что и без
+//   закрытых. Исключение — открытая задача закрытой сделки: она идёт за сделкой.
+// - Со сделкой, открытой или закрытой, уходят её открытые задачи. Выполненная задача — своя запись
+//   выбора, но достаётся тому же, кому её сделка.
 // - Права: «користувачі та ролі: змінювати» и право изменять записи вида; у сделок вдобавок
 //   «передача сделок», а получатели — в охвате изменения. Запись вне охвата не выбирается; сделка в
 //   воронке, закрытой роли, — тоже (тикет crm-build/33): она и её задачи остаются за участником, и ни
-//   числа, ни ход передачи о них не говорят.
+//   числа, ни ход передачи о них не говорят. Выполненные задачи любой сделки такой воронки — тоже.
 
 /** Код действия в реестре массовых операций. */
 export const MEMBER_TRANSFER_ACTION = 'members.transfer'
@@ -69,17 +77,33 @@ const HELD: Record<TransferKind, RawBuilder<SqlBool>> = {
   organizations: sql<SqlBool>`organization.deleted_at is null`,
 }
 
+/** Закрытые сделки и выполненные задачи: передаются по `closedKinds`. */
+const HELD_CLOSED: Record<ClosedTransferKind, RawBuilder<SqlBool>> = {
+  deals: closedDeal('deal'),
+  tasks: sql<SqlBool>`task.done_at is not null and task.deleted_at is null`,
+}
+
+/** Условие вида: открытые записи или закрытые; null — закрытых у вида не бывает. */
+function heldOf(kind: TransferKind, closed: boolean): RawBuilder<SqlBool> | null {
+  if (!closed) return HELD[kind]
+  const closable = CLOSED_TRANSFER_KINDS.find((k) => k === kind)
+  return closable ? HELD_CLOSED[closable] : null
+}
+
 /**
  * Сколько записей каждого вида за участниками проекта (или за одним — `userId`): функция «id
  * участника → числа». Только то, что `actor` видит в списках: вида без права «смотреть» в числах
- * нет, записи вне охвата чтения не считаются.
+ * нет, записи вне охвата чтения не считаются. `closed` — закрытые сделки и выполненные задачи вместо
+ * открытых записей.
  */
 export async function memberRecords(
   db: Kysely<Database>,
   actor: Actor,
-  userId?: string,
+  { userId, closed = false }: { userId?: string; closed?: boolean } = {},
 ): Promise<(memberId: string) => MemberRecords> {
-  const kinds = TRANSFER_KINDS.filter((kind) => can(actor.permissions, kind, 'view'))
+  const kinds = TRANSFER_KINDS.filter(
+    (kind) => heldOf(kind, closed) && can(actor.permissions, kind, 'view'),
+  )
   const none: MemberRecords = Object.fromEntries(kinds.map((kind) => [kind, 0]))
   const found = new Map<string, MemberRecords>()
   for (const kind of kinds) {
@@ -87,7 +111,7 @@ export async function memberRecords(
     const { rows } = await sql<{ owner_id: string; count: number }>`
       select ${owner} as owner_id, count(*)::int as count from ${sql.table(TABLES[kind])}
       where ${userId === undefined ? sql`${owner} is not null` : sql`${owner} = ${userId}`}
-        and ${HELD[kind]} and ${accessible(kind, actor, 'read')}
+        and ${heldOf(kind, closed)} and ${accessible(kind, actor, 'read')}
       group by 1
     `.execute(db)
     for (const row of rows) {
@@ -118,24 +142,31 @@ export async function runningTransfers({
 export interface MemberTransferParams {
   fromUserId: string
   kinds: TransferKind[]
+  /** Виды, у которых уходит и закрытое: сделки и задачи (тикет crm-build/36). */
+  closedKinds: ClosedTransferKind[]
   toUserIds: string[]
 }
 
 /** Параметры из запроса; строка — какое поле не годится. */
 export function readMemberTransfer(
   params: Record<string, unknown>,
-): MemberTransferParams | 'fromUserId' | 'kinds' | 'toUserIds' {
-  const { fromUserId, kinds, toUserIds } = params
+): MemberTransferParams | 'fromUserId' | 'kinds' | 'closedKinds' | 'toUserIds' {
+  // Поля `closedKinds` нет и у операций, запущенных до него.
+  const { fromUserId, kinds, closedKinds = [], toUserIds } = params
   if (!isUserId(fromUserId)) return 'fromUserId'
-  if (!Array.isArray(kinds) || kinds.length === 0) return 'kinds'
+  if (!Array.isArray(kinds)) return 'kinds'
   if (!kinds.every((kind) => TRANSFER_KINDS.includes(kind))) return 'kinds'
+  if (!Array.isArray(closedKinds)) return 'closedKinds'
+  if (!closedKinds.every((kind) => CLOSED_TRANSFER_KINDS.includes(kind))) return 'closedKinds'
+  if (kinds.length + closedKinds.length === 0) return 'kinds'
   if (!Array.isArray(toUserIds) || toUserIds.length > MAX_RECIPIENTS) return 'toUserIds'
   if (!toUserIds.every(isUserId) || toUserIds.includes(fromUserId)) return 'toUserIds'
   // У задачи ответственный обязателен.
-  if (toUserIds.length === 0 && kinds.includes('tasks')) return 'toUserIds'
+  if (toUserIds.length === 0 && [...kinds, ...closedKinds].includes('tasks')) return 'toUserIds'
   return {
     fromUserId,
     kinds: TRANSFER_KINDS.filter((kind) => kinds.includes(kind)),
+    closedKinds: CLOSED_TRANSFER_KINDS.filter((kind) => closedKinds.includes(kind)),
     toUserIds: [...new Set(toUserIds)],
   }
 }
@@ -164,7 +195,10 @@ export function mayTransfer(
   )
 }
 
-/** Записи вида в охвате чтения или изменения `actor`; само право на вид проверяет вызывающий. */
+/**
+ * Записи вида в охвате чтения или изменения `actor`; само право на вид проверяет вызывающий.
+ * Выполненной задачи сделки из воронки, закрытой роли, здесь нет: она остаётся вместе со сделкой.
+ */
 function accessible(
   kind: TransferKind,
   { permissions, viewer }: Actor,
@@ -175,7 +209,10 @@ function accessible(
     case 'deals':
       return dealInScope(dealColumns(), scopes.deals[access], viewer)
     case 'tasks':
-      return (access === 'read' ? taskReadPredicate : taskWritePredicate)({ permissions, viewer })
+      return sql<SqlBool>`(
+        ${(access === 'read' ? taskReadPredicate : taskWritePredicate)({ permissions, viewer })}
+        and (task.done_at is null
+          or not ${dealInClosedPipeline(sql.ref('task.deal_id'), viewer.pipelines)}))`
     case 'contacts':
       return contactScopePredicate(
         expressionBuilder<Database, 'contact'>(),
@@ -200,6 +237,38 @@ const actorOf = (ctx: BulkContext): Actor => ({
   viewer: ctx.viewer,
 })
 
+/** Какие записи вида берёт передача: открытые, закрытые или те и другие. */
+const whichOf = ({ kinds, closedKinds }: MemberTransferParams, kind: TransferKind) => ({
+  open: kinds.includes(kind),
+  closed: closedKinds.some((k) => k === kind),
+})
+
+/**
+ * Условие «запись вида берёт передача» — для открытых или для закрытых; null — их не выбрали или
+ * права на вид нет.
+ */
+function taken(
+  params: MemberTransferParams,
+  kind: TransferKind,
+  closed: boolean,
+  actor: Actor,
+): RawBuilder<SqlBool> | null {
+  const which = whichOf(params, kind)
+  if (!(closed ? which.closed : which.open)) return null
+  return mayTransfer(actor, kind, params.toUserIds) ? heldOf(kind, closed) : null
+}
+
+/** Открытая задача закрытой сделки, которая тоже передаётся: уйдёт вместе с ней (handOverDeal). */
+function goesWithClosedDeal(params: MemberTransferParams, actor: Actor): RawBuilder<SqlBool> {
+  const deals = taken(params, 'deals', true, actor)
+  if (!deals) return sql<SqlBool>`false`
+  const scope = actor.permissions.scopes.deals.write
+  return sql<SqlBool>`(task.done_at is null and exists (
+    select 1 from deal d
+    where d.id = task.deal_id and d.owner_id = task.owner_id and ${closedDeal('d')}
+      and ${dealInScope(dealColumns('d'), scope, actor.viewer)}))`
+}
+
 /** Запись выбора: `<вид записи>:<id>` и, если получатели есть, `:<номер получателя>`. */
 interface Entry {
   kind: TransferKind
@@ -223,21 +292,49 @@ export const transferMemberRecords: BulkAction = {
   authorize: (permissions) => can(permissions, 'users_roles', 'edit'),
 
   async select(trx, _filter, ctx) {
-    const { fromUserId, kinds, toUserIds } = paramsOf(ctx)
+    const params = paramsOf(ctx)
+    const { fromUserId, toUserIds } = params
     const actor = actorOf(ctx)
     const keys: string[] = []
-    for (const kind of kinds.filter((k) => mayTransfer(actor, k, toUserIds))) {
-      const table = TABLES[kind]
-      const { rows } = await sql<{ id: string }>`
-        select id from ${sql.table(table)}
-        where ${sql.ref(`${table}.owner_id`)} = ${fromUserId} and ${HELD[kind]}
-          and ${accessible(kind, actor, 'write')}
-        order by id
-      `.execute(trx)
-      for (const { id } of rows) {
-        // Счёт общий на все виды: поровну и внутри вида, и всего.
-        const recipient = toUserIds.length === 0 ? '' : `:${keys.length % toUserIds.length}`
-        keys.push(`${table}:${id}${recipient}`)
+    let dealt = 0
+    /** Кому досталась сделка: номер получателя. */
+    const ofDeal = new Map<string, number>()
+    /** Запись, которую закрыли между двумя запросами, второй раз не берём. */
+    const seen = new Set<string>()
+    // Открытое всех видов, потом закрытое: чья будет открытая запись, от закрытых не зависит.
+    for (const closed of [false, true]) {
+      for (const kind of TRANSFER_KINDS) {
+        const condition = taken(params, kind, closed, actor)
+        if (!condition) continue
+        const table = TABLES[kind]
+        const task = kind === 'tasks'
+        const { rows } = await sql<{ id: string; deal_id: string | null; with_deal: boolean }>`
+          select id, ${task ? sql.ref('task.deal_id') : sql`null::uuid`} as deal_id,
+            ${task ? goesWithClosedDeal(params, actor) : sql`false`} as with_deal
+          from ${sql.table(table)}
+          where ${sql.ref(`${table}.owner_id`)} = ${fromUserId} and ${condition}
+            and ${accessible(kind, actor, 'write')}
+          order by id
+        `.execute(trx)
+        for (const { id, deal_id: dealId, with_deal: withDeal } of rows) {
+          if (withDeal) {
+            // Своей строки у неё нет, но место в круге занято: иначе остальные открытые записи
+            // сдвинулись бы к другим людям.
+            dealt++
+            continue
+          }
+          if (seen.has(id)) continue
+          seen.add(id)
+          if (toUserIds.length === 0) {
+            keys.push(`${table}:${id}`)
+            continue
+          }
+          // Счёт общий на все виды: поровну и внутри вида, и всего. Мимо него — только выполненная
+          // задача переданной сделки: она идёт за сделкой.
+          const index = ofDeal.get(dealId ?? '') ?? dealt++ % toUserIds.length
+          if (kind === 'deals') ofDeal.set(id, index)
+          keys.push(`${table}:${id}:${index}`)
+        }
       }
     }
     return keys
@@ -283,19 +380,21 @@ export const transferMemberRecords: BulkAction = {
   },
 
   async apply(trx, key, ctx) {
-    const { fromUserId, toUserIds } = paramsOf(ctx)
+    const params = paramsOf(ctx)
+    const { fromUserId, toUserIds } = params
     const { kind, id, toUserId } = parseEntry(key, toUserIds)
     if (toUserId !== null && !(await lockActiveMember(trx, toUserId))) {
       throw new BulkRecordError('OWNER_NOT_MEMBER', 'получатель не участник проекта')
     }
-    if (kind === 'deals') await handOverDeal(trx, id, fromUserId, toUserId, ctx.initiatorId)
-    else if (kind === 'tasks') await handOverTask(trx, id, fromUserId, toUserId, ctx.initiatorId)
+    const change = [trx, id, fromUserId, toUserId, ctx.initiatorId] as const
+    if (kind === 'deals') await handOverDeal(...change, whichOf(params, kind))
+    else if (kind === 'tasks') await handOverTask(...change, whichOf(params, kind))
     else await changeOwner(trx, TABLES[kind], id, fromUserId, toUserId, ctx.initiatorId)
   },
 }
 
-// Пока операция шла, запись закрыли, удалили или отдали другому — у участника её больше нет: делать
-// нечего, чужую передачу не перебиваем. Строки порции уже под блокировкой (inScope).
+// Пока операция шла, запись закрыли, открыли снова, удалили или отдали другому — у участника её больше
+// нет: делать нечего, чужую передачу не перебиваем. Строки порции уже под блокировкой (inScope).
 
 async function handOverTask(
   trx: Transaction<Database>,
@@ -303,17 +402,17 @@ async function handOverTask(
   fromUserId: string,
   toUserId: string | null,
   initiatorId: string,
+  which: { open: boolean; closed: boolean },
 ): Promise<void> {
   if (toUserId === null) throw new Error('передача записей участника: задача без ответственного')
   const task = await trx
     .selectFrom('task')
-    .select(['project_id', 'id', 'deal_id', 'owner_id'])
+    .select(['project_id', 'id', 'deal_id', 'owner_id', 'done_at'])
     .where('id', '=', id)
     .where('owner_id', '=', fromUserId)
-    .where('done_at', 'is', null)
     .where('deleted_at', 'is', null)
     .executeTakeFirst()
-  if (!task) return
+  if (!task || !(task.done_at === null ? which.open : which.closed)) return
   await reassign({ db: trx, projectId: task.project_id, actorId: initiatorId }, [task], toUserId)
 }
 

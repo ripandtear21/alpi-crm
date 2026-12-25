@@ -142,11 +142,13 @@ export function membersRoutes({ auth }: MembersDeps) {
         const { permissions, userId } = ctx.actor
         const viewer = await resolveViewer(db, userId, PROJECT_TEAMS, permissions.pipelines)
         const recordsOf = await memberRecords(db, { permissions, viewer })
+        const closedOf = await memberRecords(db, { permissions, viewer }, { closed: true })
         const jobs = await runningTransfers(ctx)
         return c.json<MemberListEntry[]>(
           members.map((member) => ({
             ...member,
             records: recordsOf(member.userId),
+            closedRecords: closedOf(member.userId),
             transferJobId: jobs.get(member.userId) ?? null,
           })),
         )
