@@ -78,6 +78,7 @@ export const PROJECT_AUDIT_ACTIONS = [
   'contact_language.reordered',
   'contact_language.deleted',
   // Тикет crm-build/38: валюты проекта (entity — currency, id — код; details — код, было/стало).
+  'currency.created',
   /** Архив, возврат из архива или «по умолчанию». */
   'currency.updated',
   'currency.reordered',

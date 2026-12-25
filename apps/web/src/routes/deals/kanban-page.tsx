@@ -120,7 +120,7 @@ import {
   menuSearchOf,
   menuStateFromSearch,
 } from './list/list-selection.ts'
-import { UahTotal } from './list/uah-total.tsx'
+import { UahTotal, UnratedSums } from './list/uah-total.tsx'
 import { LostDialog } from './lost-dialog.tsx'
 import { useLostReasonRequired } from './lost-reason-required.ts'
 import { NewDealWindow } from './new-deal-dialog.tsx'
@@ -1689,6 +1689,9 @@ function StageColumn({
   const failed = !moreFailed && loadFailed(deals)
   const items = deals.data?.pages.flatMap((page) => page.items) ?? []
   const count = aggregate?.count ?? 0
+  const { sums = {}, totalUah, unrated } = aggregate ?? {}
+  // Все деньги — в валютах без курса: итога нет, а в первой строке шапки — только число сделок.
+  const onlyUnrated = unrated !== undefined && totalUah === undefined
   const canLoadMore = deals.hasNextPage && items.length < COLUMN_LIMIT
   const rest = count - items.length
 
@@ -1732,24 +1735,33 @@ function StageColumn({
           {stage.name}
         </h2>
         <p className="kanban-col__sums">
-          {Object.keys(aggregate?.sums ?? {}).length === 0 ? (
+          {Object.keys(sums).length === 0 ? (
             // Пустой этап — тот же вид «≈ N ₴», что у остальных (тикет crm-pipedrive-look/61,
             // решение владельца по итогу): ноль в любой валюте — ноль, подсказка не нужна.
             <span className="uah-total">
               {t('totals.uah', { amount: format.formatMoney(0, 'UAH') })}
             </span>
           ) : (
-            <UahTotal
-              sums={aggregate?.sums ?? {}}
-              totalUah={aggregate?.totalUah}
-              rateDate={rateDate}
-              compact
-            />
+            !onlyUnrated && (
+              <UahTotal
+                sums={sums}
+                totalUah={totalUah}
+                unrated={unrated}
+                rateDate={rateDate}
+                compact
+              />
+            )
           )}
-          {' · '}
+          {!onlyUnrated && ' · '}
           {/* Число — отдельным узлом: по нему e2e сверяет колонку со списком. */}
           <span className="kanban-col__count">{count}</span> {t('kanban.deals', { count })}
         </p>
+        {/* Своими строками и с переносом: сумма, которой нет в итоге, не прячется за «…». */}
+        {unrated && (
+          <p className="kanban-col__unrated">
+            <UnratedSums unrated={unrated} />
+          </p>
+        )}
       </header>
       <div className="kanban-col__cards">
         {deals.isPending ? (

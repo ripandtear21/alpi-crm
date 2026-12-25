@@ -30,6 +30,7 @@ import {
   type BulkStart,
   type ContactRow,
   type DealRow,
+  type DealTotals,
   type ListOwner,
   type ListRows,
   type ListScope,
@@ -152,15 +153,27 @@ export interface FakeRates {
 }
 
 /**
- * Итог в гривнах по курсам `rates`, до копеек. Формула — как у API (deals/board.ts, uahTotal), но
- * в двоичных дробях: подставным суммам тестов хватает, точный расчёт в копейках — только в API.
+ * Итог в гривнах по курсам `rates`, до копеек, и суммы валют без курса. Правило — как у API
+ * (deals/board.ts, uahTotal), но в двоичных дробях: подставным суммам тестов хватает, точный расчёт в
+ * копейках — только в API.
  */
 export function fakeUahTotal(
   sums: Partial<Record<CurrencyCode, number>>,
-  rates: FakeRates,
-): number {
-  const total = (sums.EUR ?? 0) * rates.EUR + (sums.USD ?? 0) * rates.USD + (sums.UAH ?? 0)
-  return Math.round(total * 100) / 100
+  { date: _, ...known }: FakeRates,
+): Pick<DealTotals, 'totalUah' | 'unrated'> {
+  const rates: Partial<Record<CurrencyCode, number>> = { UAH: 1, ...known }
+  let total = 0
+  const unrated: Partial<Record<CurrencyCode, number>> = {}
+  for (const [currency, sum = 0] of Object.entries(sums)) {
+    const rate = rates[currency]
+    if (rate !== undefined) total += sum * rate
+    else if (sum !== 0) unrated[currency] = sum
+  }
+  const partial = Object.keys(unrated).length > 0
+  return {
+    ...(partial && total === 0 ? {} : { totalUah: Math.round(total * 100) / 100 }),
+    ...(partial ? { unrated } : {}),
+  }
 }
 
 export interface FakeListsApi extends ListsApi {
@@ -601,7 +614,7 @@ export function fakeListsApi(
         ? {
             count: page.items.length,
             sums,
-            totalUah: fakeUahTotal(sums, rates),
+            ...fakeUahTotal(sums, rates),
             rateDate: rates.date,
           }
         : { count: page.items.length, sums, rateDate: null }

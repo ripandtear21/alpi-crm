@@ -16,6 +16,7 @@ import { loadFailed, useOfflineText } from '../../offline.ts'
 import { Button } from '../../ui/button.tsx'
 import { Skeleton } from '../../ui/feedback.tsx'
 import {
+  AddForm,
   ArchiveButton,
   moved,
   type Notice,
@@ -24,12 +25,12 @@ import {
 } from './directory-controls.tsx'
 import { RightsFailed, useSectionRights } from './section-rights.tsx'
 
-// Налаштування → Валюти (тикет crm-build/38): список валют проекта. Переставить, назначить валюту по
-// умолчанию, убрать в архив и вернуть; удалить — только валюту, которую ни разу не использовали.
-// Раздел — праву «доступ до налаштувань проєкту»; каждый запрос проверяет и сервер.
+// Налаштування → Валюти (тикеты crm-build/38 и 40): список валют проекта. Добавить по коду, переставить,
+// назначить валюту по умолчанию, убрать в архив и вернуть; удалить — только валюту, которую ни разу не
+// использовали. Раздел — праву «доступ до налаштувань проєкту»; каждый запрос проверяет и сервер.
 //
-// shortcut: добавить валюту нельзя (и сервер отвечает CURRENCY_ADD_CLOSED), пока итоги в гривне
-// считаются по трём валютам; кнопка появится с тикетом crm-build/40.
+// Валюта добавляется при любом ответе НБУ. Курса нет и «НБУ не ответил» — два разных предупреждения: в
+// первом случае стоит проверить код, во втором — просто подождать.
 
 const ERROR_CODES = [
   'PERMISSION_DENIED',
@@ -38,6 +39,7 @@ const ERROR_CODES = [
   'CURRENCY_IN_USE',
   'CURRENCY_DEFAULT',
   'CURRENCY_ARCHIVED',
+  'INVALID_INPUT',
 ] as const
 
 type Access = (projectId: string) => Promise<ProjectAccess>
@@ -65,7 +67,6 @@ function CurrenciesScreen({ access, projectId }: { access: Access; projectId: st
     <section className="directory">
       <h1>{t('currencies.title')}</h1>
       <p className="directory__hint">{t('currencies.hint')}</p>
-      <p className="directory__hint">{t('currencies.addClosed')}</p>
       <RightsFailed rights={rights} />
       {rights.permissions && <CurrencyList projectId={projectId} />}
     </section>
@@ -90,18 +91,36 @@ function CurrencyList({ projectId }: { projectId: string }) {
       ? t(`currencies.errors.${code}`)
       : (offlineText(error) ?? t('currencies.errors.unknown'))
   }
-  const change = useMutation({
-    mutationFn: (action: () => Promise<unknown>) => action(),
+  // Действие отдаёт текст об успехе. `reveal` — у добавления: его поле под списком, а сообщение над ним.
+  const save = useMutation({
+    mutationFn: ({ action }: { action: () => Promise<string>; reveal: boolean }) => action(),
     onMutate: () => setNotice(null),
-    onSuccess: () => setNotice({ kind: 'status', text: t('directory.saved') }),
-    onError: (error) => setNotice({ kind: 'alert', text: errorText(error) }),
+    onSuccess: (text, { reveal }) => setNotice({ kind: 'status', text, reveal }),
+    onError: (error, { reveal }) => setNotice({ kind: 'alert', text: errorText(error), reveal }),
     onSettled: () => queryClient.invalidateQueries({ queryKey }),
   })
+  const change = (action: () => Promise<unknown>) =>
+    save.mutate({
+      reveal: false,
+      action: async () => {
+        await action()
+        return t('directory.saved')
+      },
+    })
+  const add = async (input: string) => {
+    const { currency, outcome, rate } = await api.add(projectId, input.toUpperCase())
+    const { code } = currency
+    const text = t(`currencies.outcome.${outcome}`, { code })
+    return rate === 'published' ? text : `${text} ${t(`currencies.rate.${rate}`, { code })}`
+  }
 
   const names = new Intl.DisplayNames([i18n.language], { type: 'currency' })
   const failed = loadFailed(currencies)
   const rows = failed ? undefined : currencies.data
   const codes = rows?.map(({ code }) => code) ?? []
+  const suggestions = Intl.supportedValuesOf('currency')
+    .filter((code) => !codes.includes(code))
+    .map((code) => ({ value: code, label: names.of(code) ?? code }))
   return (
     <section className="directory__card" aria-labelledby={titleId}>
       <h2 id={titleId}>{t('currencies.list')}</h2>
@@ -122,15 +141,26 @@ function CurrencyList({ projectId }: { projectId: string }) {
               name={names.of(currency.code) ?? currency.code}
               index={index}
               count={rows.length}
-              pending={change.isPending}
-              onChange={(next) => change.mutate(() => api.update(projectId, currency.code, next))}
-              onMove={(delta) =>
-                change.mutate(() => api.reorder(projectId, moved(codes, index, delta)))
-              }
-              onRemove={() => change.mutate(() => api.remove(projectId, currency.code))}
+              pending={save.isPending}
+              onChange={(next) => change(() => api.update(projectId, currency.code, next))}
+              onMove={(delta) => change(() => api.reorder(projectId, moved(codes, index, delta)))}
+              onRemove={() => change(() => api.remove(projectId, currency.code))}
             />
           ))}
         </ol>
+      )}
+      {rows && (
+        <AddForm
+          label={t('currencies.add')}
+          pending={save.isPending}
+          suggestions={suggestions}
+          onAdd={(input) =>
+            save.mutateAsync({ reveal: true, action: () => add(input) }).then(
+              () => true,
+              () => false,
+            )
+          }
+        />
       )}
     </section>
   )

@@ -5,6 +5,7 @@ import {
   FALLBACK_LANGUAGE,
   instantOf,
   type Language,
+  STARTER_CURRENCIES,
   type TimeFormat,
   wallClockIn,
 } from '@alpi/shared'
@@ -41,6 +42,9 @@ export const DEFAULT_FORMAT_SETTINGS: Omit<FormatSettings, 'timeZone'> = {
   timeFormat: DEFAULT_TIME_FORMAT,
 }
 
+/** Валюты, которые пишутся значком: €, ₴, $. */
+const SYMBOLS: ReadonlySet<string> = new Set(STARTER_CURRENCIES)
+
 /** Дата: календарный день `YYYY-MM-DD`, ISO-момент, Date или миллисекунды. */
 export type DateInput = Date | number | string
 
@@ -64,7 +68,7 @@ export interface Format {
   formatDateTime(value: DateInput, options?: TimeOptions): string
   /** 15:13 / 3:13 PM; принимает и время на часах `HH:MM`. */
   formatTime(value: DateInput, options?: TimeOptions): string
-  /** 10 455 € / €10,455; целые — без дробной части, знак валюты узкий (€, ₴, $). */
+  /** 10 455 € / €10,455; целые — без дробной части; значком — €, ₴ и $, остальные кодом: 5 PLN. */
   formatMoney(amount: number, currency: string): string
   /** 10 455,5 / 10,455.5. */
   formatNumber(value: number, options?: NumberOptions): string
@@ -212,11 +216,12 @@ export function createFormat(settings: FormatSettings): Format {
         new Intl.NumberFormat(locale, {
           style: 'currency',
           currency,
-          // «€», «₴», «$», а не «EUR»: так короче и привычнее.
-          currencyDisplay: 'narrowSymbol',
-          // Знаков после запятой — сколько у самой валюты: у иены ни одного, у кувейтского динара три.
-          // Целые суммы — без «,00».
-          ...(Number.isInteger(amount) ? { minimumFractionDigits: 0 } : {}),
+          // «€», «₴», «$», а не «EUR»: так короче и привычнее. Остальные — кодом: короткий значок у
+          // канадского и австралийского доллара тоже «$», у юаня и иены — «¥».
+          currencyDisplay: SYMBOLS.has(currency) ? 'narrowSymbol' : 'code',
+          // Целые суммы — без «,00». Дробные — всегда с двумя знаками, как их хранит база: иначе у
+          // валюты без дробной части (JPY) 150,50 стояло бы как 151 (тикет crm-build/40).
+          minimumFractionDigits: Number.isInteger(amount) ? 0 : 2,
         }).format(amount),
       )
     },

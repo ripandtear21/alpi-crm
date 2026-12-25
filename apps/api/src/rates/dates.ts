@@ -6,9 +6,12 @@ export type IsoDate = string
 
 /**
  * Дата «сегодня» в часовом поясе — общий модуль сервера и экрана (packages/shared/src/time-zone).
- * Часы подставляются в тестах; `rateOn` сегодняшнюю дату не вычисляет — её передаёт вызывающий.
+ * Часы подставляются в тестах; `ratesOn` сегодняшнюю дату не вычисляет — её передаёт вызывающий.
  */
 export { todayIn } from '@alpi/shared'
+
+/** Пояс НБУ: «сегодня» загрузки и проверки курса. Итоги считаются на «сегодня» проекта. */
+export const NBU_TIMEZONE = 'Europe/Kyiv'
 
 /** Дата на `days` дней позже (отрицательное — раньше). */
 export function addDays(date: IsoDate, days: number): IsoDate {

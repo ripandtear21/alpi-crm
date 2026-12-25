@@ -1,7 +1,7 @@
-import { STARTER_CURRENCIES } from '@alpi/shared'
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useId, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { useCurrencyOptions } from '../../components/currencies/currencies-api.tsx'
 import {
   projectQueryKey,
   useCurrentProject,
@@ -141,6 +141,7 @@ function SyncStatusView({
               : t('pipedriveSync.differences', { count: state.report.differences })}
           </p>
           <ReportTable
+            projectId={projectId}
             caption={t('pipedriveSync.reportCaption')}
             rows={state.report.rows}
             stageName={stageName}
@@ -159,6 +160,7 @@ function SyncStatusView({
           <IssueCounts title={t('pipedriveSync.accountIssues')} summary={state.account.issues} />
           {state.account.unroutedRows.length > 0 && (
             <ReportTable
+              projectId={projectId}
               caption={t('pipedriveSync.unroutedCaption')}
               rows={state.account.unroutedRows}
               stageName={stageName}
@@ -446,20 +448,23 @@ function IssueList({
 }
 
 function ReportTable({
+  projectId,
   caption,
   rows,
   stageName,
 }: {
+  projectId: string
   caption: string
   rows: ReportRow[]
   stageName: (row: ReportRow) => string | null
 }) {
   const { t } = useTranslation('settings')
   const format = useFormat()
-  // Валюта строки отчёта — как в Pipedrive: бывает пустой (сделки без суммы) или не из валют CRM
+  const currencies = useCurrencyOptions(projectId)
+  // Валюта строки отчёта — как в Pipedrive: бывает пустой (сделки без суммы) или не из валют проекта
   // (UNKNOWN_CURRENCY); Intl на таком коде бросает RangeError — сумма тогда просто числом.
   const money = (cents: number, currency: string) =>
-    STARTER_CURRENCIES.some((known) => known === currency)
+    currencies.some(({ value }) => value === currency)
       ? format.formatMoney(cents / 100, currency)
       : format.formatNumber(cents / 100, { maximumFractionDigits: 2 })
   const totals = (count: number, cents: number, currency: string) =>

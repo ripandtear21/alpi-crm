@@ -4,6 +4,15 @@ import { createMemoryHistory, RouterProvider } from '@tanstack/react-router'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { I18nextProvider } from 'react-i18next'
 import { describe, expect, it } from 'vitest'
+import {
+  type CurrenciesApi,
+  CurrenciesApiProvider,
+  createCurrenciesApi,
+} from '../../components/currencies/currencies-api.tsx'
+import {
+  fakeCurrenciesApi,
+  projectCurrency,
+} from '../../components/currencies/fake-currencies-api.ts'
 import { fakeProjectsApi } from '../../components/project-switcher/fake-projects-api.ts'
 import { createI18n, type Language } from '../../i18n/index.ts'
 import { createAppRouter } from '../../router.tsx'
@@ -27,7 +36,8 @@ async function renderSync(
   {
     language = 'uk',
     pipelines = fakePipelinesApi(),
-  }: { language?: Language; pipelines?: FakePipelinesApi } = {},
+    currencies = createCurrenciesApi(),
+  }: { language?: Language; pipelines?: FakePipelinesApi; currencies?: CurrenciesApi } = {},
 ) {
   const queryClient = new QueryClient()
   const router = createAppRouter({
@@ -41,7 +51,9 @@ async function renderSync(
   render(
     <I18nextProvider i18n={createI18n(language)}>
       <QueryClientProvider client={queryClient}>
-        <RouterProvider router={router} />
+        <CurrenciesApiProvider api={currencies}>
+          <RouterProvider router={router} />
+        </CurrenciesApiProvider>
       </QueryClientProvider>
     </I18nextProvider>,
   )
@@ -123,6 +135,22 @@ describe('экран синхронизации с Pipedrive', () => {
     expect(report[0]).toMatch(/\| — \| 3 · 4\s?500 \| 2 · 3\s?000 \| /)
     expect(report[0]).toMatch(/-1\s?500/)
     expect(report[1]).toMatch(/\| USDT \| 2 · 200 \| 2 · 200 \| /)
+  })
+
+  it('валюта — из списка проекта, и архивная: сумма с её кодом и дробной частью (тикет crm-build/40)', async () => {
+    const state = sampleSyncStatus()
+    const [row] = state.report?.rows ?? []
+    if (!row) throw new Error('нет строк отчёта')
+    row.currency = 'JPY'
+    row.pipedrive.cents = 15_050
+    const currencies = fakeCurrenciesApi([
+      projectCurrency({ code: 'JPY', archivedAt: '2026-12-01T10:00:00.000Z' }),
+    ])
+    await renderSync(fakePipedriveSyncApi({ state }), { currencies })
+    await waitFor(async () => {
+      const [first] = await tableRows('Угоди за воронками й етапами в Pipedrive і в CRM')
+      expect(first).toMatch(/· 150,50\sJPY \|/)
+    })
   })
 
   it('предупреждение «опроса не было больше часа» и «вебхук молчит больше суток»', async () => {

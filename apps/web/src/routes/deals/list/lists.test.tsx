@@ -509,6 +509,43 @@ describe('список сделок', () => {
       expect(text).not.toMatch(/≈/)
     })
 
+    it('валюта без курса: итог по остальным, её сумма — рядом, «без курсу» (тикет crm-build/40)', async () => {
+      const text = async () => ((await totals()).textContent ?? '').replace(/\s/g, ' ')
+      const api = fakeListsApi({
+        deals: [
+          ...rows(),
+          fakeDealRow({ title: 'Злоті', amount: 1200, currency: 'PLN' }),
+          fakeDealRow({ title: 'Єни', amount: 150.5, currency: 'JPY' }),
+          fakeDealRow({ title: 'Нуль', amount: 0, currency: 'CZK' }),
+        ],
+      })
+      api.rates = { date: '2026-11-27', EUR: 45.5, USD: 41.25 }
+      await renderAt('/deals/list', api)
+      await waitFor(async () => expect(await text()).toMatch(/7 угод/))
+      const marks = [...(await totals()).querySelectorAll('.uah-total__unrated')]
+      expect(marks.map((mark) => mark.textContent?.replace(/\s/g, ' '))).toEqual([
+        'без курсу: 1 200 PLN',
+        'без курсу: 150,50 JPY',
+      ])
+      expect(await text()).toContain('≈ 6 080 ₴')
+      expect(await text()).not.toContain('недоступний')
+      const hint = (await totals()).querySelector('.uah-total')?.getAttribute('title') ?? ''
+      expect(hint.replace(/\s/g, ' ')).toContain('без курсу: 1 200 PLN')
+    })
+
+    it('все деньги — в валюте без курса: нет ни «≈ 0 ₴», ни «курс НБУ недоступний» (тикет crm-build/40)', async () => {
+      const api = fakeListsApi({
+        deals: [fakeDealRow({ title: 'Злоті', amount: 1200, currency: 'PLN' })],
+      })
+      api.rates = { date: '2026-11-27', EUR: 45.5, USD: 41.25 }
+      await renderAt('/deals/list', api)
+      await waitFor(async () =>
+        expect((await totals()).textContent?.replace(/\s/g, ' ')).toBe(
+          '1 угодабез курсу: 1 200 PLN',
+        ),
+      )
+    })
+
     it('клиент API: итог — `/deals/totals` с теми же параметрами, что у счётчика', async () => {
       const fetchImpl = vi.fn(
         async (_input: RequestInfo | URL, _init?: RequestInit) =>

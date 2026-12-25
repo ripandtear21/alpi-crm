@@ -13,7 +13,13 @@ import { raiseIssue } from './links.ts'
 import { deal, LOAD_TOKEN, person } from './load-fake.ts'
 import type { SyncOptions } from './poll.ts'
 import { RECONCILE_STATE_ENTITY, type ReconcileResult, runReconcile } from './reconcile.ts'
-import { FAKE_LEAD_ID, FAKE_LEAD_PERSON, fakeSyncPipedrive, type SyncFake } from './sync-fake.ts'
+import {
+  FAKE_LEAD_ID,
+  FAKE_LEAD_PERSON,
+  fakeSyncPipedrive,
+  lead,
+  type SyncFake,
+} from './sync-fake.ts'
 import { oldStub } from './testing/old-load.ts'
 
 // Ночная полная сверка Pipedrive и CRM (тикет crm-pipedrive-sync/16): настоящий PostgreSQL,
@@ -173,7 +179,7 @@ function entity(result: ReconcileResult, name: string) {
   return found
 }
 
-async function issue(entityName: string, pipedriveId: number, code: string) {
+async function issue(entityName: string, pipedriveId: number | string, code: string) {
   return owner
     .selectFrom('pipedrive_issue')
     .select(['resolved_at', 'source_time'])
@@ -790,6 +796,114 @@ describe('ночная сверка Pipedrive', () => {
     await reconcile()
     expect(await copy('deal_product', alpi, 7010)).not.toBeNull()
     expect((await issue('deal_product', 1005, 'PENDING_LINK'))?.resolved_at).not.toBeNull()
+  })
+
+  it('валюту добавили в список — сверка сама записывает ждавшие сделки и лид, хотя в Pipedrive они не менялись (тикет crm-build/40)', async () => {
+    const LEAD = '5f1d2c3b-0a1b-4c2d-8e3f-000000000040'
+    const pln = { currency: 'PLN', update_time: '2026-03-01T10:00:00Z' }
+    const open = { status: 'open', lost_time: null, close_time: null, lost_reason: null }
+    // Записанный лид, который потом, как и две сделки, перевели в злотые и правили в CRM.
+    const KNOWN = '5f1d2c3b-0a1b-4c2d-8e3f-000000000041'
+    fake.state.leads.set(
+      KNOWN,
+      lead(KNOWN, { person_id: 921, value: { amount: 10, currency: 'EUR' } }),
+    )
+    await reconcile()
+    expect(await leadDeal(KNOWN)).not.toBeNull()
+    // Новая сделка, две записанные, новый лид и записанный.
+    setDeal(63, { ...pln, ...open, value: 150.5 })
+    setDeal(21, { ...pln, value: 777 })
+    setDeal(25, { ...pln, value: 888 })
+    for (const id of [LEAD, KNOWN]) {
+      const value = { amount: 90, currency: 'PLN' }
+      fake.state.leads.set(id, lead(id, { person_id: 921, value, update_time: pln.update_time }))
+    }
+    const waiting = [
+      ['deal', 1063],
+      ['deal', 1021],
+      ['deal', 1025],
+      ['lead', LEAD],
+      ['lead', KNOWN],
+    ] as const
+    const stillOpen = async () =>
+      Promise.all(
+        waiting.map(
+          async ([name, id]) => (await issue(name, id, 'UNKNOWN_CURRENCY'))?.resolved_at === null,
+        ),
+      )
+    const untouched = await copy('deal', alpi, 1021)
+    await reconcile()
+    expect(await stillOpen()).toEqual([true, true, true, true, true])
+    expect(await copy('deal', alpi, 1063)).toBeNull()
+    expect(await leadDeal(LEAD)).toBeNull()
+    expect(await copy('deal', alpi, 1021)).toEqual(untouched)
+
+    // Сделку и сделку из лида тем временем правил человек: его правка новее версии Pipedrive. Правки,
+    // которые денег не касались, — в waiting-money.test.ts.
+    const editedIds = [
+      String((await copy('deal', alpi, 1025))?.id),
+      String((await leadDeal(KNOWN))?.id),
+    ]
+    await owner
+      .updateTable('deal')
+      .set({ title: 'Правка людини', amount: 5, updated_at: new Date('2026-04-01T10:00:00Z') })
+      .where('id', 'in', editedIds)
+      .execute()
+    await sql`
+      insert into change_log (project_id, entity_type, entity_id, field, occurred_at, actor_id)
+      select ${alpi}::uuid, 'deal', id::uuid, 'amount', '2026-04-01T10:00:00Z',
+        (select owner_id from deal where project_id = ${alpi}::uuid and owner_id is not null limit 1)
+      from unnest(${editedIds}::text[]) as e (id)
+    `.execute(owner)
+    const editedDeals = () =>
+      owner.selectFrom('deal').selectAll().where('id', 'in', editedIds).orderBy('id').execute()
+    const edited = await editedDeals()
+    expect(edited).toHaveLength(2)
+    // Валюты в списке ещё нет: проблема остаётся и у правленых.
+    await reconcile()
+    expect(await stillOpen()).toEqual([true, true, true, true, true])
+    expect(await editedDeals()).toEqual(edited)
+    await owner
+      .insertInto('project_currency')
+      .values({ project_id: alpi, code: 'PLN', position: 4, archived_at: null })
+      .execute()
+    await reconcile()
+
+    expect(await copy('deal', alpi, 1063)).toMatchObject({
+      amount: '150.50',
+      currency: 'PLN',
+      status: 'open',
+    })
+    expect(await copy('deal', alpi, 1021)).toMatchObject({
+      id: untouched?.id,
+      amount: '777.00',
+      currency: 'PLN',
+    })
+    const fromLead = await owner
+      .selectFrom('deal')
+      .select(['amount', 'currency', 'deleted_at'])
+      .where('id', '=', (await leadDeal(LEAD))?.id ?? '')
+      .executeTakeFirst()
+    expect(fromLead).toEqual({ amount: '90.00', currency: 'PLN', deleted_at: null })
+    expect(await editedDeals()).toEqual(edited)
+    expect(await stillOpen()).toEqual([false, false, false, false, false])
+
+    // Второй копии нет, и следующая сверка ничего не меняет.
+    const links = await owner
+      .selectFrom('external_link')
+      .select(['entity_type', 'external_id'])
+      .where('entity_type', 'in', ['deal', 'lead'])
+      .where(
+        'external_id',
+        'in',
+        waiting.map(([, id]) => String(id)),
+      )
+      .execute()
+    expect(links).toHaveLength(waiting.length)
+    const before = await snapshot()
+    await reconcile()
+    expect(await snapshot()).toEqual(before)
+    expect(await stillOpen()).toEqual([false, false, false, false, false])
   })
 
   it('токен не попадает в журнал сверки', () => {

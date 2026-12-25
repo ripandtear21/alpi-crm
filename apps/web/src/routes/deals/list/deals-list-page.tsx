@@ -701,11 +701,11 @@ function DealTotalsRow({
   if (!totals.data || totals.isError) {
     return <p className="list-totals">{t(totals.isError ? 'totals.failed' : 'totals.pending')}</p>
   }
-  const { count, sums, totalUah, rateDate } = totals.data
+  const { count, ...total } = totals.data
   return (
     <p className="list-totals" role="status" aria-label={t('totals.label')}>
       <span>{t('count', { count })}</span>
-      {count > 0 && <UahTotal sums={sums} totalUah={totalUah} rateDate={rateDate} />}
+      {count > 0 && <UahTotal {...total} />}
     </p>
   )
 }

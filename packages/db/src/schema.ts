@@ -672,7 +672,7 @@ export type ExchangeRateSource = 'nbu' | 'seed'
 export interface ExchangeRateTable {
   /** date: читать как текст (to_char), иначе драйвер сдвинет её часовым поясом. */
   rate_date: string
-  /** 'EUR' | 'USD'. */
+  /** Код ISO 4217 (0098_exchange_rate_currencies); UAH не бывает: её курс — всегда 1. */
   currency: string
   /** numeric(18, 6): читается строкой, пишется числом или строкой. */
   rate: ColumnType<string, number | string, number | string>

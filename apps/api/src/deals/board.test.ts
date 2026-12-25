@@ -72,7 +72,7 @@ describe('канбан: выдача, агрегаты, требования э�
   interface SeedDeal {
     stage: string
     amount?: number
-    currency?: 'EUR' | 'UAH' | 'USD'
+    currency?: string
     owner?: string | null
     status?: 'open' | 'won'
     archived?: boolean
@@ -258,9 +258,9 @@ describe('канбан: выдача, агрегаты, требования э�
       }
     }
 
-    const aggregatesAt = (user: SignedInUser, now: string) =>
+    const aggregatesAt = (user: SignedInUser, now: string, { id } = pipeline) =>
       at(now, async () =>
-        json<PipelineAggregates>(await get(user, `/v1/pipelines/${pipeline.id}/aggregates`)),
+        json<PipelineAggregates>(await get(user, `/v1/pipelines/${id}/aggregates`)),
       )
 
     /** Итог списка по фильтру «этап = stage, статус = открыта» — как колонка канбана. */
@@ -398,6 +398,115 @@ describe('канбан: выдача, агрегаты, требования э�
       })
       const column = (await aggregatesAt(manager, FRIDAY_NOON)).stages.find((s) => s.stageId === r1)
       expect(column?.totalUah).toBe(22999.3)
+    })
+
+    // Валюта, у которой курса нет, итога не прячет и сама не пропадает (тикет crm-build/40).
+    describe('валюты без курса', () => {
+      let mixed: Pipeline
+
+      beforeAll(async () => {
+        await h.owner
+          .insertInto('project_currency')
+          .values([
+            { project_id: projectA, code: 'JPY', position: 4, archived_at: null },
+            { project_id: projectA, code: 'PLN', position: 5, archived_at: null },
+          ])
+          .execute()
+        mixed = await createPipeline(projectA, ['усі', 'без курсу', 'нуль', 'нулі', 'нуль і PLN'])
+        const [all = '', only = '', zero = '', zeros = '', none = ''] = mixed.stages
+        await seed(projectA, mixed, [
+          { stage: all, amount: 100, currency: 'EUR' },
+          { stage: all, amount: 50, currency: 'UAH' },
+          { stage: all, amount: 1000, currency: 'PLN' },
+          { stage: all, amount: 200, currency: 'PLN', owner: manager.id },
+          { stage: all, amount: 150.5, currency: 'JPY' },
+          { stage: only, amount: 300, currency: 'PLN' },
+          { stage: zero, amount: 10, currency: 'EUR' },
+          { stage: zero, amount: 0, currency: 'PLN' },
+          { stage: zeros, amount: 0, currency: 'PLN' },
+          { stage: none, amount: 0, currency: 'EUR' },
+          { stage: none, amount: 5, currency: 'PLN' },
+        ])
+      })
+
+      /** Итоги этапов по порядку — по канбану; список с тем же этапом обязан дать то же. */
+      async function totalsOf(now: string) {
+        const board = await aggregatesAt(admin, now, mixed)
+        const stages = mixed.stages.map((id) => board.stages.find((s) => s.stageId === id))
+        for (const [index, stage] of stages.entries()) {
+          const { stageId: _, ...column } = stage ?? { stageId: '' }
+          const list = await totalsAt(admin, now, mixed.stages[index] ?? '')
+          // Дата у доски — общая на все этапы, у списка — своих валют: она не раньше.
+          expect({ ...list, rateDate: null }).toEqual({ ...column, rateDate: null })
+        }
+        return { rateDate: board.rateDate, stages }
+      }
+
+      it('итог — по остальным валютам, каждая без курса — отдельно; нулей и «0 ₴» вместо неё нет', async () => {
+        const { rateDate, stages } = await totalsOf(FRIDAY_NOON)
+        const [all, only, zero, zeros, none] = stages
+        expect(rateDate).toBe('2024-03-15')
+        // 100 × 41.234567 + 50 = 4173.4567.
+        expect(all).toEqual({
+          stageId: mixed.stages[0],
+          count: 5,
+          sums: { EUR: 100, JPY: 150.5, PLN: 1200, UAH: 50 },
+          totalUah: 4173.46,
+          unrated: { JPY: 150.5, PLN: 1200 },
+        })
+        expect(only).toEqual({
+          stageId: mixed.stages[1],
+          count: 1,
+          sums: { PLN: 300 },
+          unrated: { PLN: 300 },
+        })
+        // Сделка на ноль итога не меняет, отмечать нечего.
+        expect(zero).toMatchObject({ sums: { EUR: 10, PLN: 0 }, totalUah: 412.35 })
+        expect(zero).not.toHaveProperty('unrated')
+        expect(zeros).toMatchObject({ totalUah: 0 })
+        expect(zeros).not.toHaveProperty('unrated')
+        // Деньги только в PLN: «0 ₴» был бы неправдой.
+        expect(none).toMatchObject({ unrated: { PLN: 5 } })
+        expect(none).not.toHaveProperty('totalUah')
+      })
+
+      it('нет курса EUR или USD — как раньше: ни итога, ни отметок, только суммы по валютам', async () => {
+        for (const now of [BEFORE_RATES, '2024-01-11T10:00:00Z']) {
+          const { rateDate, stages } = await totalsOf(now)
+          expect(rateDate).toBeNull()
+          expect(stages[0]).toEqual({
+            stageId: mixed.stages[0],
+            count: 5,
+            sums: { EUR: 100, JPY: 150.5, PLN: 1200, UAH: 50 },
+          })
+        }
+      })
+
+      it('курс появился — сумма перешла в итог, отметка исчезла; другие валюты и воронки прежние', async () => {
+        await h.owner
+          .insertInto('exchange_rate')
+          .values({ rate_date: '2024-03-14', currency: 'PLN', rate: 10.123456 })
+          .execute()
+        try {
+          const { rateDate, stages } = await totalsOf(FRIDAY_NOON)
+          // Курс PLN — на день раньше остальных: дата итога — самая ранняя.
+          expect(rateDate).toBe('2024-03-14')
+          // 4173.4567 + 1200 × 10.123456 = 16321.6039.
+          expect(stages[0]).toMatchObject({ totalUah: 16321.6, unrated: { JPY: 150.5 } })
+          expect(stages[1]).toMatchObject({ totalUah: 3037.04 })
+          expect(stages[1]).not.toHaveProperty('unrated')
+          expect(stages[4]).toMatchObject({ totalUah: 50.62 })
+          const other = await aggregatesAt(admin, FRIDAY_NOON)
+          expect(other.rateDate).toBe('2024-03-15')
+          const first = other.stages.find((s) => s.stageId === pipeline.stages[0])
+          expect(first?.totalUah).toBe(68049.96)
+          // Этап «нулі»: в PLN одни нули — её курс итога не меняет и дату не сдвигает.
+          const zeros = await totalsAt(admin, FRIDAY_NOON, mixed.stages[3] ?? '')
+          expect(zeros).toMatchObject({ sums: { PLN: 0 }, totalUah: 0, rateDate: '2024-03-15' })
+        } finally {
+          await h.owner.deleteFrom('exchange_rate').where('currency', '=', 'PLN').execute()
+        }
+      })
     })
 
     it('итог списка: без права на сделки — 403, неверный фильтр — 400', async () => {

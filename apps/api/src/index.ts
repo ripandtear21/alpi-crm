@@ -113,6 +113,8 @@ const app = createApp({
   webhooks,
   // «Провести заново входящие» — фоновая задача (intake/replay.ts).
   inbound: { enqueueReplay: jobs.enqueueInboundReplay },
+  // Есть ли у НБУ курс добавленной валюты (currencies/rate-check.ts).
+  rates: { fetch },
 })
 
 const server = serve({ fetch: app.fetch, port, ...(hostname ? { hostname } : {}) }, (info) => {

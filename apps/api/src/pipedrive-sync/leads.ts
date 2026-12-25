@@ -8,7 +8,13 @@ import type { PipedriveSyncClient, Query } from '../pipedrive-filters/client.ts'
 import { OUT_OF_TRASH } from '../trash/mark.ts'
 import { defaultProjectId, ownerIn, type PartyHomes, partyHomes } from './contacts.ts'
 import { withSyncProject } from './context.ts'
-import { calendarDate, dealContact, linkedParty, UNKNOWN_CURRENCY } from './deals.ts'
+import {
+  calendarDate,
+  dealContact,
+  linkedParty,
+  UNKNOWN_CURRENCY,
+  writeWaitingMoney,
+} from './deals.ts'
 import {
   fillCustomValues,
   mapCustomValues,
@@ -420,6 +426,10 @@ async function writeLead(
   const row = await leadRow(trx, pd.pipedriveId)
   const returns = comesBack(ctx, row, null, pd.updatedAt)
   if (row && !isNewer(pd.updatedAt, row.updated_at) && !returns) {
+    if (!sameTime(pd.updatedAt, row.updated_at)) {
+      const money = { ...pd, currency: pd.currency ?? row.currency }
+      await writeWaitingMoney(trx, row, money, key(UNKNOWN_CURRENCY), issues)
+    }
     // Та же версия, а организации в проекте раньше не было (PENDING_LINK) — досвязать, как у
     // сделки: только живой копии и только той же версией.
     if (
@@ -621,7 +631,7 @@ export async function upsertLead(ctx: LeadSyncContext, raw: unknown): Promise<Le
   if (pd.archived || pd.deleted) {
     return [await retireIn(ctx.db, projectId, pd.pipedriveId, pd.updatedAt)]
   }
-  const issues = newIssues()
+  const issues = newIssues(pd.updatedAt)
   const visiting = await isVisiting(ctx, projectId, pd)
   const write = await withSyncProject(ctx.db, projectId, (trx) =>
     withIssues(trx, issues, () => writeLead(trx, ctx, projectId, pd, raw, issues, visiting)),

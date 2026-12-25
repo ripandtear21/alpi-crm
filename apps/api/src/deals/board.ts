@@ -49,7 +49,8 @@ import { listedOwner } from '../members/active-member.ts'
 import { findPipeline } from '../pipelines/access.ts'
 import { loadCardFields } from '../pipelines/card-fields.ts'
 import { type IsoDate, todayIn } from '../rates/dates.ts'
-import { rateOn } from '../rates/store.ts'
+import { RATE_CURRENCIES } from '../rates/nbu.ts'
+import { type RateOnDate, ratesOn } from '../rates/store.ts'
 import {
   cursorZone,
   pageZones,
@@ -243,13 +244,22 @@ export type DealsPage = Page<BoardDeal>
 /** Суммы по валютам: только валюты, где сделки есть. */
 export type CurrencySums = Partial<Record<CurrencyCode, number>>
 
+/** Итог в гривнах и то, что в него не вошло (uahTotal). */
+export interface UahTotal {
+  /**
+   * Сумма в гривнах по курсу НБУ на `rateDate`, до копеек. Нет — либо курсов EUR и USD нет, либо все
+   * деньги — в валютах без курса (`unrated`).
+   */
+  totalUah?: number
+  /** Суммы в валютах без курса: в `totalUah` их нет. Нет поля — в итог вошло всё. */
+  unrated?: CurrencySums
+}
+
 /** Колонка канбана: число сделок и суммы по валютам (только валюты, где сделки есть). */
-export interface StageAggregate {
+export interface StageAggregate extends UahTotal {
   stageId: string
   count: number
   sums: CurrencySums
-  /** Итог в гривнах по курсу НБУ на `rateDate`, до копеек; нет — курсов нет. */
-  totalUah?: number
 }
 
 export interface PipelineAggregates {
@@ -259,11 +269,9 @@ export interface PipelineAggregates {
 }
 
 /** Итог списка сделок по фильтру (`GET /v1/deals/totals`): все сделки фильтра, не страница. */
-export interface DealTotals {
+export interface DealTotals extends UahTotal {
   count: number
   sums: CurrencySums
-  /** Итог в гривнах по курсу НБУ на `rateDate`, до копеек; нет — курсов нет. */
-  totalUah?: number
   /** Дата курса НБУ; null — курсов нет. */
   rateDate: IsoDate | null
 }
@@ -1215,24 +1223,32 @@ export async function projectToday(ctx: Pick<DealContext, 'db' | 'projectId'>): 
   return todayIn(await projectTimezone(ctx.db, ctx.projectId))
 }
 
-/** Курсы НБУ для итога в гривнах: гривен за единицу и дата курса. */
+/** Курсы НБУ для итога в гривнах: по валютам, у которых курс есть, и общая дата. */
 interface UahRates {
-  EUR: number
-  USD: number
+  known: ReadonlyMap<CurrencyCode, RateOnDate>
   rateDate: IsoDate
 }
 
 /**
- * Курсы EUR и USD на `today` (rateOn: последний курс не позже даты). Нет хотя бы одного — null:
- * итог в гривнах не считается. Даты курсов разошлись (НБУ не дал одну валюту) — `rateDate`
- * раньшая из двух.
+ * Курсы EUR, USD и валют с деньгами из `sums` (суммы посчитанных сделок) на `today` (ratesOn: последний
+ * курс не позже даты). Нет EUR или USD — null: итог в гривнах не считается, даже если других валют нет.
+ * Даты курсов разошлись (НБУ не дал одну валюту) — `rateDate` самая ранняя; валюта, где одни нули,
+ * итога не меняет и дату не сдвигает.
  */
-async function uahRates(ctx: Pick<DealContext, 'db'>, today: IsoDate): Promise<UahRates | null> {
-  const eur = await rateOn(ctx.db, 'EUR', today)
-  const usd = await rateOn(ctx.db, 'USD', today)
-  if (!eur || !usd) return null
-  const rateDate = eur.rateDate.localeCompare(usd.rateDate) <= 0 ? eur.rateDate : usd.rateDate
-  return { EUR: eur.rate, USD: usd.rate, rateDate }
+async function uahRates(
+  ctx: Pick<DealContext, 'db'>,
+  sums: readonly { currency: CurrencyCode; sum: string }[],
+  today: IsoDate,
+): Promise<UahRates | null> {
+  const paid = sums.filter(({ sum }) => Number(sum) !== 0).map(({ currency }) => currency)
+  const known = await ratesOn(ctx.db, [...RATE_CURRENCIES, 'UAH', ...paid], today)
+  if (!RATE_CURRENCIES.every((currency) => known.has(currency))) return null
+  // У UAH дата — сам `today`, позже неё курсов не бывает: на раннюю дату она не влияет.
+  const rateDate = [...known.values()].reduce(
+    (first, rate) => (rate.rateDate < first ? rate.rateDate : first),
+    today,
+  )
+  return { known, rateDate }
 }
 
 /** Десятичная строка базы («1250.10», «-3.5») — целое в единицах 10^-scale. */
@@ -1248,23 +1264,28 @@ function scaled(value: string, scale: number): bigint {
  * копейки — от нуля). Целые числа: копейки × миллионные доли курса (numeric(18,6)), без ошибок
  * двоичных дробей. `sums` — суммы по валютам строками базы.
  *
- * Есть сумма в валюте без курса — итога нет вовсе: неполный выглядел бы как полный.
- * shortcut: курсы есть только у EUR и USD; остальные валюты проекта — тикет crm-build/40.
+ * Сумма в валюте без курса в итог не входит и идёт в `unrated`: неполный итог без неё выглядел бы как
+ * полный (тикет crm-build/40). Сделки на ноль отмечать незачем — итога они не меняют. Денег в валютах
+ * с курсом нет, а без курса есть — нет и `totalUah`: «0 ₴» был бы неправдой.
  */
 function uahTotal(
   sums: readonly (readonly [CurrencyCode, string])[],
-  { rateDate: _, ...known }: UahRates,
-): { totalUah?: number } {
-  const rates: Partial<Record<CurrencyCode, number>> = known
+  { known }: UahRates,
+): UahTotal {
   const MICRO = 1_000_000n
   let total = 0n
+  const unrated: CurrencySums = {}
   for (const [currency, sum] of sums) {
-    const rate = currency === 'UAH' ? 1 : rates[currency]
-    if (rate === undefined) return {}
-    total += scaled(sum, 2) * BigInt(Math.round(rate * 1e6))
+    const amount = scaled(sum, 2)
+    const rate = known.get(currency)?.rate
+    if (rate !== undefined) total += amount * BigInt(Math.round(rate * 1e6))
+    else if (amount !== 0n) unrated[currency] = Number(sum)
   }
+  const partial = Object.keys(unrated).length > 0
+  if (partial && total === 0n) return { unrated }
   const half = total < 0n ? -MICRO / 2n : MICRO / 2n
-  return { totalUah: Number((total + half) / MICRO) / 100 }
+  const totalUah = Number((total + half) / MICRO) / 100
+  return { totalUah, ...(partial ? { unrated } : {}) }
 }
 
 /**
@@ -1288,7 +1309,7 @@ export async function pipelineAggregates(
     .orderBy('deal.stage_id')
     .orderBy('deal.currency')
     .execute()
-  const rates = await uahRates(ctx, today)
+  const rates = await uahRates(ctx, rows, today)
   const stages = new Map<string, StageAggregate>()
   const exact = new Map<string, [CurrencyCode, string][]>()
   for (const row of rows) {
@@ -1350,7 +1371,7 @@ export async function dealTotals(
     .groupBy('deal.currency')
     .orderBy('deal.currency')
     .execute()
-  const rates = await uahRates(ctx, today)
+  const rates = await uahRates(ctx, rows, today)
   const totals: DealTotals = { count: 0, sums: {}, rateDate: rates?.rateDate ?? null }
   for (const row of rows) {
     totals.count += Number(row.count)
