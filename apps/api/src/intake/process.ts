@@ -1,12 +1,15 @@
 import type { Database } from '@alpi/db'
 import {
+  can,
   cutText,
   formatPhone,
   hasPhoneOrEmail,
   NAMELESS,
   type ParsedRegistration,
+  parseRolePermissions,
   phoneKey,
   phoneLinkKey,
+  pipelineAllowed,
   type RegistrationAccepted,
   type RegistrationWarning,
   registrationE164,
@@ -35,7 +38,7 @@ import { enqueueDuplicateScan } from '../duplicates/queue.ts'
 import { emitEvent } from '../events/emit.ts'
 import { customInsert } from '../fields/values.ts'
 import { lockActiveMember, memberIdByEmail } from '../members/active-member.ts'
-import { notifyRepeatRegistration } from '../notifications/notifications.ts'
+import { notifyRepeatRegistration, type RepeatNotice } from '../notifications/notifications.ts'
 import { findListValue } from '../value-lists/value-lists.ts'
 import type { IntakeSource } from './auth.ts'
 import { prepareDealFields, type StoredFieldIssue, sentMappings } from './deal-fields.ts'
@@ -69,10 +72,9 @@ import { fillOpenDeal, prepareDealTargets } from './deal-targets.ts'
 //    У источника с выбором «всегда новая сделка» (deal_mode, тикет crm-intake/13) сделка всегда
 //    новая: открытые не ищутся и не сравниваются. От второй сделки по той же заявке защищает
 //    только event_id (шаг 1).
-// 5. Регистрация, события, история. Легла в открытую сделку — её ответственному уведомление
-//    «повторная заявка» (тикет crm-intake/17); нет ответственного — никому, сделка в общей очереди.
-//    Создала новую — ответственным остальных открытых сделок контакта, в любой воронке, по одному
-//    (openDealOwners, тикет crm-intake/18).
+// 5. Регистрация, события, история. Ответственным всех открытых сделок контакта, в любой воронке, —
+//    уведомление «повторная заявка», каждому одно (repeatNotices; тикеты crm-intake/17, 18 и
+//    crm-build/41); ответственный новой сделки его не получает.
 // 6. Поиск дублей контакта (тикет crm-intake/05) — после каждой регистрации, той же транзакцией:
 //    регистрация могла поставить контакту имя.
 // Порядок блокировок — ключи, контакт, сделка: тот же «контакт, потом сделка», что у слияния и
@@ -335,35 +337,63 @@ async function lockOpenDeal(
 const openDeals = (trx: Kysely<Database>, contactId: string) =>
   trx
     .selectFrom('deal')
-    .where('primary_contact_id', '=', contactId)
-    .where('status', '=', 'open')
-    .where('archived_at', 'is', null)
-    .where('deleted_at', 'is', null)
-    .where('merged_into_id', 'is', null)
+    .where('deal.primary_contact_id', '=', contactId)
+    .where('deal.status', '=', 'open')
+    .where('deal.archived_at', 'is', null)
+    .where('deal.deleted_at', 'is', null)
+    .where('deal.merged_into_id', 'is', null)
 
-/** Кому сказать о регистрации: ответственный и его открытая сделка (null — регистрация в ней). */
-interface RepeatNotice {
-  ownerId: string
-  openDealId: string | null
+/**
+ * Видит ли роль сделки воронки `pipelineId`, за которые отвечает сам участник: право «сделки:
+ * смотреть» и открытая воронка. Права, которые не разобрать, не роняют приём заявки: сделка не видна.
+ */
+function seesOwnDeal(role: { is_admin: boolean; permissions: unknown }, pipelineId: string) {
+  if (role.is_admin) return true
+  const parsed = parseRolePermissions(role.permissions)
+  return (
+    parsed.ok &&
+    can(parsed.permissions, 'deals', 'view') &&
+    pipelineAllowed(parsed.permissions.pipelines, pipelineId)
+  )
 }
 
 /**
- * Ответственные открытых сделок контакта во всех воронках — о новой сделке клиента (тикет
- * crm-intake/18). Человек — один раз, из нескольких его сделок — последняя изменённая. Сделки без
+ * Кому сказать о регистрации: действующие ответственные открытых сделок контакта во всех воронках
+ * (тикеты crm-intake/18, crm-build/41). Человек — один раз, со своей сделкой: сначала та, которую он
+ * видит, из таких — та, куда легла заявка (`landedId`), дальше — последняя изменённая. Сделки без
  * ответственного — в общей очереди, о них говорить некому.
+ *
+ * Заявка легла в открытую сделку — остальным говорят, только если свою они видят; её ответственному —
+ * всегда. Заявка создала новую (`landedId` null) — всем: что показать, решает чтение
+ * (notifications/routes.ts).
  */
-async function openDealOwners(trx: Kysely<Database>, contactId: string): Promise<RepeatNotice[]> {
+async function repeatNotices(
+  trx: Kysely<Database>,
+  contactId: string,
+  landedId: string | null,
+): Promise<RepeatNotice[]> {
   const rows = await openDeals(trx, contactId)
-    .select(['id', 'owner_id'])
-    .distinctOn('owner_id')
-    .where('owner_id', 'is not', null)
-    .orderBy('owner_id')
-    .orderBy('updated_at', 'desc')
-    .orderBy('id', 'desc')
+    .innerJoin('project_member as m', (join) =>
+      join
+        .onRef('m.user_id', '=', 'deal.owner_id')
+        .onRef('m.project_id', '=', 'deal.project_id')
+        .on('m.disabled_at', 'is', null),
+    )
+    .innerJoin('role as r', (join) =>
+      join.onRef('r.id', '=', 'm.role_id').onRef('r.project_id', '=', 'm.project_id'),
+    )
+    .select(['deal.id', 'deal.pipeline_id', 'm.user_id', 'r.is_admin', 'r.permissions'])
+    .orderBy('deal.updated_at', 'desc')
+    .orderBy('deal.id', 'desc')
     .execute()
-  return rows.flatMap(({ id, owner_id }) =>
-    owner_id === null ? [] : [{ ownerId: owner_id, openDealId: id }],
-  )
+  const best = new Map<string, { id: string; rank: number }>()
+  for (const row of rows) {
+    const rank = (seesOwnDeal(row, row.pipeline_id) ? 2 : 0) + (row.id === landedId ? 1 : 0)
+    if (rank > (best.get(row.user_id)?.rank ?? -1)) best.set(row.user_id, { id: row.id, rank })
+  }
+  return [...best]
+    .filter(([, { rank }]) => landedId === null || rank > 0)
+    .map(([ownerId, { id }]) => ({ ownerId, openDealId: id === landedId ? null : id }))
 }
 
 /**
@@ -476,11 +506,11 @@ async function resolveDeal(
   if (fieldIssues.length > 0) warnings.push('DEAL_FIELDS_SKIPPED')
   if (open) {
     await fillOpenDeal(author, open, fields.write, targets)
-    const notices = open.owner_id === null ? [] : [{ ownerId: open.owner_id, openDealId: null }]
+    const notices = await repeatNotices(trx, contact.id, open.id)
     return { ok: true, id: open.id, created: false, notices, fieldIssues }
   }
   // До вставки: новая сделка сама стала бы открытой сделкой контакта.
-  const notices = await openDealOwners(trx, contact.id)
+  const notices = await repeatNotices(trx, contact.id, null)
   const place = await newDealPlacement(trx, settings, warnings)
   if (!place.ok) return place
   const title = await dealTitle(trx, source, contact, reg.text)
@@ -590,14 +620,7 @@ export async function processRegistration(
     .where('kind', '=', 'registration')
     .where('event_id', '=', reg.eventId)
     .execute()
-  for (const { ownerId, openDealId } of deal.notices) {
-    await notifyRepeatRegistration(trx, {
-      projectId: source.projectId,
-      recipientId: ownerId,
-      registrationId: id,
-      ...(openDealId === null ? {} : { openDealId }),
-    })
-  }
+  await notifyRepeatRegistration(trx, source.projectId, id, deal.notices)
   await emitEvent(author, 'registration.created', {
     registration_id: id,
     contact_id: contact.row.id,

@@ -36,7 +36,8 @@ import {
 //   и форма «повторной заявки» (тикет crm-intake/17): нужны право «сделки: смотреть», охват чтения и
 //   живая сделка, иначе `deal: null` и `form: null`. Заявка создала новую сделку, а получатель её не
 //   видит — `deal` ведёт на его открытую сделку, без формы и всего другого о новой (тикет
-//   crm-intake/18). Имени, телефона и email в ответе нет.
+//   crm-intake/18). Так же, когда заявка легла в сделку другого ответственного (тикет crm-build/41).
+//   Имени, телефона и email в ответе нет.
 // - Только по сессии: маршрутов с отметкой apiKeyRoute здесь нет, ключ API получает 403
 //   API_KEY_NOT_ALLOWED (middleware/api-key.ts).
 
@@ -72,7 +73,8 @@ export interface NotificationView {
   count: number
   /**
    * Сделка повторной заявки; она удалена или вне охвата чтения — открытая сделка получателя, если
-   * заявка создала новую. null — другой вид, или не видна ни одна.
+   * заявка создала новую. Заявка легла в сделку другого ответственного — всегда своя. null — другой
+   * вид, или не видна ни одна.
    */
   deal: { id: string; title: string } | null
   /** Форма повторной заявки; null — не прислана или сделка не видна. */
@@ -218,19 +220,42 @@ const openDealNow = (alias: 'n' | 'notification') => sql`(
 )`
 
 /**
+ * Заявка легла в прежнюю открытую сделку другого ответственного, а получателю говорят о его собственной
+ * (тикет crm-build/41): уведомление — только о ней. Сделку, которую завела заявка, отличает время: у них
+ * оно одно, `now()` их общей транзакции. Слияние переносит заявку в оставшуюся, поэтому заведённая ею
+ * сделка ищется и среди слитых; осталась своя сделка получателя — она не чужая.
+ */
+const landedInOther = (alias: 'n' | 'notification') => sql<boolean>`(
+  ${sql.ref(`${alias}.open_deal_id`)} is not null and exists (
+    select 1 from registration lr
+    where lr.id = ${sql.ref(`${alias}.registration_id`)} and lr.deal_id is not null
+      and lr.deal_id is distinct from ${openDealNow(alias)}
+      and not exists (
+        with recursive part(id, created_at) as (
+          select x.id, x.created_at from deal x where x.id = lr.deal_id
+          union
+          select x.id, x.created_at from deal x
+          join part on x.project_id = lr.project_id and x.merged_into_id = part.id
+        )
+        select 1 from part where part.created_at = lr.created_at
+      )
+  )
+)`
+
+/**
  * Уведомление не о сделке воронки, закрытой роли: иначе список и число непрочитанных говорили бы о
  * сделке, которой человек не видит (тикет crm-build/33). Открыли воронку — уведомления вернулись.
  * Новая сделка — в закрытой, но у получателя есть своя открытая, и её воронка открыта, — уведомление
- * остаётся и ведёт в неё (тикет crm-intake/18).
+ * остаётся и ведёт в неё (тикет crm-intake/18). Заявка легла в чужую сделку — решает только своя.
  */
 const aboutOpenDeal = (alias: 'n' | 'notification', access: PipelineAccess) =>
   access === 'all'
     ? sql<boolean>`true`
     : sql<boolean>`(
-        not ${dealInClosedPipeline(
+        not (${landedInOther(alias)} or ${dealInClosedPipeline(
           sql`(select r.deal_id from registration r where r.id = ${sql.ref(`${alias}.registration_id`)})`,
           access,
-        )}
+        )})
         or exists (
           select 1 from deal own where own.id = ${openDealNow(alias)} and own.deleted_at is null
             and ${pipelineInAccess(sql.ref('own.pipeline_id'), access)}
@@ -270,6 +295,7 @@ async function listNotifications(c: Ctx): Promise<Result<NotificationsPage>> {
     left join registration r on r.project_id = n.project_id and r.id = n.registration_id
     left join deal d on d.project_id = n.project_id and d.id = r.deal_id
       and d.deleted_at is null and d.merged_into_id is null
+      and not ${landedInOther('n')}
       and ${visible(dealColumns('d'))}
     left join deal o on n.open_deal_id is not null and d.id is null
       and o.project_id = n.project_id and o.id = ${openDealNow('n')} and o.deleted_at is null
