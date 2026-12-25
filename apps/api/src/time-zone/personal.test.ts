@@ -720,6 +720,25 @@ describe('день смотрящего', () => {
       }
     })
 
+    it('период списка задач без личного пояса — готовой датой: в условии база её не считает (crm-build/26)', async () => {
+      const recorder = recordSql()
+      const app = createApp({ auth: h.auth, db: h.appDb.withPlugin(recorder.plugin) })
+      for (const [period, day] of [
+        ['this_week', '2026-11-30'],
+        ['next_week', '2026-11-30'],
+        ['today', '2026-12-04'],
+        ['tomorrow', '2026-12-04'],
+      ]) {
+        const commands = await recorder.during(() =>
+          at(() => json(plain.call(app, 'GET', `/v1/tasks?limit=200&period=${period}`, { project }))),
+        )
+        const list = commands.find((command) => command.sql.includes('sort_key'))
+        expect(list?.sql, period).not.toContain('date_trunc')
+        // День — параметром обоих краёв периода.
+        expect(list?.parameters.filter((value) => value === day), period).toHaveLength(2)
+      }
+    })
+
     it('пояс с теми же часами, но другим именем — те же строки и числа: ветка своего дня не теряет строк', async () => {
       // Бухарест и Киев переводят часы одинаково, а имена разные: SQL — ветки «свой день».
       const read = async () => {
