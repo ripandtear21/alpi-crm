@@ -1,7 +1,8 @@
 # Ночная сверка с Pipedrive не держит все списки в памяти
 
 Type: task
-Status: open 2026-12-24T17:20Z
+Status: done 2026-12-25T02:52Z
+PR: #532
 Risk: high
 Blocked by: 39
 Source: замер crm-pipedrive-sync/37 на полном объёме выдуманных данных; устройство — умолчания управляющей сессии, не слова владельца
@@ -65,12 +66,16 @@ Source: замер crm-pipedrive-sync/37 на полном объёме выду
 
 - [ ] Сверка полного объёма на GitHub проходит с пределом кучи 1 ГБ; таблица памяти и времени до и после.
   - evidence: test-run pass · 100 %, до и после на одной машине, предел кучи 1 ГБ, 498 МБ и 218,7 с: `node bench.ts nightly 1` exit 0, GitHub Actions 51687671074 · linux - · 3bf074c76ebc0add68235d56570ed7939ab13a14
+  - evidence: review pass · PR #532 · - - · a9303016e8b9f5d00d310878f5737347f3a93808
 - [ ] Прежние тесты сверки зелёные без изменения ожиданий.
   - evidence: test-run pass · `pnpm vitest run` тестов синхронизации, настроек, задач и команд exit 0, прежние тесты сверки не менялись, GitHub Actions 51699540490 · linux - · 763c49672c28b660913e81fbcf9bd28c52084b58
   - evidence: test-run pass · `pnpm vitest run reconcile-lists.test.ts` exit 0 на этом коде и на сверке из main, GitHub Actions 51701604317 · linux - · c18e8db439263c54bf29ade6539b5ff3d3204f3e
+  - evidence: review pass · PR #532 · - - · a9303016e8b9f5d00d310878f5737347f3a93808
 - [ ] Тесты: обрыв, нехватка места, остатки прошлого запуска убраны.
   - evidence: test-run pass · `pnpm vitest run` с reconcile-files.test.ts exit 0, GitHub Actions 51699540490 · linux - · 763c49672c28b660913e81fbcf9bd28c52084b58
+  - evidence: review pass · PR #532 · - - · a9303016e8b9f5d00d310878f5737347f3a93808
 - [ ] `pnpm verify` зелёный (CI).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51709041297 · ci - · a9303016e8b9f5d00d310878f5737347f3a93808
 
 Проверка: линзы `correctness` и `simplification`, полное ревью ветки.
 
