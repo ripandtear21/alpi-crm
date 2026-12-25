@@ -1,7 +1,8 @@
 # Заявка: поля сделки из анкеты и уведомление о новой сделке клиента
 
 Type: task
-Status: open 2026-12-25T04:50Z
+Status: done 2026-12-25T08:33Z
+PR: #540
 Blocked by: None
 Risk: high
 Source: пункты 21 и 23 списка, который владелец одобрил целиком 2026-12-24 (`.scratch/crm-mvp/spec.md`, 13.0.5); остаток нашла сверка с кодом 2026-12-25. Состав полей и правила — решение управляющей сессии, не слова владельца
@@ -32,15 +33,21 @@ Source: пункты 21 и 23 списка, который владелец од
 
 - [ ] Тест: каждое из четырёх полей в новой и в открытой сделке; нераспознанное значение — заявка принята, предупреждение в журнале.
   - evidence: test-run pass · deal-targets.test.ts, «новая сделка: сумма в выбранной валюте, дата, метки…, организация», «открытая сделка: заполняется только пустое…», «не распознано … — заявка принята, поле пустое, причина в журнале»; GitHub run 51739061162, job «тесты» success · linux - · a4dc2d72aa0eef9440f136599e5f5f1e8d7166ff
+  - evidence: review pass · PR #540 · - - · d7e150c384f62ef24353b16bae3a301023ce6ccf
 - [ ] Тест: организация найдена, создана, неоднозначна; чужой проект не виден; две одинаковые заявки сразу не создают двух организаций.
   - evidence: test-run pass · deal-targets.test.ts, «организация по названию»: точное название, корзина и чужой проект, несколько, две заявки сразу; GitHub run 51739061162, job «тесты» success · linux - · a4dc2d72aa0eef9440f136599e5f5f1e8d7166ff
+  - evidence: review pass · PR #540 · - - · d7e150c384f62ef24353b16bae3a301023ce6ccf
 - [ ] Тест: уведомление при новой сделке — другая воронка, «завжди нова угода», ответственный без права на новую сделку, отключённый ответственный, повтор заявки.
   - evidence: test-run pass · repeat-registration.test.ts, «заявка создала новую сделку, а у клиента есть открытая (тикет crm-intake/18)»; GitHub run 51739061162, job «тесты» success · linux - · a4dc2d72aa0eef9440f136599e5f5f1e8d7166ff
+  - evidence: review pass · PR #540 · - - · d7e150c384f62ef24353b16bae3a301023ce6ccf
 - [ ] Прежние настройки источников работают без изменений; миграция, если нужна, вперёд и назад.
   - evidence: test-run pass · intake-deal-targets.test.ts (миграция 0093 вперёд и назад), intake-sources.test.ts, source-settings.test.ts; GitHub run 51735054702, эти файлы зелёные · linux - · 863ea6e9f1064e6555625a2cf5623e9ad8069dd7
+  - evidence: review pass · PR #540 · - - · d7e150c384f62ef24353b16bae3a301023ce6ccf
 - [ ] Снимки настройки: 390 и 1440 px, обе темы. Данные выдуманные.
   - evidence: screenshot pass · 8 снимков .scratch/crm-intake/evidence/18-*.png, 390 и 1440 px, обе темы; данные выдуманные; GitHub run 51735054702, job «снимки» success · linux dev · 863ea6e9f1064e6555625a2cf5623e9ad8069dd7 · scrub: 2026-12-25
+  - evidence: review pass · PR #540 · - - · d7e150c384f62ef24353b16bae3a301023ce6ccf
 - [ ] `pnpm verify` зелёный (CI).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51741028580 · ci - · d7e150c384f62ef24353b16bae3a301023ce6ccf
 
 ## Результат
 
