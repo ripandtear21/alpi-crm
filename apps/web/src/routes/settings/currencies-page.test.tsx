@@ -145,6 +145,52 @@ describe('экран «Валюти»', () => {
   })
 })
 
+/** Валюта новой суммы. */
+function NewAmount() {
+  const [currency, setCurrency] = useCurrencyChoice('p1')
+  return (
+    <CurrencySelect
+      projectId="p1"
+      aria-label="Валюта"
+      value={currency}
+      onChange={(event) => setCurrency(event.target.value)}
+    />
+  )
+}
+
+/** Валюта записи, где сейчас USD. */
+function Editor() {
+  const [value, setValue] = useState('USD')
+  return (
+    <CurrencySelect
+      projectId="p1"
+      aria-label="Валюта"
+      current="USD"
+      value={value}
+      onChange={(event) => setValue(event.target.value)}
+    />
+  )
+}
+
+/** Своё поле «деньги» новой записи; каждый черновик — в `onDraft`. */
+function Money({ onDraft }: { onDraft: (draft: FieldDraft) => void }) {
+  const [draft, setDraft] = useState(initialDraft('money', undefined))
+  return (
+    <FieldEditor
+      projectId="p1"
+      field={{ type: 'money', options: [] }}
+      label="Бюджет"
+      draft={draft}
+      onDraft={(next) => {
+        setDraft(next)
+        onDraft(next)
+      }}
+      value={undefined}
+      members={[]}
+    />
+  )
+}
+
 describe('выбор валюты', () => {
   function wrap(api: FakeCurrenciesApi, children: ReactNode) {
     render(
@@ -165,18 +211,6 @@ describe('выбор валюты', () => {
     projectCurrency({ code: 'USD', position: 3, archivedAt: ARCHIVED_AT }),
   ]
 
-  function NewAmount() {
-    const [currency, setCurrency] = useCurrencyChoice('p1')
-    return (
-      <CurrencySelect
-        projectId="p1"
-        aria-label="Валюта"
-        value={currency}
-        onChange={(event) => setCurrency(event.target.value)}
-      />
-    )
-  }
-
   it('новая сумма: валюта проекта по умолчанию, архивной среди вариантов нет', async () => {
     wrap(fakeCurrenciesApi(archivedUsd()), <NewAmount />)
     await waitFor(() => expect(offered()).toEqual(['EUR', 'UAH']))
@@ -186,18 +220,6 @@ describe('выбор валюты', () => {
   })
 
   it('у записи с архивной валютой она остаётся с пометкой, и к ней можно вернуться', async () => {
-    function Editor() {
-      const [value, setValue] = useState('USD')
-      return (
-        <CurrencySelect
-          projectId="p1"
-          aria-label="Валюта"
-          current="USD"
-          value={value}
-          onChange={(event) => setValue(event.target.value)}
-        />
-      )
-    }
     wrap(fakeCurrenciesApi(archivedUsd()), <Editor />)
     await waitFor(() => expect(offered()).toEqual(['EUR', 'UAH', 'USD (в архіві)']))
     fireEvent.change(select(), { target: { value: 'EUR' } })
@@ -229,27 +251,13 @@ describe('выбор валюты', () => {
       await wait
       return answer(projectId)
     }
-    let last: FieldDraft = ''
-    function Money() {
-      const [draft, setDraft] = useState(initialDraft('money', undefined))
-      last = draft
-      return (
-        <FieldEditor
-          projectId="p1"
-          field={{ type: 'money', options: [] }}
-          label="Бюджет"
-          draft={draft}
-          onDraft={setDraft}
-          value={undefined}
-          members={[]}
-        />
-      )
-    }
-    wrap(api, <Money />)
+    const drafts: FieldDraft[] = []
+    wrap(api, <Money onDraft={(draft) => drafts.push(draft)} />)
     fireEvent.change(screen.getByRole('textbox', { name: 'Бюджет' }), { target: { value: '5' } })
-    expect(last).toEqual({ amount: '5', currency: '' })
+    expect(drafts).toEqual([{ amount: '5', currency: '' }])
     ready()
-    await waitFor(() => expect(last).toEqual({ amount: '5', currency: 'UAH' }))
+    await waitFor(() => expect(drafts.at(-1)).toEqual({ amount: '5', currency: 'UAH' }))
+    expect(drafts).toHaveLength(2)
   })
 })
 

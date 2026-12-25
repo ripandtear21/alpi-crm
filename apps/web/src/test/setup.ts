@@ -1,9 +1,4 @@
-import {
-  STARTER_CURRENCIES,
-  STARTER_VALUES,
-  VALUE_LIST_KEYS,
-  VALUE_LIST_PATHS,
-} from '@alpi/shared'
+import { STARTER_CURRENCIES, STARTER_VALUES, VALUE_LIST_KEYS, VALUE_LIST_PATHS } from '@alpi/shared'
 import { cleanup } from '@testing-library/react'
 import { afterEach } from 'vitest'
 import { setViewportWidth } from './viewport.ts'

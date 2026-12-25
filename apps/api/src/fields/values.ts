@@ -129,7 +129,10 @@ export async function loadCustomRules(
   viewer: FieldViewer,
   entity: FieldEntity,
   inputs: readonly CustomValues[],
-  { lock = true, archivedCurrencies = false }: { lock?: boolean; archivedCurrencies?: boolean } = {},
+  {
+    lock = true,
+    archivedCurrencies = false,
+  }: { lock?: boolean; archivedCurrencies?: boolean } = {},
 ): Promise<CustomRules> {
   const { db, permissions } = viewer
   const codes = [...new Set(inputs.flatMap((input) => Object.keys(input)))]

@@ -342,7 +342,8 @@ export function useSystemFieldsForm({
       {codes.has('amount') && (
         <Field
           label={currency === '' ? label('amount') : `${label('amount')} (${currency})`}
-          error={errors.amount}>
+          error={errors.amount}
+        >
           <Input
             inputMode="decimal"
             value={amount}

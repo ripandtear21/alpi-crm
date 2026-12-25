@@ -4,10 +4,10 @@ import {
   type FieldValueProblem,
   fullPermissions,
   hasOptions,
-  isCurrencyCode,
   type IntakeDealTarget,
   type IntakeFieldIssueReason,
   type IntakeFieldProblem,
+  isCurrencyCode,
   normalizeEmail,
   type ParsedRegistration,
 } from '@alpi/shared'

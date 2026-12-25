@@ -1520,7 +1520,9 @@ describe('запись', () => {
     })
 
     it('архивная валюта списка принимается, незнакомая — UNKNOWN_CURRENCY, а в своём поле — UNMAPPED_FIELD', async () => {
-      const [archived] = await write(deal(1701, { ...won, ...there, currency: 'CZK', ...custom('CZK') }))
+      const [archived] = await write(
+        deal(1701, { ...won, ...there, currency: 'CZK', ...custom('CZK') }),
+      )
       expect(archived?.outcome).toBe('created')
       const row = await dealIn(1701, franch)
       expect(row).toMatchObject({ amount: '70.50', currency: 'CZK' })

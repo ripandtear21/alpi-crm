@@ -20,6 +20,7 @@ import {
 } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { ContactRecord } from '../../../components/contact-form/contacts-api.ts'
+import { CurrencySelect } from '../../../components/currencies/currencies-api.tsx'
 import {
   CustomFieldGroups,
   FilledOnlyToggle,
@@ -42,7 +43,6 @@ import {
   problemKey,
 } from '../../../components/custom-fields/field-values.ts'
 import { useSaveErrorText } from '../../../components/custom-fields/save-error.ts'
-import { CurrencySelect } from '../../../components/currencies/currencies-api.tsx'
 import { DateInput, useDateProblem } from '../../../components/date-input/date-input.tsx'
 import { DealProducts } from '../../../components/deal-products/deal-products.tsx'
 import { useUnaccepted } from '../../../components/from-pipedrive/from-pipedrive-api.tsx'

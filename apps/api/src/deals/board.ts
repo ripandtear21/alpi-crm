@@ -66,12 +66,7 @@ import {
 } from './list-columns.ts'
 import { loadNextTasks, type NextTask, nextTaskSortKey } from './next-task.ts'
 import { dealColumns, dealInScope, ownerInScope } from './scope.ts'
-import {
-  type DealContext,
-  type DealStatus,
-  type DealsErrorCode,
-  dealLabelIds,
-} from './store.ts'
+import { type DealContext, type DealStatus, type DealsErrorCode, dealLabelIds } from './store.ts'
 
 // Выдача сделок для канбана и агрегаты его колонок (тикет crm-deals/11).
 //

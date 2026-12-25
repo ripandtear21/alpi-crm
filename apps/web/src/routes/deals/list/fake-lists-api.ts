@@ -1,6 +1,6 @@
 import {
-  type CurrencyCode,
   CUSTOM_FIELD_PREFIX,
+  type CurrencyCode,
   can,
   FILTER_FIELD_ENTITY,
   type FieldDefinitionSummary,

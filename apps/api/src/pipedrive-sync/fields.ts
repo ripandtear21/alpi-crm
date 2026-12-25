@@ -491,6 +491,7 @@ async function fillWaiting(
 ): Promise<void> {
   const keys = [...opened.keys()]
   const optionLinks = await linkedIds(trx, 'field_option')
+  const currencies = await projectCurrencies(trx, { lock: true, archivedUsable: true })
   const table = sql.table(entity)
   for (const type of UNMAPPED_TYPES[entity]) {
     let last: string | null = ''
@@ -532,7 +533,8 @@ async function fillWaiting(
           const filled = Object.hasOwn(row.custom, code) || row.edited.includes(`custom.${code}`)
           if (!row.merged && !filled) {
             const raw = row.waiting[key]
-            const value = await convert(trx, key, field.type, raw, optionLinks, field.options)
+            const { type: kind, options } = field
+            const value = await convert(trx, key, kind, raw, optionLinks, options, currencies)
             if (value === null) continue
             custom[code] = value
           }

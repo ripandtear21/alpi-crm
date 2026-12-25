@@ -1,6 +1,11 @@
 import { randomUUID } from 'node:crypto'
 import type { Database } from '@alpi/db'
-import { type CurrencyCode, discountFits, MAX_LABELS_PER_DEAL, rescaledDiscount } from '@alpi/shared'
+import {
+  type CurrencyCode,
+  discountFits,
+  MAX_LABELS_PER_DEAL,
+  rescaledDiscount,
+} from '@alpi/shared'
 import { type Selectable, sql } from 'kysely'
 import type { ChangeAuthor } from '../change-log/record.ts'
 import { dealLabelIds } from '../deals/store.ts'

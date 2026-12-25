@@ -99,7 +99,8 @@ describe('валюты проекта', () => {
     path: string,
     body?: unknown,
     options: RequestOptions = {},
-  ) => who.api(method, `/v1${path}`, { project, ...(body === undefined ? {} : { body }), ...options })
+  ) =>
+    who.api(method, `/v1${path}`, { project, ...(body === undefined ? {} : { body }), ...options })
 
   async function json<T>(res: Response, status = 200): Promise<T> {
     const text = await res.text()
@@ -291,7 +292,9 @@ describe('валюты проекта', () => {
       })
       // Вернуть и назначить — одним запросом.
       expect(
-        await json(await call(admin, 'PUT', '/currencies/USD', { archived: false, isDefault: true })),
+        await json(
+          await call(admin, 'PUT', '/currencies/USD', { archived: false, isDefault: true }),
+        ),
       ).toMatchObject({ isDefault: true, archivedAt: null })
       // Сделка и допродажа без валюты получают валюту по умолчанию.
       const deal = await newDeal()
@@ -369,10 +372,7 @@ describe('валюты проекта', () => {
             await json(await patchDeal(deal.id, { custom: { budget: null } }))
           },
         ],
-        [
-          'RON',
-          () => setFields(source.source, [{ key: 'a', target: 'amount', currency: 'RON' }]),
-        ],
+        ['RON', () => setFields(source.source, [{ key: 'a', target: 'amount', currency: 'RON' }])],
       ]
       for (const [code, use] of uses) {
         await add(code)
@@ -535,9 +535,9 @@ describe('валюты проекта', () => {
       expect(await all()).toEqual(before)
       // Архив проекта А соседа не трогает: там USD действует.
       const usd = { ...body, currency: 'USD' }
-      expect((await json<DealView>(await call(admin, 'POST', '/deals', usd, from), 201)).currency).toBe(
-        'USD',
-      )
+      expect(
+        (await json<DealView>(await call(admin, 'POST', '/deals', usd, from), 201)).currency,
+      ).toBe('USD')
     })
   })
 
@@ -601,10 +601,7 @@ describe('валюты проекта', () => {
         prices: { USD: 40 },
       })
       const id = await oldDeal()
-      await json(
-        await call(admin, 'POST', `/deals/${id}/products`, { productId: product.id }),
-        201,
-      )
+      await json(await call(admin, 'POST', `/deals/${id}/products`, { productId: product.id }), 201)
       const copy = await json<DealView>(
         await call(admin, 'POST', `/deals/${id}/duplicate`, {}),
         201,

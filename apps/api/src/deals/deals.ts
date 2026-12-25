@@ -2,8 +2,8 @@ import type { Database } from '@alpi/db'
 import {
   BULK_FILL_FIELDS,
   CONTACT_FILL_FIELDS,
-  calendarDayProblem,
   type CurrencyCode,
+  calendarDayProblem,
   can,
   DEAL_COPY_PARTS,
   type DealCopyPart,
@@ -237,9 +237,7 @@ export async function currencyUsable(
 ): Promise<Result<null>> {
   const problem = await checkCurrency(db, currency, current)
   if (problem === 'unknown') return invalid('currency')
-  return problem === 'archived'
-    ? refuse(422, 'CURRENCY_ARCHIVED', { path: 'currency' })
-    : ok(null)
+  return problem === 'archived' ? refuse(422, 'CURRENCY_ARCHIVED', { path: 'currency' }) : ok(null)
 }
 
 /** Поля сделки, общие для создания и изменения; отсутствующее поле не меняется. */

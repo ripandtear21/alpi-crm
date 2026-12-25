@@ -124,7 +124,10 @@ function currencyConditions(
   if (fields[node.field]?.list !== 'currencies') return []
   const { value } = node
   return [
-    { path: `${path}.value`, codes: Array.isArray(value) ? value : value === undefined ? [] : [value] },
+    {
+      path: `${path}.value`,
+      codes: Array.isArray(value) ? value : value === undefined ? [] : [value],
+    },
   ]
 }
 
@@ -140,7 +143,9 @@ export async function unknownFilterCurrency(
   const conditions = currencyConditions(entity, filter)
   if (conditions.length === 0) return null
   const known = await projectCurrencies(db)
-  return conditions.find(({ codes }) => codes.some((code) => !known.has(String(code))))?.path ?? null
+  return (
+    conditions.find(({ codes }) => codes.some((code) => !known.has(String(code))))?.path ?? null
+  )
 }
 
 /** Текст отказа по условию с валютой, которой в проекте нет. */

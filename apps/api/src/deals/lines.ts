@@ -332,8 +332,7 @@ export const addLines = (
   ctx: DealContext,
   id: string,
   lines: readonly NewLine[],
-): Promise<Result<DealView>> =>
-  changeLines(ctx, id, (row) => insertNewLines(ctx, row, lines))
+): Promise<Result<DealView>> => changeLines(ctx, id, (row) => insertNewLines(ctx, row, lines))
 
 export async function addLine(c: Ctx, ctx: DealContext, id: string): Promise<Result<DealView>> {
   const body = await readBody(c)

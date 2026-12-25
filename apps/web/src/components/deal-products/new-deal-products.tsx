@@ -1,7 +1,10 @@
 import {
   type CurrencyCode,
   lineTotal,
-  MAX_NEW_DEAL_LINES, type ProductSummary, sumLineTotals } from '@alpi/shared'
+  MAX_NEW_DEAL_LINES,
+  type ProductSummary,
+  sumLineTotals,
+} from '@alpi/shared'
 import { useTranslation } from 'react-i18next'
 import { useFormat } from '../../format/format-provider.tsx'
 import { Button } from '../../ui/button.tsx'

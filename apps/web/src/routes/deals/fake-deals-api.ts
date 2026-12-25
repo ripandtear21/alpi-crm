@@ -415,7 +415,7 @@ export function fakeDealsApi(deals: BoardDeal[] = []): FakeDealsApi {
           pipelineId: input.pipelineId,
           stageId: input.stageId,
           amount: input.amount ?? 0,
-          currency: input.currency,
+          currency: input.currency ?? 'EUR',
           ownerId: input.ownerId,
           ownerName: input.ownerId === FAKE_ME.id ? FAKE_ME.name : FAKE_COLLEAGUE.name,
           // Ни выбранного, ни нового контакта — сделка без него.

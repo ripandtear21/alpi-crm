@@ -2,11 +2,7 @@ import { type Database, withProject } from '@alpi/db'
 import { cutText, isCalendarDay } from '@alpi/shared'
 import { type Kysely, sql, type Transaction } from 'kysely'
 import { z } from 'zod'
-import {
-  keepMovedCurrencies,
-  moneyCurrencies,
-  projectCurrencies,
-} from '../currencies/store.ts'
+import { keepMovedCurrencies, moneyCurrencies, projectCurrencies } from '../currencies/store.ts'
 import { type DealStatus, MAX_AMOUNT, MAX_TITLE_LENGTH } from '../deals/store.ts'
 import type { PipedriveSyncClient, Query } from '../pipedrive-filters/client.ts'
 import { OUT_OF_TRASH } from '../trash/mark.ts'
@@ -924,7 +920,7 @@ export async function upsertDeal(ctx: DealSyncContext, raw: unknown): Promise<De
   }
   const { current, ...write } = await withRejectedIssue(ctx.db, rejectedKey, () =>
     withSyncProject(ctx.db, projectId, (trx) =>
-      withIssues(trx, issues, () => 
+      withIssues(trx, issues, () =>
         writeDeal(trx, ctx, projectId, pd, raw, issues, leaving, movedMark),
       ),
     ),
