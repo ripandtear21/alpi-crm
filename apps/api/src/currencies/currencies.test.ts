@@ -1,0 +1,846 @@
+import { randomUUID } from 'node:crypto'
+import { setPipedriveMirror } from '@alpi/db'
+import {
+  type FieldGroupSummary,
+  fullPermissions,
+  type IntakeSourceSummary,
+  type IntakeSourceWithKey,
+  type ProductSummary,
+  type ProjectCurrency,
+} from '@alpi/shared'
+import { sql } from 'kysely'
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { DEAL_CHANGE_REGISTRY } from '../deals/bulk-change.ts'
+import type { DealView } from '../deals/store.ts'
+import {
+  type ApiHarness,
+  type Method,
+  ORIGIN,
+  type RequestOptions,
+  type SignedInUser,
+  startApiHarness,
+} from '../testing/api-harness.ts'
+import { createApiKey, createRole, type KeyClient } from '../testing/api-key.ts'
+import { bulkOperations } from '../testing/bulk.ts'
+import { pathError, problemOf } from '../testing/problem.ts'
+
+// Валюты проекта (тикет crm-build/38) на настоящем PostgreSQL, API ходит ролью приложения: список,
+// права, ключ API, зеркало; архивная, чужая и незнакомая валюта у сделки, своего поля, фильтра,
+// заявки, копии, слияния и отмены. Миграция — packages/db/src/project-currencies.test.ts, переезд между
+// проектами — pipedrive-sync/deals.test.ts. Добавлять валюты API пока не даёт, поэтому `PLN` и другие
+// встают в список служебной ролью. Имена — выдуманные.
+
+describe('валюты проекта', () => {
+  let h: ApiHarness
+  let admin: SignedInUser
+  /** Роль видит всё, но настроек проекта не меняет. */
+  let viewer: SignedInUser
+  let project: string
+  let other: string
+  let pipeline: { id: string; stages: string[] }
+  let upsell: { id: string; stages: string[] }
+  let foreignPipeline: { id: string; stages: string[] }
+  let ops: ReturnType<typeof bulkOperations>
+  let counter = 0
+
+  beforeAll(async () => {
+    h = await startApiHarness('alpi_test_currencies_api')
+    admin = await h.signIn('owner')
+    project = (await h.createProject(admin, 'Валюти А')).id
+    other = (await h.createProject(admin, 'Валюти Б')).id
+    pipeline = await createPipeline(project)
+    upsell = await createPipeline(project, true)
+    foreignPipeline = await createPipeline(other)
+    ops = bulkOperations(h, DEAL_CHANGE_REGISTRY, project)
+    const plain = fullPermissions()
+    plain.standalone = []
+    viewer = await h.signIn()
+    await h.owner
+      .insertInto('project_member')
+      .values({
+        project_id: project,
+        user_id: viewer.id,
+        role_id: await createRole(h, project, plain),
+      })
+      .execute()
+    const { id: groupId } = await send<FieldGroupSummary>('/field-groups', {
+      entity: 'deal',
+      nameUk: 'Гроші',
+    })
+    await send('/fields', { groupId, nameUk: 'Бюджет', code: 'budget', type: 'money' })
+  })
+
+  afterAll(async () => {
+    await h?.stop()
+  })
+
+  /** Перед каждым тестом у проекта А — EUR (по умолчанию), UAH, действующий PLN и архивный USD. */
+  beforeEach(async () => {
+    await sql`
+      insert into project_currency (project_id, code, position) values (${project}::uuid, 'PLN', 4)
+      on conflict (project_id, code) do nothing
+    `.execute(h.owner)
+    await sql`
+      update project_currency set is_default = false where project_id = ${project}::uuid
+    `.execute(h.owner)
+    await sql`
+      update project_currency set is_default = code = 'EUR', position = array_position(
+          array['EUR', 'UAH', 'USD', 'PLN'], code
+        ), archived_at = case when code = 'USD' then now() end
+      where project_id = ${project}::uuid
+    `.execute(h.owner)
+  })
+
+  // ---- Запросы --------------------------------------------------------------------------------
+
+  const call = (
+    who: SignedInUser,
+    method: Method,
+    path: string,
+    body?: unknown,
+    options: RequestOptions = {},
+  ) => who.api(method, `/v1${path}`, { project, ...(body === undefined ? {} : { body }), ...options })
+
+  async function json<T>(res: Response, status = 200): Promise<T> {
+    const text = await res.text()
+    expect(res.status, text).toBe(status)
+    return (text === '' ? undefined : JSON.parse(text)) as T
+  }
+
+  const send = async <T>(path: string, body: unknown) =>
+    json<T>(await call(admin, 'POST', path, body), 201)
+
+  /** Отказ: статус и код (и поле). */
+  async function refused(res: Response, status: number, expected: object) {
+    expect(res.status).toBe(status)
+    expect(await problemOf(res)).toEqual(expected)
+  }
+
+  const all = async (inProject = project) =>
+    json<ProjectCurrency[]>(
+      await call(admin, 'GET', '/currencies?archived=true', undefined, { project: inProject }),
+    )
+  const find = async (code: string) => (await all()).find((currency) => currency.code === code)
+
+  async function createPipeline(projectId: string, isUpsell = false) {
+    counter += 1
+    const { id } = await h.owner
+      .insertInto('pipeline')
+      .values({
+        project_id: projectId,
+        code: `cur${counter}`,
+        name: `Воронка ${counter}`,
+        position: counter,
+        is_upsell: isUpsell,
+      })
+      .returning('id')
+      .executeTakeFirstOrThrow()
+    const stages: string[] = []
+    for (const position of [1, 2]) {
+      const stage = await h.owner
+        .insertInto('stage')
+        .values({ project_id: projectId, pipeline_id: id, name: `Етап ${position}`, position })
+        .returning('id')
+        .executeTakeFirstOrThrow()
+      stages.push(stage.id)
+    }
+    return { id, stages }
+  }
+
+  const createDeal = (body: Record<string, unknown> = {}, who = admin) =>
+    call(who, 'POST', '/deals', { title: `Угода ${++counter}`, pipelineId: pipeline.id, ...body })
+  const newDeal = async (body: Record<string, unknown> = {}) =>
+    json<DealView>(await createDeal(body), 201)
+  const patchDeal = (id: string, body: Record<string, unknown>) =>
+    call(admin, 'PATCH', `/deals/${id}`, body)
+  const read = async (id: string) => json<DealView>(await call(admin, 'GET', `/deals/${id}`))
+
+  /** Сделка с суммой и своим полем в валюте `code`, хотя бы и архивной: записана служебной ролью. */
+  async function oldDeal(code = 'USD', extra: Record<string, unknown> = {}): Promise<string> {
+    const { id } = await h.owner
+      .insertInto('deal')
+      .values({
+        project_id: project,
+        title: `Стара ${++counter}`,
+        pipeline_id: pipeline.id,
+        stage_id: pipeline.stages[0] ?? '',
+        owner_id: admin.id,
+        amount: 100.5,
+        amount_entered: true,
+        currency: code,
+        custom: JSON.stringify({ budget: { amount: 7, currency: code } }),
+        ...extra,
+      })
+      .returning('id')
+      .executeTakeFirstOrThrow()
+    return id
+  }
+
+  const ARCHIVED = pathError('CURRENCY_ARCHIVED', 'currency')
+  const UNKNOWN = pathError('INVALID_DEAL', 'currency')
+  const moneyProblem = (reason: string) => ({ field: 'budget', reason })
+
+  const newKey = async (permissions = fullPermissions()): Promise<KeyClient> =>
+    createApiKey(h, admin, project, await createRole(h, project, permissions))
+
+  const audit = () =>
+    h.owner
+      .selectFrom('audit_log')
+      .select(['action', 'entity_id', 'details'])
+      .where('project_id', '=', project)
+      .where('action', 'like', 'currency.%')
+      .orderBy('occurred_at')
+      .execute()
+
+  /** Ждёт, пока запрос API не встанет на блокировку: иначе порядок двух транзакций не доказан. */
+  async function waitForLock(): Promise<void> {
+    for (let i = 0; i < 250; i++) {
+      const { rows } = await sql<{ n: number }>`
+        select count(*)::int as n from pg_stat_activity
+        where wait_event_type = 'Lock' and datname = current_database()
+      `.execute(h.owner)
+      if ((rows[0]?.n ?? 0) > 0) return
+      await new Promise((resolve) => setTimeout(resolve, 20))
+    }
+    throw new Error('запрос не встал на блокировку')
+  }
+
+  /** Первая транзакция делает `first` и ждёт, пока `second` встанет за ней; ответ — после фиксации. */
+  async function whileOpen(
+    first: (trx: ApiHarness['owner']) => Promise<unknown>,
+    second: () => Promise<Response>,
+  ): Promise<Response> {
+    const { answer } = await h.owner.transaction().execute(async (trx) => {
+      await first(trx)
+      const sent = { answer: second() }
+      await waitForLock()
+      return sent
+    })
+    return answer
+  }
+
+  // ---- Список ---------------------------------------------------------------------------------
+
+  describe('список', () => {
+    it('начальный — EUR, UAH, USD, по умолчанию EUR; архивные — только с ?archived=true', async () => {
+      const starter = await all(other)
+      expect(starter).toEqual(
+        ['EUR', 'UAH', 'USD'].map((code, index) => ({
+          code,
+          position: index + 1,
+          isDefault: code === 'EUR',
+          archivedAt: null,
+          used: false,
+        })),
+      )
+      const active = await json<ProjectCurrency[]>(await call(admin, 'GET', '/currencies'))
+      expect(active.map((currency) => currency.code)).toEqual(['EUR', 'UAH', 'PLN'])
+      expect((await all()).map((currency) => currency.code)).toEqual(['EUR', 'UAH', 'USD', 'PLN'])
+    })
+
+    it('порядок — все валюты вместе с архивными; не все, повтор или чужие — 400', async () => {
+      const ordered = await json<ProjectCurrency[]>(
+        await call(admin, 'PUT', '/currencies/order', { codes: ['PLN', 'USD', 'EUR', 'UAH'] }),
+      )
+      expect(ordered.map(({ code, position }) => [code, position])).toEqual([
+        ['PLN', 1],
+        ['USD', 2],
+        ['EUR', 3],
+        ['UAH', 4],
+      ])
+      expect(await all()).toEqual(ordered)
+      for (const codes of [
+        ['PLN', 'USD', 'EUR'],
+        ['PLN', 'USD', 'EUR', 'EUR'],
+        ['PLN', 'USD', 'EUR', 'GBP'],
+      ]) {
+        await refused(await call(admin, 'PUT', '/currencies/order', { codes }), 400, {
+          code: 'INVALID_ORDER',
+        })
+      }
+      await refused(
+        await call(admin, 'PUT', '/currencies/order', { codes: ['pln'] }),
+        400,
+        pathError('INVALID_INPUT', 'codes'),
+      )
+      expect((await audit()).at(-1)).toMatchObject({
+        action: 'currency.reordered',
+        details: { after: { codes: ['PLN', 'USD', 'EUR', 'UAH'] } },
+      })
+    })
+
+    it('валюта по умолчанию: одна, в архив не уходит и не удаляется; архивную не назначить', async () => {
+      const chosen = await json<ProjectCurrency>(
+        await call(admin, 'PUT', '/currencies/UAH', { isDefault: true }),
+      )
+      expect(chosen).toMatchObject({ code: 'UAH', isDefault: true })
+      expect((await all()).filter((currency) => currency.isDefault)).toEqual([chosen])
+      expect((await audit()).at(-1)).toMatchObject({
+        action: 'currency.updated',
+        entity_id: 'UAH',
+        details: { name: 'UAH', before: { default: 'EUR' }, after: { default: 'UAH' } },
+      })
+      await refused(await call(admin, 'PUT', '/currencies/UAH', { archived: true }), 409, {
+        code: 'CURRENCY_DEFAULT',
+      })
+      await refused(await call(admin, 'DELETE', '/currencies/UAH'), 409, {
+        code: 'CURRENCY_DEFAULT',
+      })
+      await refused(await call(admin, 'PUT', '/currencies/USD', { isDefault: true }), 409, {
+        code: 'CURRENCY_ARCHIVED',
+      })
+      // Вернуть и назначить — одним запросом.
+      expect(
+        await json(await call(admin, 'PUT', '/currencies/USD', { archived: false, isDefault: true })),
+      ).toMatchObject({ isDefault: true, archivedAt: null })
+      // Сделка и допродажа без валюты получают валюту по умолчанию.
+      const deal = await newDeal()
+      expect(deal.currency).toBe('USD')
+      const { currency } = await json<DealView>(
+        await call(admin, 'POST', `/deals/${deal.id}/upsell`, {}),
+        201,
+      )
+      expect(currency).toBe('USD')
+      await refused(
+        await call(admin, 'PUT', '/currencies/EUR', { isDefault: false }),
+        400,
+        pathError('INVALID_INPUT', 'isDefault'),
+      )
+      await refused(
+        await call(admin, 'PUT', '/currencies/EUR', { code: 'GBP' }),
+        400,
+        pathError('INVALID_INPUT', 'code'),
+      )
+    })
+
+    it('архив и возврат: повтор ничего не меняет и в журнал не пишет', async () => {
+      const archived = await json<ProjectCurrency>(
+        await call(admin, 'PUT', '/currencies/PLN', { archived: true }),
+      )
+      expect(archived.archivedAt).not.toBeNull()
+      const written = await audit()
+      expect(written.at(-1)).toMatchObject({
+        action: 'currency.updated',
+        entity_id: 'PLN',
+        details: { name: 'PLN', before: { archived: false }, after: { archived: true } },
+      })
+      expect(await json(await call(admin, 'PUT', '/currencies/PLN', { archived: true }))).toEqual(
+        archived,
+      )
+      expect(await audit()).toEqual(written)
+      expect(
+        await json(await call(admin, 'PUT', '/currencies/PLN', { archived: false })),
+      ).toMatchObject({ archivedAt: null })
+      await refused(await call(admin, 'PUT', '/currencies/GBP', { archived: true }), 404, {
+        code: 'NOT_FOUND',
+      })
+    })
+
+    it('неиспользованная удаляется, использованная — 409, даже если её уже сменили или стёрли сделку', async () => {
+      const add = (code: string) =>
+        sql`
+          insert into project_currency (project_id, code, position)
+          values (${project}::uuid, ${code}, 9)
+        `.execute(h.owner)
+      await add('CZK')
+      expect((await call(admin, 'DELETE', '/currencies/CZK')).status).toBe(204)
+      expect(await find('CZK')).toBeUndefined()
+      expect((await audit()).at(-1)).toMatchObject({
+        action: 'currency.deleted',
+        entity_id: 'CZK',
+        details: { name: 'CZK' },
+      })
+      await refused(await call(admin, 'DELETE', '/currencies/CZK'), 404, { code: 'NOT_FOUND' })
+
+      const source = await intakeSource()
+      const uses: [string, () => Promise<unknown>][] = [
+        [
+          'CHF',
+          async () => {
+            const deal = await newDeal({ amount: 5, currency: 'CHF' })
+            await json(await patchDeal(deal.id, { currency: 'EUR' }))
+          },
+        ],
+        [
+          'GBP',
+          async () => {
+            const custom = { budget: { amount: 5, currency: 'GBP' } }
+            const deal = await newDeal({ custom })
+            await json(await patchDeal(deal.id, { custom: { budget: null } }))
+          },
+        ],
+        [
+          'RON',
+          () => setFields(source.source, [{ key: 'a', target: 'amount', currency: 'RON' }]),
+        ],
+      ]
+      for (const [code, use] of uses) {
+        await add(code)
+        expect(await find(code), code).toMatchObject({ used: false })
+        await use()
+        await refused(await call(admin, 'DELETE', `/currencies/${code}`), 409, {
+          code: 'CURRENCY_IN_USE',
+        })
+        expect(await find(code), code).toMatchObject({ used: true })
+        await sql`
+          delete from deal where project_id = ${project}::uuid and currency = ${code}
+        `.execute(h.owner)
+      }
+      // Список возвращается к четырём валютам: остальные тесты считают от них.
+      await setFields((await sourceView(source.source.id)) as IntakeSourceSummary, [])
+      await sql`
+        delete from project_currency
+        where project_id = ${project}::uuid and code in ('CHF', 'GBP', 'RON')
+      `.execute(h.owner)
+    })
+
+    it('добавление закрыто с понятной причиной', async () => {
+      const before = await all()
+      const res = await call(admin, 'POST', '/currencies', { code: 'GBP' })
+      await refused(res, 409, {
+        code: 'CURRENCY_ADD_CLOSED',
+        detail:
+          'Добавлять валюты пока нельзя: цены товаров и итоги в гривне считаются только по EUR, UAH и USD.',
+      })
+      expect(await all()).toEqual(before)
+    })
+
+    it('две транзакции: валюту ставят, пока её удаляют, — 409; пока убирают в архив — архив проходит', async () => {
+      const put = (code: string, id: string) => (trx: ApiHarness['owner']) =>
+        sql`update deal set currency = ${code} where id = ${id}`.execute(trx)
+      await sql`
+        insert into project_currency (project_id, code, position) values (${project}::uuid, 'SEK', 8)
+      `.execute(h.owner)
+      const { id } = await newDeal({ amount: 1 })
+      await refused(
+        await whileOpen(put('SEK', id), () => call(admin, 'DELETE', '/currencies/SEK')),
+        409,
+        { code: 'CURRENCY_IN_USE' },
+      )
+      const archived = await json<ProjectCurrency>(
+        await whileOpen(put('PLN', id), () =>
+          call(admin, 'PUT', '/currencies/PLN', { archived: true }),
+        ),
+      )
+      expect(archived.archivedAt).not.toBeNull()
+      expect((await read(id)).currency).toBe('PLN')
+      await sql`
+        delete from project_currency where project_id = ${project}::uuid and code = 'SEK'
+      `.execute(h.owner)
+    })
+
+    it('две транзакции: валюту убирают в архив, пока её ставят сделке и своему полю, — запись отказана', async () => {
+      const { id } = await newDeal({ amount: 1 })
+      const archive = async (trx: ApiHarness['owner']) => {
+        // Как в API (lockCurrencies): сначала строки под FOR UPDATE, потом правка.
+        await sql`
+          select code from project_currency where project_id = ${project}::uuid for update
+        `.execute(trx)
+        await sql`
+          update project_currency set archived_at = now()
+          where project_id = ${project}::uuid and code = 'PLN'
+        `.execute(trx)
+      }
+      await refused(
+        await whileOpen(archive, () => patchDeal(id, { currency: 'PLN' })),
+        422,
+        ARCHIVED,
+      )
+      await sql`
+        update project_currency set archived_at = null
+        where project_id = ${project}::uuid and code = 'PLN'
+      `.execute(h.owner)
+      const custom = { budget: { amount: 1, currency: 'PLN' } }
+      const res = await whileOpen(archive, () => patchDeal(id, { custom }))
+      expect(res.status).toBe(422)
+      expect(await problemOf(res)).toMatchObject({
+        code: 'CUSTOM_FIELD_INVALID',
+        details: moneyProblem('archived_currency'),
+      })
+      expect(await read(id)).toMatchObject({ currency: 'EUR', custom: {} })
+    })
+  })
+
+  // ---- Права ----------------------------------------------------------------------------------
+
+  describe('права', () => {
+    const CHANGES: [Method, string, unknown][] = [
+      ['POST', '', { code: 'GBP' }],
+      ['PUT', '/PLN', { archived: true }],
+      ['PUT', '/order', { codes: ['PLN', 'USD', 'EUR', 'UAH'] }],
+      ['DELETE', '/PLN', undefined],
+    ]
+
+    it('читает любой участник; меняет только право «настройки проекта»', async () => {
+      const before = await all()
+      expect(await json(await call(viewer, 'GET', '/currencies?archived=true'))).toEqual(before)
+      for (const [method, path, body] of CHANGES) {
+        const res = await call(viewer, method, `/currencies${path}`, body)
+        expect(res.status, `${method} ${path}`).toBe(403)
+        expect((await problemOf(res)).code).toBe('PERMISSION_DENIED')
+      }
+      const outsider = await h.signIn()
+      expect((await call(outsider, 'GET', '/currencies')).status).toBeGreaterThanOrEqual(403)
+      expect(await all()).toEqual(before)
+    })
+
+    it('ключ API любой роли читает, но не меняет даже с правом на настройки', async () => {
+      const before = await all()
+      const none = fullPermissions()
+      none.standalone = []
+      for (const entity of ['deals', 'contacts', 'tasks'] as const) none.actions[entity] = []
+      const reader = await newKey(none)
+      expect(await json(await reader.api('GET', '/v1/currencies?archived=true'))).toEqual(before)
+      const key = await newKey()
+      for (const [method, path, body] of CHANGES) {
+        await refused(
+          await key.api(method, `/v1/currencies${path}`, body === undefined ? {} : { body }),
+          403,
+          { code: 'API_KEY_NOT_ALLOWED' },
+        )
+      }
+      expect(await all()).toEqual(before)
+    })
+
+    it('в проекте-зеркале список настраивают, как другие справочники', async () => {
+      await setPipedriveMirror(h.owner, project, true)
+      try {
+        await json(await call(admin, 'PUT', '/currencies/PLN', { archived: true }))
+        await json(
+          await call(admin, 'PUT', '/currencies/order', { codes: ['UAH', 'EUR', 'USD', 'PLN'] }),
+        )
+        expect((await find('PLN'))?.archivedAt).not.toBeNull()
+        await refused(await createDeal({ currency: 'EUR' }), 409, {
+          code: 'PROJECT_MIRROR_READ_ONLY',
+        })
+      } finally {
+        await setPipedriveMirror(h.owner, project, false)
+      }
+    })
+
+    it('другой проект: его валюту не видно, она не меняется и сделке не ставится', async () => {
+      const from = { project: other }
+      const before = await all()
+      expect((await all(other)).some(({ code }) => code === 'PLN')).toBe(false)
+      for (const [method, body] of [
+        ['PUT', { archived: true }],
+        ['DELETE', undefined],
+      ] as const) {
+        await refused(await call(admin, method, '/currencies/PLN', body, from), 404, {
+          code: 'NOT_FOUND',
+        })
+      }
+      const body = { title: 'Чужа валюта', pipelineId: foreignPipeline.id, currency: 'PLN' }
+      await refused(await call(admin, 'POST', '/deals', body, from), 400, UNKNOWN)
+      expect(await all()).toEqual(before)
+      // Архив проекта А соседа не трогает: там USD действует.
+      const usd = { ...body, currency: 'USD' }
+      expect((await json<DealView>(await call(admin, 'POST', '/deals', usd, from), 201)).currency).toBe(
+        'USD',
+      )
+    })
+  })
+
+  // ---- Сделки ---------------------------------------------------------------------------------
+
+  describe('сделка', () => {
+    it('новая сумма: архивная — 422, не из списка — 400, действующая годится; ключу — то же', async () => {
+      const key = await newKey()
+      const ways: ((currency: string) => Promise<Response>)[] = [
+        (currency) => createDeal({ amount: 5, currency }),
+        (currency) =>
+          key.api('POST', '/v1/deals', {
+            body: { title: 'Від ключа', pipelineId: pipeline.id, amount: 5, currency },
+          }),
+      ]
+      for (const create of ways) {
+        await refused(await create('USD'), 422, ARCHIVED)
+        await refused(await create('GBP'), 400, UNKNOWN)
+        await refused(await create('pln'), 400, UNKNOWN)
+        const deal = await json<DealView>(await create('PLN'), 201)
+        expect(deal).toMatchObject({ amount: 5, currency: 'PLN' })
+        await refused(await patchDeal(deal.id, { currency: 'USD' }), 422, ARCHIVED)
+        await refused(await patchDeal(deal.id, { currency: 'GBP' }), 400, UNKNOWN)
+        expect((await read(deal.id)).currency).toBe('PLN')
+      }
+    })
+
+    it('своя архивная валюта у сделки остаётся: читается, сумма правится, отбор и выгрузка её видят', async () => {
+      const id = await oldDeal()
+      expect(await read(id)).toMatchObject({
+        amount: 100.5,
+        currency: 'USD',
+        custom: { budget: { amount: 7, currency: 'USD' } },
+      })
+      const patched = await json<DealView>(await patchDeal(id, { amount: 200, currency: 'USD' }))
+      expect(patched).toMatchObject({ amount: 200, currency: 'USD' })
+      const budget = { amount: 8, currency: 'USD' }
+      expect((await json<DealView>(await patchDeal(id, { custom: { budget } }))).custom).toEqual({
+        budget,
+      })
+      const byUsd = filterOf('eq', 'USD')
+      const page = await json<{ data: DealView[] }>(
+        await call(admin, 'GET', `/deals?filter=${byUsd}`),
+      )
+      expect(page.data.map((deal) => deal.id)).toContain(id)
+      expect(page.data.every((deal) => deal.currency === 'USD')).toBe(true)
+      const csv = await call(
+        admin,
+        'GET',
+        `/deals/export.csv?columns=amount,currency&lang=uk&filter=${byUsd}`,
+      )
+      expect(await csv.text()).toContain('USD')
+      // Ушла с архивной — обратно её уже не выбрать.
+      await json(await patchDeal(id, { currency: 'UAH' }))
+      await refused(await patchDeal(id, { currency: 'USD' }), 422, ARCHIVED)
+    })
+
+    it('копия и допродажа с товарами сохраняют архивную валюту исходной сделки', async () => {
+      const product = await send<ProductSummary>('/products', {
+        name: `Курс ${++counter}`,
+        prices: { USD: 40 },
+      })
+      const id = await oldDeal()
+      await json(
+        await call(admin, 'POST', `/deals/${id}/products`, { productId: product.id }),
+        201,
+      )
+      const copy = await json<DealView>(
+        await call(admin, 'POST', `/deals/${id}/duplicate`, {}),
+        201,
+      )
+      expect(copy).toMatchObject({
+        amount: 100.5,
+        currency: 'USD',
+        custom: { budget: { amount: 7, currency: 'USD' } },
+      })
+      const more = { pipelineId: upsell.id }
+      const withProducts = await json<DealView>(
+        await call(admin, 'POST', `/deals/${id}/upsell`, { ...more, withProducts: true }),
+        201,
+      )
+      expect(withProducts.currency).toBe('USD')
+      const plain = await json<DealView>(
+        await call(admin, 'POST', `/deals/${id}/upsell`, more),
+        201,
+      )
+      expect(plain.currency).toBe('EUR')
+    })
+
+    it('слияние переносит сумму в архивной валюте, отмена слияния возвращает прежнее', async () => {
+      const survivor = await newDeal({ currency: 'PLN' })
+      const merged = await oldDeal()
+      const { merge } = await json<{ merge: { id: string } }>(
+        await call(admin, 'POST', `/deals/${survivor.id}/merge`, { merge_deal_id: merged }),
+      )
+      expect(await read(survivor.id)).toMatchObject({ amount: 100.5, currency: 'USD' })
+      await json(await call(admin, 'POST', `/merges/${merge.id}/undo`))
+      expect(await read(survivor.id)).toMatchObject({ amount: 0, currency: 'PLN' })
+      expect(await read(merged)).toMatchObject({ amount: 100.5, currency: 'USD' })
+    })
+
+    it('массовая сумма и заполнение при переносе: архивная и не из списка — отказ до запуска', async () => {
+      const id = await oldDeal('EUR')
+      const params: [string, (currency: string) => Record<string, unknown>][] = [
+        ['deals.amount', (currency) => ({ amount: 5, currency })],
+        [
+          'deals.move',
+          (currency) => ({
+            pipelineId: pipeline.id,
+            stageId: pipeline.stages[1],
+            fill: { amount: 5, currency },
+          }),
+        ],
+      ]
+      for (const [action, of] of params) {
+        for (const [currency, code] of [
+          ['USD', 'CURRENCY_ARCHIVED'],
+          ['GBP', 'INVALID_DEAL'],
+        ] as const) {
+          const res = await ops.launch(admin, action, [id], of(currency))
+          expect(res.status, `${action} ${currency}`).toBe(400)
+          expect(await problemOf(res)).toMatchObject({ code: 'INVALID_PARAMS', details: { code } })
+        }
+      }
+      expect(await read(id)).toMatchObject({ amount: 100.5, currency: 'EUR' })
+      const done = await ops.bulk(admin, 'deals.amount', [id], { amount: 5, currency: 'PLN' })
+      expect(done.errors).toEqual([])
+      expect(await read(id)).toMatchObject({ amount: 5, currency: 'PLN' })
+    })
+
+    it('отмена массовой правки и правок ключа возвращает архивную валюту сделке и своему полю', async () => {
+      const id = await oldDeal()
+      const job = await ops.bulk(admin, 'deals.amount', [id], { amount: 5, currency: 'PLN' })
+      expect(await read(id)).toMatchObject({ amount: 5, currency: 'PLN' })
+      await ops.undo(admin, job.id)
+      expect(await read(id)).toMatchObject({ amount: 100.5, currency: 'USD' })
+
+      const key = await newKey()
+      const from = new Date(Date.now() - 1000)
+      const res = await key.call(ops.app, 'PATCH', `/v1/deals/${id}`, {
+        body: {
+          amount: 6,
+          currency: 'PLN',
+          custom: { budget: { amount: 6, currency: 'PLN' } },
+        },
+      })
+      expect(res.status).toBe(200)
+      const started = await json<{ bulkJobId: string }>(
+        await admin.call(ops.app, 'POST', `/v1/api-keys/${key.id}/undo`, {
+          project,
+          body: { from: from.toISOString(), to: new Date(Date.now() + 60_000).toISOString() },
+        }),
+        202,
+      )
+      await ops.run(started.bulkJobId)
+      expect(await read(id)).toMatchObject({
+        amount: 100.5,
+        currency: 'USD',
+        custom: { budget: { amount: 7, currency: 'USD' } },
+      })
+    })
+  })
+
+  // ---- Своё поле «деньги» ---------------------------------------------------------------------
+
+  it('своё поле: архивная и незнакомая валюта — 422 с причиной, действующая и своя прежняя годятся', async () => {
+    const budget = (currency: string) => ({ custom: { budget: { amount: 3, currency } } })
+    for (const [currency, reason] of [
+      ['USD', 'archived_currency'],
+      ['GBP', 'currency'],
+    ] as const) {
+      const res = await createDeal(budget(currency))
+      expect(res.status).toBe(422)
+      expect(await problemOf(res)).toMatchObject({
+        code: 'CUSTOM_FIELD_INVALID',
+        details: moneyProblem(reason),
+      })
+    }
+    const deal = await newDeal(budget('PLN'))
+    expect(deal.custom).toEqual(budget('PLN').custom)
+    const old = await oldDeal()
+    expect((await json<DealView>(await patchDeal(old, budget('USD')))).custom).toEqual(
+      budget('USD').custom,
+    )
+  })
+
+  // ---- Фильтры --------------------------------------------------------------------------------
+
+  const filterOf = (op: string, value: unknown) =>
+    encodeURIComponent(JSON.stringify({ and: [{ field: 'currency', op, value }] }))
+
+  it('фильтр: архивная годится, валюта не из списка — 400 с путём; сохранённый читается и после удаления', async () => {
+    const deal = await newDeal({ currency: 'PLN' })
+    const found = async (query: string) =>
+      (await json<{ data: DealView[] }>(await call(admin, 'GET', `/deals?${query}`))).data.map(
+        ({ id }) => id,
+      )
+    expect(await found(`filter=${filterOf('in', ['PLN', 'USD'])}`)).toContain(deal.id)
+    for (const path of ['/deals', '/deals/totals', '/deals/count']) {
+      const res = await call(admin, 'GET', `${path}?filter=${filterOf('in', ['EUR', 'GBP'])}`)
+      expect(res.status, path).toBe(400)
+      expect((await problemOf(res)).details).toMatchObject({ path: 'filter.and.0.value' })
+    }
+    const save = (value: string) =>
+      call(admin, 'POST', '/filters', {
+        type: 'deals',
+        name: `Валюта ${++counter}`,
+        visibility: 'personal',
+        conditions: { and: [{ field: 'currency', op: 'eq', value }] },
+      })
+    const unknown = await save('GBP')
+    expect(unknown.status).toBe(400)
+    expect((await problemOf(unknown)).details).toMatchObject({ path: 'conditions.and.0.value' })
+    expect((await save('USD')).status).toBe(201)
+
+    await sql`
+      insert into project_currency (project_id, code, position) values (${project}::uuid, 'NOK', 7)
+    `.execute(h.owner)
+    const { id } = await json<{ id: string }>(await save('NOK'), 201)
+    expect((await call(admin, 'DELETE', '/currencies/NOK')).status).toBe(204)
+    expect(await found(`filter_id=${id}`)).toEqual([])
+  })
+
+  // ---- Заявки ---------------------------------------------------------------------------------
+
+  async function intakeSource(): Promise<IntakeSourceWithKey> {
+    return send('/intake-sources', { name: `Форма ${++counter}`, pipelineId: pipeline.id })
+  }
+
+  const sourceView = async (id: string) =>
+    (await json<IntakeSourceSummary[]>(await call(admin, 'GET', '/intake-sources'))).find(
+      (source) => source.id === id,
+    )
+
+  const setFields = (source: IntakeSourceSummary, fields: unknown[]) =>
+    call(admin, 'PATCH', `/intake-sources/${source.id}`, {
+      fieldsBefore: source.fields.map((field) => field.id),
+      fields,
+    })
+
+  it('заявка: валюта источника и названная в значении — из списка проекта; архивная — причина в журнал', async () => {
+    const created = await intakeSource()
+    const target = (currency: string) => [{ key: 'budget', target: 'amount', currency }]
+    await refused(
+      await setFields(created.source, target('GBP')),
+      400,
+      pathError('INVALID_INTAKE_SOURCE', 'fields'),
+    )
+    await refused(await setFields(created.source, target('USD')), 422, {
+      code: 'CURRENCY_ARCHIVED',
+    })
+    const source = await json<IntakeSourceSummary>(await setFields(created.source, target('PLN')))
+    expect(source.fields[0]).toMatchObject({ target: 'amount', currency: 'PLN' })
+
+    const register = async (budget: string) => {
+      counter += 1
+      const answer = await json<{ deal_id: string }>(
+        await h.app.request(`${ORIGIN}/intake/registrations`, {
+          method: 'POST',
+          headers: { origin: ORIGIN, authorization: `Bearer ${created.key}` },
+          body: JSON.stringify({
+            event_id: randomUUID(),
+            phone: `+38050${String(1_000_000 + counter)}`,
+            budget,
+          }),
+        }),
+        201,
+      )
+      return read(answer.deal_id)
+    }
+    const reason = async () => {
+      const page = await json<{ data: { fieldIssues: { reason: string }[] }[] }>(
+        await call(admin, 'GET', `/intake-sources/${created.source.id}/requests`),
+      )
+      return page.data[0]?.fieldIssues.map((issue) => issue.reason)
+    }
+    expect(await register('1500')).toMatchObject({ amount: 1500, currency: 'PLN' })
+    expect(await register('20 pln')).toMatchObject({ amount: 20, currency: 'PLN' })
+    expect(await register('20 грн')).toMatchObject({ amount: 20, currency: 'UAH' })
+    // Заявка принимается и без суммы; у сделки — валюта по умолчанию.
+    expect(await register('20 $')).toMatchObject({ amount: 0, currency: 'EUR' })
+    expect(await reason()).toEqual(['archived_currency'])
+    expect(await register('20 gbp')).toMatchObject({ amount: 0, currency: 'EUR' })
+    expect(await reason()).toEqual(['currency'])
+    // Валюту источника убрали в архив позже: сохранённое соответствие остаётся, сумма не пишется.
+    await json(await call(admin, 'PUT', '/currencies/PLN', { archived: true }))
+    expect(await register('1500')).toMatchObject({ amount: 0, currency: 'EUR' })
+    expect(await reason()).toEqual(['archived_currency'])
+    const [kept] = source.fields
+    expect((await setFields(source, [{ id: kept?.id }])).status).toBe(200)
+  })
+
+  // ---- Описание API ---------------------------------------------------------------------------
+
+  it('описание OpenAPI: ключу — только чтение списка; валюта сделки — строка, а не перечисление', async () => {
+    const doc = await json<{
+      paths: Record<string, Record<string, unknown>>
+      components: { schemas: Record<string, { properties: Record<string, object> }> }
+    }>(await h.request('GET', '/v1/openapi.json'))
+    expect(Object.keys(doc.paths['/currencies'] ?? {})).toEqual(['get'])
+    expect(Object.keys(doc.paths).filter((path) => path.startsWith('/currencies/'))).toEqual([])
+    const property = JSON.stringify(doc.components.schemas.Deal?.properties.currency)
+    expect(property).toContain('Список может пополняться')
+    expect(property).not.toContain('"enum"')
+  })
+})

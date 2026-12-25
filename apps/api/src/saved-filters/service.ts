@@ -15,6 +15,7 @@ import {
 import { sql } from 'kysely'
 import { recordInRequest } from '../audit/record.ts'
 import { type Ctx, type Outcome, ok, refuse } from '../contacts/http.ts'
+import { UNKNOWN_FILTER_CURRENCY, unknownFilterCurrency } from '../currencies/store.ts'
 import { closedRefs } from '../filters/closed-refs.ts'
 import { type CatalogField, loadConditionCatalog } from '../filters/custom.ts'
 import { requestAccess } from '../middleware/permissions.ts'
@@ -120,6 +121,8 @@ async function parseConditions(
       ? invalid(`conditions${parsed.error.path}`, parsed.error.message)
       : refuse(422, 'CUSTOM_FIELD_UNKNOWN', { field: unknown })
   }
+  const currency = await unknownFilterCurrency(req.c.get('db'), entity, parsed.filter)
+  if (currency !== null) return invalid(`conditions${currency}`, UNKNOWN_FILTER_CURRENCY)
   if (req.viewer.type === 'api_key') {
     const me = pathOfMe(entity, parsed.filter, custom)
     if (me !== null) return invalid(`conditions${me}`, 'значения «я» у ключа API нет')

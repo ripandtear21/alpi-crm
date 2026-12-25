@@ -10,6 +10,7 @@ import {
   parseFilter,
 } from '@alpi/shared'
 import { useQuery } from '@tanstack/react-query'
+import { useCurrencyOptions } from '../../../components/currencies/currencies-api.tsx'
 import { useDealLabels } from '../../../components/deal-labels/deal-labels-api.tsx'
 import {
   type FilterOption,
@@ -38,6 +39,8 @@ export interface DealFilterDirectories {
   /** Результаты задач и языки контакта, вместе с архивными (тикет crm-tasks/19). */
   taskResults?: readonly FilterOption[]
   contactLanguages?: readonly FilterOption[]
+  /** Валюты проекта, вместе с архивными (тикет crm-build/38). */
+  currencies?: readonly FilterOption[]
 }
 
 /** Причины проигрыша всех групп по порядку — справочник `lostReasons`. */
@@ -52,7 +55,7 @@ export function lostReasonItems(
  * архивными — название в старом фильтре) и причины проигрыша — через клиент меню «Фільтр»;
  * метки сделок (тикет crm-pipedrive-look/27) — через клиент меток (deal-labels-api.tsx), тот же
  * кэш, что у карточек канбана; результаты задач и языки контакта (тикет crm-tasks/19) — через
- * клиент value-lists-api.tsx, пока не пришли — начальные. Справочник без права на него не приходит —
+ * клиент value-lists-api.tsx, валюты — currencies-api.tsx; пока не пришли — начальные. Справочник без права на него не приходит —
  * условие показывает пустой список, а не ввод id.
  */
 export function useConditionDirectories(
@@ -78,6 +81,7 @@ export function useConditionDirectories(
   const labels = useDealLabels(projectId)
   const taskResults = useValueList(projectId, 'taskResults')
   const contactLanguages = useValueList(projectId, 'contactLanguages')
+  const currencies = useCurrencyOptions(projectId)
   return {
     products: products.data ?? [],
     taskTypes: taskTypes.data ?? [],
@@ -85,6 +89,7 @@ export function useConditionDirectories(
     labels: labels.data ?? [],
     taskResults: taskResults.all,
     contactLanguages: contactLanguages.all,
+    currencies,
   }
 }
 
@@ -105,7 +110,7 @@ export function dealFilterOptions(
     p.stages.map((s) => ({ value: s.id, label: `${p.name} — ${s.name}` })),
   )
   const people = owners.map(option)
-  const { teams, products, taskTypes, lostReasons, labels } = directories
+  const { teams, products, taskTypes, lostReasons, labels, currencies } = directories
   return {
     ...valueListOptions(directories),
     pipeline: pipelines.map((p) => ({ value: p.id, label: p.name })),
@@ -128,6 +133,7 @@ export function dealFilterOptions(
     ...(teams ? { [TEAMS_OPTION_KEY]: teams.map(option) } : {}),
     ...(products ? { product: products.map(option) } : {}),
     ...(taskTypes ? { 'task.type': taskTypes.map(option) } : {}),
+    ...(currencies ? { currency: [...currencies] } : {}),
     ...(lostReasons ? { lostReason: lostReasons.map(option) } : {}),
     // «Мітки» (тикет crm-pipedrive-look/27): вариант с цветом — строка условия рисует чип метки.
     ...(labels
@@ -165,7 +171,7 @@ export function nextTaskFilter(labels: {
 
 /**
  * Варианты значений полей связанных записей фильтров контактов и организаций (тикет
- * crm-filters/22): поля сделок `deal.*` (воронки, этапы, причины проигрыша, метки, люди), задач
+ * crm-filters/22): поля сделок `deal.*` (воронки, этапы, валюты, причины проигрыша, метки, люди), задач
  * `task.*`, товар `product`, люди у полей-пользователей организации и людей; этапы — и у «Угода:
  * етап — був» и «Угода: увійшов на етап».
  */
@@ -183,7 +189,7 @@ export function relatedFilterOptions(
     ...(deal.stage ? { stage: deal.stage } : {}),
     ...(deal.stageEntered ? { stageEntered: deal.stageEntered } : {}),
     ...Object.fromEntries(
-      ['pipeline', 'stage', 'lostReason', 'labels'].flatMap((field) =>
+      ['pipeline', 'stage', 'currency', 'lostReason', 'labels'].flatMap((field) =>
         deal[field] ? [[`deal.${field}`, deal[field]]] : [],
       ),
     ),

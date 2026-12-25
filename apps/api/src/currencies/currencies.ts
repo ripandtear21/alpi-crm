@@ -1,0 +1,216 @@
+import type { Database } from '@alpi/db'
+import {
+  type CurrenciesErrorCode,
+  isCurrencyCode,
+  type ProjectAuditAction,
+  type ProjectCurrency,
+} from '@alpi/shared'
+import { OpenAPIHono } from '@hono/zod-openapi'
+import { type Kysely, sql } from 'kysely'
+import { audit } from '../audit/record.ts'
+import { authorOf } from '../change-log/record.ts'
+import { type Ctx, fail, type Refusal, refusalHook, refuse } from '../contacts/http.ts'
+import { unknownKey } from '../fields/common.ts'
+import { problem } from '../http/problem.ts'
+import { type PermissionsEnv, requireStandalone } from '../middleware/permissions.ts'
+import { isoOrNull, readBody } from '../pipelines/directory.ts'
+import { listCurrenciesRoute } from './openapi.ts'
+
+// Валюты проекта `/v1/currencies` (тикет crm-build/38; .scratch/crm-mvp/spec.md, 13.0.5, пункт 34).
+// Проверки сумм по этому списку — store.ts.
+//
+// - Читает любой участник проекта и любой ключ API: валюта стоит у каждой суммы, и без списка её не
+//   выбрать. Меняет — право «доступ к настройкам проекта», и только сессией: ключу 403
+//   API_KEY_NOT_ALLOWED.
+// - Записи и фильтры хранят код ISO 4217, он не меняется. Меняются порядок, валюта по умолчанию и архив.
+// - Удаляется только валюта, которую ни разу не записали (first_used_at, триггеры миграции 0096): иначе
+//   409 CURRENCY_IN_USE — её убирают в архив. Валюту по умолчанию не убрать и не удалить, пока не
+//   назначат другую: 409 CURRENCY_DEFAULT.
+// - Добавление закрыто: 409 CURRENCY_ADD_CLOSED.
+//   shortcut: список нельзя пополнить, пока цены товаров и итоги считаются по трём валютам; откроет
+//   тикет crm-build/40.
+// - Изменения — в журнале действий. В истории записей их нет: её читает отмена изменений ключа API, а
+//   ключ список не меняет.
+
+const COLUMNS = ['code', 'position', 'is_default', 'archived_at', 'first_used_at'] as const
+
+interface CurrencyRow {
+  code: string
+  position: number
+  is_default: boolean
+  archived_at: Date | string | null
+  first_used_at: Date | string | null
+}
+
+const summary = (row: CurrencyRow): ProjectCurrency => ({
+  code: row.code,
+  position: row.position,
+  isDefault: row.is_default,
+  archivedAt: isoOrNull(row.archived_at),
+  used: row.first_used_at !== null,
+})
+
+/** Валюты проекта по порядку; архивные — только с `archived`. */
+async function listCurrencies(
+  db: Kysely<Database>,
+  projectId: string,
+  { archived }: { archived: boolean },
+): Promise<ProjectCurrency[]> {
+  const rows = await db
+    .selectFrom('project_currency')
+    .select(COLUMNS)
+    .where('project_id', '=', projectId)
+    .$if(!archived, (qb) => qb.where('archived_at', 'is', null))
+    .orderBy('position')
+    .orderBy('code')
+    .execute()
+  return rows.map(summary)
+}
+
+const invalid = (path: string): Refusal<CurrenciesErrorCode> =>
+  refuse(400, 'INVALID_INPUT', path === '' ? undefined : { path })
+
+/**
+ * Весь список проекта, заблокированный до конца транзакции: валюта по умолчанию одна на список, и две
+ * правки сразу её не раздвоят. FOR UPDATE ждёт и запись, которая прямо сейчас ставит валюту
+ * (checkCurrency), и читает отметку уже после неё.
+ */
+const lockCurrencies = (db: Kysely<Database>, projectId: string): Promise<CurrencyRow[]> =>
+  db
+    .selectFrom('project_currency')
+    .select(COLUMNS)
+    .where('project_id', '=', projectId)
+    .orderBy('code')
+    .forUpdate()
+    .execute()
+
+function note(
+  c: Ctx,
+  action: Extract<ProjectAuditAction, `currency.${string}`>,
+  details: Record<string, unknown>,
+  code?: string,
+) {
+  const author = authorOf(c)
+  return audit.record(author.db, author.projectId, {
+    action,
+    actorId: author.actorId,
+    actorApiKeyId: author.actorApiKeyId ?? null,
+    ip: author.ip ?? null,
+    ...(code === undefined ? {} : { entity: { type: 'currency', id: code } }),
+    details,
+  })
+}
+
+/** Архив, возврат и «по умолчанию»: код и записи не меняются. */
+async function updateCurrency(c: Ctx) {
+  const body = await readBody(c)
+  if (!body) return fail(c, invalid(''))
+  const extra = unknownKey(body, ['archived', 'isDefault'])
+  if (extra !== undefined) return fail(c, invalid(extra))
+  const { archived, isDefault } = body
+  if (archived !== undefined && typeof archived !== 'boolean') return fail(c, invalid('archived'))
+  // Снять отметку нельзя, только назначить другую: иначе валюты по умолчанию не осталось бы.
+  if (isDefault !== undefined && isDefault !== true) return fail(c, invalid('isDefault'))
+  const db = c.get('db')
+  const projectId = c.get('projectId')
+  const rows = await lockCurrencies(db, projectId)
+  const row = rows.find((item) => item.code === c.req.param('code'))
+  if (!row) return fail(c, refuse(404, 'NOT_FOUND'))
+  const wasArchived = row.archived_at !== null
+  const nowArchived = archived ?? wasArchived
+  if (nowArchived && isDefault) return fail(c, refuse(409, 'CURRENCY_ARCHIVED'))
+  if (nowArchived && row.is_default) return fail(c, refuse(409, 'CURRENCY_DEFAULT'))
+  const becomesDefault = isDefault === true && !row.is_default
+  if (nowArchived === wasArchived && !becomesDefault) return c.json<ProjectCurrency>(summary(row))
+
+  const previous = rows.find((item) => item.is_default)
+  // Прежняя — раньше новой: двух валют по умолчанию база не примет и на миг.
+  if (becomesDefault && previous) {
+    await db
+      .updateTable('project_currency')
+      .set({ is_default: false, updated_at: sql`now()` })
+      .where('project_id', '=', projectId)
+      .where('code', '=', previous.code)
+      .execute()
+  }
+  const next = await db
+    .updateTable('project_currency')
+    .set({
+      updated_at: sql`now()`,
+      ...(becomesDefault ? { is_default: true } : {}),
+      // Повторная архивация не сдвигает отметку.
+      ...(nowArchived === wasArchived ? {} : { archived_at: nowArchived ? new Date() : null }),
+    })
+    .where('project_id', '=', projectId)
+    .where('code', '=', row.code)
+    .returning(COLUMNS)
+    .executeTakeFirstOrThrow()
+  const change = (archived: boolean, isDefault: string | null) => ({
+    ...(nowArchived === wasArchived ? {} : { archived }),
+    ...(becomesDefault ? { default: isDefault } : {}),
+  })
+  const before = change(wasArchived, previous?.code ?? null)
+  const after = change(nowArchived, row.code)
+  await note(c, 'currency.updated', { name: row.code, before, after }, row.code)
+  return c.json<ProjectCurrency>(summary(next))
+}
+
+/** Новый порядок всех валют, вместе с архивными: ровно те же коды, иначе 400. */
+async function reorderCurrencies(c: Ctx) {
+  const codes = (await readBody(c))?.codes
+  if (!Array.isArray(codes) || !codes.every(isCurrencyCode)) return fail(c, invalid('codes'))
+  const db = c.get('db')
+  const projectId = c.get('projectId')
+  const known = new Set((await lockCurrencies(db, projectId)).map((row) => row.code))
+  if (codes.length !== known.size || new Set(codes).size !== codes.length) {
+    return fail(c, refuse(400, 'INVALID_ORDER'))
+  }
+  if (!codes.every((code) => known.has(code))) return fail(c, refuse(400, 'INVALID_ORDER'))
+  await sql`
+    update project_currency as t
+    set position = o.ord, updated_at = now()
+    from unnest(${codes}::text[]) with ordinality as o (code, ord)
+    where t.code = o.code and t.project_id = ${projectId}
+  `.execute(db)
+  await note(c, 'currency.reordered', { after: { codes } })
+  return c.json<ProjectCurrency[]>(await listCurrencies(db, projectId, { archived: true }))
+}
+
+async function deleteCurrency(c: Ctx) {
+  const db = c.get('db')
+  const projectId = c.get('projectId')
+  const code = c.req.param('code')
+  const row = (await lockCurrencies(db, projectId)).find((item) => item.code === code)
+  if (!row) return fail(c, refuse(404, 'NOT_FOUND'))
+  if (row.is_default) return fail(c, refuse(409, 'CURRENCY_DEFAULT'))
+  if (row.first_used_at !== null) return fail(c, refuse(409, 'CURRENCY_IN_USE'))
+  await db
+    .deleteFrom('project_currency')
+    .where('project_id', '=', projectId)
+    .where('code', '=', row.code)
+    .execute()
+  await note(c, 'currency.deleted', { name: row.code }, row.code)
+  return c.body(null, 204)
+}
+
+export function currenciesRoutes() {
+  const settings = requireStandalone('project_settings')
+  const app = new OpenAPIHono<PermissionsEnv>({ defaultHook: refusalHook('INVALID_INPUT') })
+  app.openapi(listCurrenciesRoute, async (c) => {
+    const { archived } = c.req.valid('query')
+    return c.json<ProjectCurrency[], 200>(
+      await listCurrencies(c.get('db'), c.get('projectId'), { archived: archived === 'true' }),
+      200,
+    )
+  })
+  // /order — до /:code: иначе «order» читался бы как код валюты.
+  app.put('/order', settings, reorderCurrencies)
+  app.put('/:code', settings, updateCurrency)
+  app.delete('/:code', settings, deleteCurrency)
+  return app.post('/', settings, (c) =>
+    problem(c, 409, 'CURRENCY_ADD_CLOSED' satisfies CurrenciesErrorCode, {
+      detail:
+        'Добавлять валюты пока нельзя: цены товаров и итоги в гривне считаются только по EUR, UAH и USD.',
+    }),
+  )
+}

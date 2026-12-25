@@ -1,4 +1,5 @@
 import {
+  type CurrencyCode,
   CUSTOM_FIELD_PREFIX,
   can,
   FILTER_FIELD_ENTITY,
@@ -22,7 +23,6 @@ import {
   type FakeFilterMenuApi,
   fakeFilterMenuApi,
 } from '../../../components/filter-menu/fake-filter-menu-api.ts'
-import type { DealCurrency } from '../deals-api.ts'
 import { type FakeIdempotency, fakeIdempotency } from '../fake-idempotency.ts'
 import type { DealWarnings } from '../owner-warning.ts'
 import {
@@ -156,7 +156,7 @@ export interface FakeRates {
  * в двоичных дробях: подставным суммам тестов хватает, точный расчёт в копейках — только в API.
  */
 export function fakeUahTotal(
-  sums: Partial<Record<DealCurrency, number>>,
+  sums: Partial<Record<CurrencyCode, number>>,
   rates: FakeRates,
 ): number {
   const total = (sums.EUR ?? 0) * rates.EUR + (sums.USD ?? 0) * rates.USD + (sums.UAH ?? 0)
@@ -591,9 +591,9 @@ export function fakeListsApi(
       api.pageSize = size
       api.calls.pop()
       const page = await pending
-      const sums: Partial<Record<DealCurrency, number>> = {}
+      const sums: Partial<Record<CurrencyCode, number>> = {}
       for (const row of page.items) {
-        const currency = row.currency as DealCurrency
+        const currency = row.currency
         sums[currency] = (sums[currency] ?? 0) + row.amount
       }
       const rates = api.rates

@@ -57,6 +57,7 @@ import { type ApiKeysApi, createApiKeysApi } from './routes/settings/api-keys-ap
 import { ApiKeysPage } from './routes/settings/api-keys-page.tsx'
 import { type AuditApi, createAuditApi } from './routes/settings/audit-api.ts'
 import { AuditPage } from './routes/settings/audit-page.tsx'
+import { CurrenciesPage } from './routes/settings/currencies-page.tsx'
 import {
   createFieldsSettingsApi,
   type FieldsSettingsApi,
@@ -694,6 +695,16 @@ const valueListsRoute = createRoute({
   },
 })
 
+// Налаштування → Валюти (тикет crm-build/38): клиент — из контекста (components/currencies).
+const currenciesRoute = createRoute({
+  getParentRoute: () => projectRoute,
+  path: 'settings/currencies',
+  component: function CurrenciesRoute() {
+    const { fields } = currenciesRoute.useRouteContext()
+    return <CurrenciesPage access={fields.access} />
+  },
+})
+
 // Налаштування → Типи задач (тикет crm-tasks/02).
 const taskTypesRoute = createRoute({
   getParentRoute: () => projectRoute,
@@ -879,6 +890,7 @@ const routeTree = rootRoute.addChildren([
       lostReasonsRoute,
       labelsRoute,
       valueListsRoute,
+      currenciesRoute,
       taskTypesRoute,
       productsRoute,
       fieldsSettingsRoute,

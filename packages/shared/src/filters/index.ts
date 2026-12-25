@@ -75,6 +75,7 @@
 // любую регистрацию сделки. Контакт вне охвата чтения контактов того, кто смотрит, условиям по
 // телефону и email не отвечает: иначе перебор цифр по счётчику списка восстановил бы чужой номер.
 
+import { isCurrencyCode } from '../currencies.ts'
 import { calendarDayProblem, DATE_YEAR_MAX, DATE_YEAR_MIN } from '../fields/values.ts'
 import { hasNul } from '../nul.ts'
 import { phoneSearchDigits } from '../phone.ts'
@@ -118,7 +119,8 @@ export type ConditionEntity = (typeof CONDITION_ENTITIES)[number]
  * - id — uuid записи справочника (воронка, этап, причина, организация);
  * - user — id пользователя или 'me' (тот, кто смотрит список);
  * - enum — одно из `values` или код из справочника проекта `list` (тикет crm-tasks/19): разбор
- *   проверяет только вид кода. Кода в справочнике нет — условие не падает, а не совпадает, как метка;
+ *   проверяет только вид кода. Кода в справочнике нет — условие не падает, а не совпадает, как метка
+ *   (валюту новых условий API сверяет со списком проекта, тикет crm-build/38);
  * - number — число не меньше нуля;
  * - date — момент времени ISO 8601 с часовым поясом (клиент сам переводит дату в полночь
  *   своего часового пояса); `eq` / `neq` — в этот день / не в этот день: сутки от этого момента;
@@ -155,8 +157,8 @@ export interface FilterFieldSpec {
   nullable?: boolean
   /** Допустимые значения поля типа enum. */
   values?: readonly string[]
-  /** Значения поля типа enum — коды справочника проекта, а не `values`. */
-  list?: ValueListKey
+  /** Значения поля типа enum — коды справочника или валют проекта, а не `values`. */
+  list?: ValueListKey | 'currencies'
   /** Операторы сверх операторов типа (у этапа — first_in_pipeline). */
   extra?: readonly FilterOperator[]
 }
@@ -298,7 +300,8 @@ const DEAL_RECORD_FIELDS = {
   /** Автор сделки; пусто — создана не пользователем (импорт, приём заявок). */
   createdBy: { type: 'user', nullable: true },
   amount: { type: 'number' },
-  currency: { type: 'enum', values: ['EUR', 'UAH', 'USD'] },
+  /** Есть ли такая валюта в проекте, проверяет API (apps/api/src/currencies). */
+  currency: { type: 'enum', list: 'currencies' },
   /** Название обязательно: «пусто» у него нет. */
   title: { type: 'text' },
   organization: { type: 'id', nullable: true },
@@ -609,6 +612,7 @@ function readScalar(spec: FilterFieldSpec, value: unknown): string | number | bo
         ? value
         : null
     case 'enum':
+      if (spec.list === 'currencies') return isCurrencyCode(value) ? value : null
       if (spec.list) return isListValueCode(value) ? value : null
       return typeof value === 'string' && (spec.values ?? []).includes(value) ? value : null
     case 'number':

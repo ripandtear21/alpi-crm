@@ -4,6 +4,7 @@ import {
   type FieldValueProblem,
   fullPermissions,
   hasOptions,
+  isCurrencyCode,
   type IntakeDealTarget,
   type IntakeFieldIssueReason,
   type IntakeFieldProblem,
@@ -154,8 +155,8 @@ const CURRENCY_SIGNS: Record<string, string> = {
 }
 
 /**
- * Деньги: «1500 UAH», «€ 20,50». Валюта не названа — `unnamed`, не узнана — пустая: проверка поля
- * ответит `currency`. «1.500» и «1,500» не угадываются: в одних странах это полторы тысячи, в других — полтора.
+ * Деньги: «1500 UAH», «€ 20,50», «100 pln». Валюта не названа — `unnamed`, не узнана — пустая:
+ * проверка поля ответит `currency`, как и про код не из списка валют проекта. «1.500» и «1,500» не угадываются: в одних странах это полторы тысячи, в других — полтора.
  */
 function moneyOf(text: string, unnamed: string): unknown {
   const parts = /^([^\d-]*)(-?\d[\d\s.,]*)(\D*)$/.exec(text.trim())
@@ -163,7 +164,9 @@ function moneyOf(text: string, unnamed: string): unknown {
   const amount = sum === undefined || /^-?[1-9]\d{0,2}[.,]\d{3}$/.test(sum) ? null : numberOf(sum)
   if (amount === null) return text
   const sign = `${parts?.[1] ?? ''}${parts?.[3] ?? ''}`.trim().toLowerCase().replace(/\.$/, '')
-  return { amount, currency: sign === '' ? unnamed : (CURRENCY_SIGNS[sign] ?? '') }
+  const code = sign.toUpperCase()
+  const named = CURRENCY_SIGNS[sign] ?? (isCurrencyCode(code) ? code : '')
+  return { amount, currency: sign === '' ? unnamed : named }
 }
 
 const YES = ['true', '1', 'yes', 'on', 'так', 'да', '+']

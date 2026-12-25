@@ -412,7 +412,7 @@ function RecordInput({
 }
 
 /** Своё поле записи в ячейке: FieldEditor и проверка checkDraft, как в «Деталях» карточки. */
-function useCustomCellEditor(members: FieldMember[]) {
+function useCustomCellEditor(projectId: string, members: FieldMember[]) {
   const { t } = useTranslation('lists')
   const { t: tFields } = useTranslation('custom-fields')
   return (
@@ -424,6 +424,7 @@ function useCustomCellEditor(members: FieldMember[]) {
     initial: initialDraft(field.type, value),
     input: (draft, set) => (
       <FieldEditor
+        projectId={projectId}
         field={field}
         label={label}
         draft={draft}
@@ -628,7 +629,7 @@ export function useDealInlineEdit({
     },
   })
 
-  const customEditor = useCustomCellEditor(members)
+  const customEditor = useCustomCellEditor(projectId, members)
   const phoneNotes = usePhoneNotes()
 
   /** Организация или контакт сделки: поиск записи, «×» — убрать (null). */
@@ -660,6 +661,7 @@ export function useDealInlineEdit({
       if (!rights.edit) return null
       // Колонки ожидаемой даты закрытия в списке нет: её редактор здесь не открывается.
       const editors = dealValueEditors(
+        projectId,
         { ...row, expectedCloseDate: null },
         (field) => columnLabel(field),
         async (change) => {
@@ -951,6 +953,7 @@ export function useRecordInlineEdit({
   const contactError = useContactError()
   const failedText = useFailedText()
   const customEditor = useCustomCellEditor(
+    projectId,
     owners.map((owner) => ({ userId: owner.id, name: owner.name, disabled: false })),
   )
   const phoneNotes = usePhoneNotes()

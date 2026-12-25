@@ -218,6 +218,7 @@
     "LOST_REASON_REQUIRED": "Выберите причину проигрыша.",
     "LOST_REASON_NOT_FOUND": "Причины больше нет. Выберите другую.",
     "LOST_REASON_ARCHIVED": "Причина в архиве. Выберите другую.",
+    "CURRENCY_ARCHIVED": "Валюта в архиве. Выберите другую.",
     "OWNER_NOT_MEMBER": "Владелец больше не работает в проекте.",
     "REQUIRED_FIELDS_MISSING": "Заполните обязательные поля: {{fields}}.",
     "ORGANIZATION_NOT_FOUND": "Организации больше нет. Выберите другую.",

@@ -42,6 +42,7 @@ import {
   problemKey,
 } from '../../../components/custom-fields/field-values.ts'
 import { useSaveErrorText } from '../../../components/custom-fields/save-error.ts'
+import { CurrencySelect } from '../../../components/currencies/currencies-api.tsx'
 import { DateInput, useDateProblem } from '../../../components/date-input/date-input.tsx'
 import { DealProducts } from '../../../components/deal-products/deal-products.tsx'
 import { useUnaccepted } from '../../../components/from-pipedrive/from-pipedrive-api.tsx'
@@ -60,11 +61,10 @@ import { ContactsIcon, OrganizationsIcon } from '../../../layout/nav-icons.tsx'
 import { Badge } from '../../../ui/badge.tsx'
 import { Button } from '../../../ui/button.tsx'
 import type { ComboboxOption } from '../../../ui/combobox.tsx'
-import { Input, Select } from '../../../ui/field.tsx'
+import { Input } from '../../../ui/field.tsx'
 import { Menu } from '../../../ui/menu.tsx'
 import {
   type ContactCard,
-  DEAL_CURRENCIES,
   type DealCard,
   DealCardApiError,
   type DealChange,
@@ -584,6 +584,7 @@ function CustomFillRow({
             onSubmit={submit}
           >
             <FieldEditor
+              projectId={projectId}
               field={field}
               label={name}
               draft={draft}
@@ -705,6 +706,7 @@ export type DealValueField = 'title' | 'amount' | 'currency' | 'expectedCloseDat
  * закрытия (useDateProblem); списку сделок он не нужен: такой колонки там нет.
  */
 export function dealValueEditors(
+  projectId: string,
   deal: Pick<DealCard, 'title' | 'amount' | 'expectedCloseDate'> & { currency: string },
   label: (field: DealValueField) => string,
   save: (change: DealChange) => Promise<boolean>,
@@ -756,23 +758,16 @@ export function dealValueEditors(
     label: label('currency'),
     initial: deal.currency,
     input: (value, set) => (
-      <Select
+      <CurrencySelect
+        projectId={projectId}
         size="sm"
         aria-label={label('currency')}
+        current={deal.currency}
         value={value}
         onChange={(event) => set(event.target.value)}
-      >
-        {DEAL_CURRENCIES.map((item) => (
-          <option key={item} value={item}>
-            {item}
-          </option>
-        ))}
-      </Select>
+      />
     ),
-    onSave: (value) => {
-      const found = DEAL_CURRENCIES.find((item) => item === value)
-      return found ? save({ currency: found }) : Promise.resolve(false)
-    },
+    onSave: (value) => save({ currency: value }),
   }
   const expectedCloseDate: ValueEditor = {
     label: label('expectedCloseDate'),
@@ -847,7 +842,7 @@ function useDealEditors(card: DealCardModel) {
       onSave: (draft) => save({ [field]: format.fromLocalInput(draft) }),
     }
   }
-  return { ...dealValueEditors(deal, label, save, checkDate), moment, error }
+  return { ...dealValueEditors(card.projectId, deal, label, save, checkDate), moment, error }
 }
 
 /** «Деталі»: поля сделки, каждое правится на месте. */

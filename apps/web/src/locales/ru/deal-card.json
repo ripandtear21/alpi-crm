@@ -315,6 +315,7 @@
     "LOST_REASON_REQUIRED": "Выберите причину проигрыша.",
     "LOST_REASON_NOT_FOUND": "Причина не найдена.",
     "LOST_REASON_ARCHIVED": "Причина в архиве — выберите другую.",
+    "CURRENCY_ARCHIVED": "Валюта в архиве — выберите другую.",
     "DEAL_ALREADY_TAKEN": "Сделку уже взял другой менеджер.",
     "PARTICIPANT_EXISTS": "Этот контакт уже участник.",
     "PARTICIPANT_NOT_FOUND": "Участник уже убран.",

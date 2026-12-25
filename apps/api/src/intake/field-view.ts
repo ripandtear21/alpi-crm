@@ -1,6 +1,5 @@
 import {
   can,
-  type FieldMoneyCurrency,
   type FieldType,
   type IntakeDealTarget,
   type IntakeFieldIssue,
@@ -50,8 +49,7 @@ export function mappingView(permissions: RolePermissions, mapping: Mapping): Int
     if (!seesIntakeTarget(permissions, target)) {
       return { id, key, field: null, hidden: true, problem: null }
     }
-    const currency = mapping.currency as FieldMoneyCurrency | null
-    const money = currency === null ? {} : { currency }
+    const money = mapping.currency === null ? {} : { currency: mapping.currency }
     return { id, key, field: null, target, ...money, hidden: false, problem: null }
   }
   if (field_id === null || group_id === null || name_uk === null || type === null) {

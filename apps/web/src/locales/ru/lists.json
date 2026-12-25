@@ -319,6 +319,7 @@
       "LOST_REASON_REQUIRED": "проект требует причину проигрыша",
       "LOST_REASON_NOT_FOUND": "причины проигрыша уже нет",
       "LOST_REASON_ARCHIVED": "причина проигрыша в архиве",
+      "CURRENCY_ARCHIVED": "валюта в архиве",
       "DEAL_DATE_IN_FUTURE": "дата ещё не наступила",
       "DEAL_DATE_STATUS_MISMATCH": "состояние сделки уже изменилось",
       "LABEL_NOT_FOUND": "метки уже нет",

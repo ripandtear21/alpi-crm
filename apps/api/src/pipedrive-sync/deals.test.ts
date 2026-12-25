@@ -1471,6 +1471,131 @@ describe('запись', () => {
     expect(await openIssues(1401)).toEqual([])
   })
 
+  // Тикет crm-build/38: валюта — из списка проекта. Списки разные, поэтому служебной ролью.
+  describe('валюты проекта', () => {
+    const MONEY_KEY = `m${'8'.padStart(39, '0')}`
+    const money: PdField = {
+      key: MONEY_KEY,
+      name: 'Бюджет',
+      type: 'monetary',
+      options: [],
+      important: false,
+      pipelines: 'all',
+    }
+    const write = (raw: unknown) =>
+      upsert(raw, { fields: new Map([...ctx.fields, [MONEY_KEY, money]]) })
+    const won = { person_id: 905, status: 'won', won_time: T1, value: 70.5 }
+    const there = { pipeline_id: PIPELINE_FRANCH, stage_id: 21, update_time: T2 }
+    const custom = (currency: string) => ({
+      custom_fields: { [MONEY_KEY]: { value: 12.5, currency } },
+    })
+
+    const list = async (projectId: string) =>
+      Object.fromEntries(
+        (
+          await sync.owner
+            .selectFrom('project_currency')
+            .select(['code', 'archived_at'])
+            .where('project_id', '=', projectId)
+            .execute()
+        ).map(({ code, archived_at }) => [code, archived_at === null ? 'active' : 'archived']),
+      )
+
+    /** Список проекта: действующие `active` и архивные `archived` сверх начальных. */
+    const listed = async (projectId: string, active: string[], archived: string[] = []) => {
+      for (const code of [...active, ...archived]) {
+        await sql`
+          insert into project_currency (project_id, code, position, archived_at)
+          values (${projectId}::uuid, ${code}, 9, ${archived.includes(code) ? new Date() : null})
+        `.execute(sync.owner)
+      }
+    }
+
+    beforeAll(async () => {
+      for (const project of [alpi, franch]) {
+        await syncProjectFields(sync.appDb, project, 'deal', [money], new Set([MONEY_KEY]))
+      }
+      await listed(alpi, ['SEK', 'NOK', 'DKK', 'CZK', 'HUF'])
+      await listed(franch, [], ['CZK'])
+    })
+
+    it('архивная валюта списка принимается, незнакомая — UNKNOWN_CURRENCY, а в своём поле — UNMAPPED_FIELD', async () => {
+      const [archived] = await write(deal(1701, { ...won, ...there, currency: 'CZK', ...custom('CZK') }))
+      expect(archived?.outcome).toBe('created')
+      const row = await dealIn(1701, franch)
+      expect(row).toMatchObject({ amount: '70.50', currency: 'CZK' })
+      expect(Object.values(row.custom as object)).toEqual([{ amount: 12.5, currency: 'CZK' }])
+
+      const [unknown] = await write(deal(1702, { ...won, ...there, currency: 'SEK' }))
+      expect(unknown?.outcome).toBe('blocked')
+      expect(await openIssues(1702)).toEqual([
+        { code: 'UNKNOWN_CURRENCY', project_id: franch, blocking: true },
+      ])
+      const [odd] = await write(deal(1703, { ...won, ...there, currency: 'EUR', ...custom('SEK') }))
+      expect(odd?.outcome).toBe('created')
+      expect((await dealIn(1703, franch)).custom).toEqual({})
+      // Новая сделка чужой валюты в список не вносит.
+      expect(await list(franch)).not.toHaveProperty('SEK')
+    })
+
+    it('переезд в проект, где валюты нет: сумма и валюта прежние, валюта встаёт в список архивной', async () => {
+      const raw = { ...won, currency: 'SEK', ...custom('NOK') }
+      await write(deal(1710, raw))
+      const before = await dealIn(1710)
+      expect(before).toMatchObject({ amount: '70.50', currency: 'SEK' })
+      const writes = await write(deal(1710, { ...raw, ...there }))
+      expect(writes.map(({ outcome }) => outcome)).toEqual(['created', 'trashed'])
+      const after = await dealIn(1710, franch)
+      expect(after).toMatchObject({ amount: before.amount, currency: 'SEK', custom: before.custom })
+      expect(Object.values(after.custom as object)).toEqual([{ amount: 12.5, currency: 'NOK' }])
+      expect(await openIssues(1710)).toEqual([])
+      expect(await list(franch)).toMatchObject({
+        SEK: 'archived',
+        NOK: 'archived',
+        EUR: 'active',
+      })
+      // Повтор той же версии ничего не меняет.
+      const [again] = await write(deal(1710, { ...raw, ...there }))
+      expect(again?.outcome).toBe('unchanged')
+      expect(await dealIn(1710, franch)).toEqual(after)
+    })
+
+    it('переезд в проект, где валюта в архиве: сумма и валюта прежние, архив остаётся', async () => {
+      const raw = { ...won, currency: 'CZK', ...custom('CZK') }
+      await write(deal(1711, raw))
+      const before = await dealIn(1711)
+      await write(deal(1711, { ...raw, ...there }))
+      expect(await dealIn(1711, franch)).toMatchObject({
+        amount: before.amount,
+        currency: 'CZK',
+        custom: before.custom,
+      })
+      expect(await list(franch)).toMatchObject({ CZK: 'archived' })
+      // Обратно в ALPI: там валюта действует и остаётся такой.
+      await write(deal(1711, { ...raw, update_time: T3 }))
+      expect(await dealIn(1711)).toMatchObject({ currency: 'CZK', deleted_at: null })
+      expect(await list(alpi)).toMatchObject({ CZK: 'active' })
+    })
+
+    it('переезд, который не записался, список не трогает; валюта, сменённая при переезде, — UNKNOWN_CURRENCY', async () => {
+      await write(deal(1712, { ...won, currency: 'DKK' }))
+      const nowhere = { ...won, ...there, currency: 'DKK', person_id: 950 }
+      const [pending] = await write(deal(1712, nowhere))
+      expect(pending?.outcome).toBe('blocked')
+      expect(await list(franch)).not.toHaveProperty('DKK')
+      expect((await dealIn(1712)).deleted_at).toBeNull()
+
+      const [changed] = await write(deal(1712, { ...won, ...there, currency: 'HUF' }))
+      expect(changed?.outcome).toBe('blocked')
+      expect(await openIssues(1712)).toContainEqual({
+        code: 'UNKNOWN_CURRENCY',
+        project_id: franch,
+        blocking: true,
+      })
+      expect(await list(franch)).not.toHaveProperty('HUF')
+    })
+  })
+
   it('mergeLinked закрывает проблемы проигравшей и в проекте без её копии', async () => {
     await upsert(deal(1310, { person_id: 905, currency: 'PLN', status: 'won', won_time: T1 }))
     await upsert(deal(1311, { person_id: 905, status: 'won', won_time: T1 }))

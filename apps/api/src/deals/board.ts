@@ -1,5 +1,6 @@
 import type { Database } from '@alpi/db'
 import {
+  type CurrencyCode,
   can,
   type DealProductSummary,
   type FilterGroup,
@@ -31,6 +32,7 @@ import {
   dealsShowTheirContacts,
 } from '../contacts/scope.ts'
 import { shownName } from '../contacts/shown-name.ts'
+import { withKnownCurrencies } from '../currencies/store.ts'
 import { unknownColumnText } from '../export/csv.ts'
 import { type CustomValues, visibleCustom } from '../fields/values.ts'
 import { compileDealFilter, dealRottenSinceSql, readFilterParam } from '../filters/compile.ts'
@@ -66,7 +68,6 @@ import { loadNextTasks, type NextTask, nextTaskSortKey } from './next-task.ts'
 import { dealColumns, dealInScope, ownerInScope } from './scope.ts'
 import {
   type DealContext,
-  type DealCurrency,
   type DealStatus,
   type DealsErrorCode,
   dealLabelIds,
@@ -160,7 +161,7 @@ export interface BoardDeal {
   pipelineId: string
   stageId: string
   amount: number
-  currency: DealCurrency
+  currency: CurrencyCode
   /** null — общая очередь. */
   ownerId: string | null
   ownerName: string | null
@@ -246,7 +247,7 @@ export interface BoardDeal {
 export type DealsPage = Page<BoardDeal>
 
 /** Суммы по валютам: только валюты, где сделки есть. */
-export type CurrencySums = Partial<Record<DealCurrency, number>>
+export type CurrencySums = Partial<Record<CurrencyCode, number>>
 
 /** Колонка канбана: число сделок и суммы по валютам (только валюты, где сделки есть). */
 export interface StageAggregate {
@@ -403,7 +404,11 @@ async function readFilters(c: Ctx, ctx: DealContext): Promise<Result<DealFilters
   // У ключа API (actorId null) «я» нет — ни в owner=, ни в filter=, ни в сохранённом фильтре
   // (тикет crm-api/03).
   const me = ctx.actorId !== null
-  const filter = readFilterParam('deals', c.req.query('filter'), custom, { me })
+  const filter = await withKnownCurrencies(
+    ctx.db,
+    'deals',
+    readFilterParam('deals', c.req.query('filter'), custom, { me }),
+  )
   if (!filter.ok) {
     if (filter.unknownCustomField !== undefined) return unknownField(filter.unknownCustomField)
     return invalid(filter.path, filter.message)
@@ -1075,7 +1080,7 @@ export async function listDealsPage(
       pipelineId: row.pipeline_id,
       stageId: row.stage_id,
       amount: Number(row.amount),
-      currency: row.currency as DealCurrency,
+      currency: row.currency,
       ownerId: row.owner_id,
       ownerName: row.owner_id === null ? null : (owners.get(row.owner_id) ?? null),
       status: row.status as DealStatus,
@@ -1252,16 +1257,24 @@ function scaled(value: string, scale: number): bigint {
  * Итог в гривнах: Σ сумма валюты × курс, округление до копеек один раз в конце (половина
  * копейки — от нуля). Целые числа: копейки × миллионные доли курса (numeric(18,6)), без ошибок
  * двоичных дробей. `sums` — суммы по валютам строками базы.
+ *
+ * Есть сумма в валюте без курса — итога нет вовсе: неполный выглядел бы как полный.
+ * shortcut: курсы есть только у EUR и USD; остальные валюты проекта — тикет crm-build/40.
  */
-function uahTotal(sums: readonly (readonly [DealCurrency, string])[], rates: UahRates): number {
+function uahTotal(
+  sums: readonly (readonly [CurrencyCode, string])[],
+  { rateDate: _, ...known }: UahRates,
+): { totalUah?: number } {
+  const rates: Partial<Record<CurrencyCode, number>> = known
   const MICRO = 1_000_000n
   let total = 0n
   for (const [currency, sum] of sums) {
-    const rate = currency === 'UAH' ? MICRO : BigInt(Math.round(rates[currency] * 1e6))
-    total += scaled(sum, 2) * rate
+    const rate = currency === 'UAH' ? 1 : rates[currency]
+    if (rate === undefined) return {}
+    total += scaled(sum, 2) * BigInt(Math.round(rate * 1e6))
   }
   const half = total < 0n ? -MICRO / 2n : MICRO / 2n
-  return Number((total + half) / MICRO) / 100
+  return { totalUah: Number((total + half) / MICRO) / 100 }
 }
 
 /**
@@ -1287,9 +1300,9 @@ export async function pipelineAggregates(
     .execute()
   const rates = await uahRates(ctx, today)
   const stages = new Map<string, StageAggregate>()
-  const exact = new Map<string, [DealCurrency, string][]>()
+  const exact = new Map<string, [CurrencyCode, string][]>()
   for (const row of rows) {
-    const currency = row.currency as DealCurrency
+    const { currency } = row
     const stage = stages.get(row.stage_id) ?? { stageId: row.stage_id, count: 0, sums: {} }
     stage.count += Number(row.count)
     stage.sums[currency] = Number(row.sum)
@@ -1298,7 +1311,7 @@ export async function pipelineAggregates(
   }
   if (rates) {
     for (const stage of stages.values()) {
-      stage.totalUah = uahTotal(exact.get(stage.stageId) ?? [], rates)
+      Object.assign(stage, uahTotal(exact.get(stage.stageId) ?? [], rates))
     }
   }
   return { stages: [...stages.values()], rateDate: rates?.rateDate ?? null }
@@ -1351,13 +1364,14 @@ export async function dealTotals(
   const totals: DealTotals = { count: 0, sums: {}, rateDate: rates?.rateDate ?? null }
   for (const row of rows) {
     totals.count += Number(row.count)
-    totals.sums[row.currency as DealCurrency] = Number(row.sum)
+    totals.sums[row.currency] = Number(row.sum)
   }
   if (rates) {
-    totals.totalUah = uahTotal(
-      rows.map((row) => [row.currency as DealCurrency, row.sum] as const),
+    const total = uahTotal(
+      rows.map((row) => [row.currency, row.sum] as const),
       rates,
     )
+    Object.assign(totals, total)
   }
   return ok(withUnavailable(totals, filters.value))
 }

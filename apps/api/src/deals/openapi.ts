@@ -14,13 +14,13 @@ import {
   PipedriveIdQuery,
   UnavailableConditionsSchema,
 } from '../contacts/openapi.ts'
+import { currencyCode } from '../currencies/openapi.ts'
 import { requirePermission } from '../middleware/permissions.ts'
 import { keyRoute, PageQuerySchema, pageSchema, pathParams } from '../openapi/openapi.ts'
 import { ARCHIVED_FILTERS, DEAL_INCLUDES, STATUS_FILTERS } from './board.ts'
 import { DiscountTypeSchema, NewLineSchema, TaxMethodSchema } from './line-schema.ts'
 import {
   DATE,
-  DEAL_CURRENCIES,
   DEAL_STATUSES,
   MAX_AMOUNT,
   MAX_LOST_COMMENT_LENGTH,
@@ -162,7 +162,9 @@ const BOARD_DEAL_EXAMPLE = {
 
 const Id = z.guid().openapi({ format: 'uuid' })
 const IsoTime = z.string().openapi({ format: 'date-time' })
-const Currency = z.enum(DEAL_CURRENCIES)
+const Currency = currencyCode('Валюта сделки')
+const CURRENCY_RULES =
+  'Валюты нет в списке проекта — 400 INVALID_DEAL, она в архиве — 422 CURRENCY_ARCHIVED'
 const Title = z.string().trim().min(1).max(MAX_TITLE_LENGTH)
 const AMOUNT_NUMBER =
   'Сумма сделки числом JSON (например `1500.5`), не больше двух знаков после запятой. Строка, даже `"1500.00"`, не принимается — 400.'
@@ -596,7 +598,9 @@ const CreateBodySchema = z.strictObject({
     .openapi({
       description: `${AMOUNT_NUMBER} Не передана или null — не указана: в ответе 0, но обязательную на этапе сумму она не заполняет; 0 — заполняет`,
     }),
-  currency: Currency.optional().openapi({ description: 'По умолчанию EUR' }),
+  currency: currencyCode(
+    `Валюта сделки; без неё — валюта проекта по умолчанию. ${CURRENCY_RULES}`,
+  ).optional(),
   ownerId: OwnerId.optional().openapi({
     description:
       'Ответственный; по умолчанию у ключа — общая очередь. Назначить кого-то — право «передача сделок». Участник отключён — сделка создаётся в общей очереди, в ответе `warnings: ["OWNER_DISABLED"]`; роли участника закрыта эта воронка — он назначен, в ответе `warnings: ["OWNER_PIPELINE_HIDDEN"]`; не участник проекта — 422 OWNER_NOT_MEMBER',
@@ -640,7 +644,9 @@ const PatchBodySchema = z.strictObject({
     .openapi({
       description: `${AMOUNT_NUMBER} null — стереть: в ответе 0, и обязательная на этапе сумма снова не заполнена; 0 — указанный ноль, он её заполняет`,
     }),
-  currency: Currency.optional(),
+  currency: currencyCode(
+    `Валюта сделки. ${CURRENCY_RULES}; нынешнюю валюту сделки, даже архивную, прислать можно`,
+  ).optional(),
   expectedCloseDate: CloseDate.optional(),
   organizationId: Id.nullable().optional(),
   primaryContactId: Id.nullable().optional().openapi({

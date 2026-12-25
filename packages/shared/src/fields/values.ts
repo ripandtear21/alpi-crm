@@ -1,3 +1,4 @@
+import { type CurrencyCode, isCurrencyCode } from '../currencies.ts'
 import { normalizeEmail, PHONE_MAX_LENGTH, phoneText } from '../phone.ts'
 import type { FieldType } from './index.ts'
 
@@ -16,14 +17,11 @@ export const FIELD_LONG_TEXT_MAX_LENGTH = 10_000
 export const FIELD_URL_MAX_LENGTH = 2048
 /** Наибольшая сумма поля «деньги»: как у суммы сделки, numeric(14, 2). */
 export const FIELD_MONEY_MAX_AMOUNT = 999_999_999_999.99
-/** Валюты поля «деньги»: те же, что у сделки. */
-export const FIELD_MONEY_CURRENCIES = ['EUR', 'UAH', 'USD'] as const
-export type FieldMoneyCurrency = (typeof FIELD_MONEY_CURRENCIES)[number]
 
-/** Деньги: сумма с двумя знаками и валюта. */
+/** Деньги: сумма с двумя знаками и валюта из списка проекта. */
 export interface FieldMoney {
   amount: number
-  currency: FieldMoneyCurrency
+  currency: CurrencyCode
 }
 
 /** Интервал дат `YYYY-MM-DD`, `from` ≤ `to`. */
@@ -51,8 +49,10 @@ export type FieldValueProblem =
   | 'range'
   /** Больше двух знаков после запятой, в том числе сумма меньше копейки. */
   | 'precision'
-  /** Валюта не из списка. */
+  /** Валюты нет в списке проекта. */
   | 'currency'
+  /** Валюта в архиве: для нового значения не годится. */
+  | 'archived_currency'
   /** Варианта нет у поля. */
   | 'unknown_option'
   /** Вариант в архиве: для нового значения не годится. */
@@ -69,6 +69,9 @@ export interface FieldValueRules {
   options?: readonly { id: string; archivedAt: string | null }[]
 }
 
+/** Валюты проекта: код → в архиве ли она. */
+export type ProjectCurrencies = ReadonlyMap<CurrencyCode, { archived: boolean }>
+
 /** Что проверке нужно знать о записи и проекте. */
 export interface FieldValueContext {
   /**
@@ -78,8 +81,13 @@ export interface FieldValueContext {
    */
   users?: ReadonlyMap<string, { disabled: boolean }>
   /**
-   * Значение, которое уже лежит в записи: архивный вариант и отключённый пользователь, которые
-   * в нём уже есть, остаются допустимыми — запрещены они только для нового значения. Так же
+   * Список валют проекта с архивными. Не передан — проверяется только вид кода (форма, которая
+   * сама предлагает валюты из списка); сервер передаёт всегда.
+   */
+  currencies?: ProjectCurrencies
+  /**
+   * Значение, которое уже лежит в записи: архивные вариант и валюта и отключённый пользователь,
+   * которые в нём уже есть, остаются допустимыми — запрещены они только для нового значения. Так же
    * дата, записанная до границ года.
    */
   previous?: unknown
@@ -145,7 +153,11 @@ function text(raw: unknown, max: number, trim: boolean): FieldValueResult {
   return value.length > max ? bad('too_long') : good(value)
 }
 
-function money(raw: unknown): FieldValueResult {
+function money(
+  raw: unknown,
+  previous: unknown,
+  currencies: ProjectCurrencies | undefined,
+): FieldValueResult {
   if (!isPlainObject(raw) || !hasExactKeys(raw, ['amount', 'currency'])) return bad('type')
   const { amount, currency } = raw
   if (typeof amount !== 'number' || !Number.isFinite(amount)) return bad('type')
@@ -154,9 +166,14 @@ function money(raw: unknown): FieldValueResult {
   if (Math.abs(cents - amount * 100) > 1e-6) return bad('precision')
   // Меньше копейки, но не ноль: допуск выше пропустил бы её, и сохранился бы 0.
   if (cents === 0 && amount > 0) return bad('precision')
-  const known = FIELD_MONEY_CURRENCIES.find((c) => c === currency)
-  if (known === undefined) return bad('currency')
-  return good({ amount: cents / 100, currency: known })
+  if (!isCurrencyCode(currency)) return bad('currency')
+  // Прежняя валюта значения остаётся, даже если её убрали в архив.
+  if (currencies && !(isPlainObject(previous) && previous.currency === currency)) {
+    const known = currencies.get(currency)
+    if (!known) return bad('currency')
+    if (known.archived) return bad('archived_currency')
+  }
+  return good({ amount: cents / 100, currency })
 }
 
 /** `previous` — прежний день записи: с годом вне границ он допустим, пока его не меняют. */
@@ -223,7 +240,7 @@ export function normalizeFieldValue(
     case 'number':
       return typeof raw === 'number' && Number.isFinite(raw) ? good(raw) : bad('type')
     case 'money':
-      return money(raw)
+      return money(raw, previous, context.currencies)
     case 'date': {
       if (typeof raw !== 'string') return bad('type')
       const problem = dateProblem(raw, previous)

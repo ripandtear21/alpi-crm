@@ -2,7 +2,12 @@ import { type Database, withProject } from '@alpi/db'
 import { cutText, isCalendarDay } from '@alpi/shared'
 import { type Kysely, sql, type Transaction } from 'kysely'
 import { z } from 'zod'
-import { DEAL_CURRENCIES, type DealStatus, MAX_AMOUNT, MAX_TITLE_LENGTH } from '../deals/store.ts'
+import {
+  keepMovedCurrencies,
+  moneyCurrencies,
+  projectCurrencies,
+} from '../currencies/store.ts'
+import { type DealStatus, MAX_AMOUNT, MAX_TITLE_LENGTH } from '../deals/store.ts'
 import type { PipedriveSyncClient, Query } from '../pipedrive-filters/client.ts'
 import { OUT_OF_TRASH } from '../trash/mark.ts'
 import { applySourceTimes, withSyncProject } from './context.ts'
@@ -73,7 +78,8 @@ import { ensureOwner, type SyncedUser } from './users.ts'
 //   Pipedrive не снимает (lostByHuman). Заглушку контакта и «Без причини» прежней загрузки снимает и
 //   повтор той же версии (clearInvented).
 // - Правила CRM (spec.md, «Конфликты») — проблемы: запись не пишется и не меняется частично,
-//   прежняя версия в CRM остаётся. Валюта вне DEAL_CURRENCIES — UNKNOWN_CURRENCY (В13). Открытых
+//   прежняя версия в CRM остаётся. Валюты нет в списке проекта — UNKNOWN_CURRENCY (В13; архивная
+//   годится), кроме сделки, которая переехала с нею из другого проекта (keepMovedCurrencies). Открытых
 //   сделок у контакта в воронке может быть сколько угодно, и все пишутся открытыми (тикет
 //   crm-deals/17, отменил В12).
 // - Воронка из списка «не переносить» (routes.ts) — сделка не пишется и проблемой не считается.
@@ -150,7 +156,7 @@ export interface PdDeal {
   /** В архиве Pipedrive — время архивации; null — не в архиве. */
   archivedAt: Date | null
   amount: number
-  /** Как в Pipedrive; не из DEAL_CURRENCIES — UNKNOWN_CURRENCY. */
+  /** Как в Pipedrive; нет в списке валют проекта — UNKNOWN_CURRENCY. */
   currency: string | null
   ownerPipedriveId: number | null
   creatorPipedriveId: number | null
@@ -325,6 +331,8 @@ async function dealRow(trx: Transaction<Database>, pipedriveId: number) {
       'organization_id',
       'lost_reason_id',
       'amount_entered',
+      'currency',
+      'custom',
       trashedBySync('deal', 'deal').as('trashed_by_sync'),
     ])
     .where('id', '=', id)
@@ -593,7 +601,8 @@ interface Resolved {
 /**
  * Проверки сделки в проекте транзакции без изменений в базе: валюта, воронка и этап, причина
  * проигрыша, контакт, организация. Проблемы — в `issues` (поднимаются не прошедшие, закрываются
- * прошедшие). null — есть блокирующая проблема.
+ * прошедшие). null — есть блокирующая проблема. `moved` — валюты живой копии другого проекта, из
+ * которого сделка переехала: их здесь может не быть в списке.
  */
 async function check(
   trx: Transaction<Database>,
@@ -601,6 +610,7 @@ async function check(
   pd: PdDeal,
   row: DealRow | null,
   issues: PendingIssues,
+  moved: ReadonlySet<string>,
 ): Promise<Resolved | null> {
   const key = (code: string) => dealKey(projectId, pd.pipedriveId, code)
   let blocked = false
@@ -612,7 +622,8 @@ async function check(
     }
   }
 
-  verdict(UNKNOWN_CURRENCY, (DEAL_CURRENCIES as readonly string[]).includes(pd.currency ?? ''))
+  const currency = pd.currency ?? ''
+  verdict(UNKNOWN_CURRENCY, moved.has(currency) || (await projectCurrencies(trx)).has(currency))
 
   // PENDING_LINK — одна проблема на все связи сделки: блокирующая, если без связи сделку не
   // записать (воронка, этап, причина, контакт), иначе (организация) — нет.
@@ -680,7 +691,9 @@ async function writeDeal(
   pd: PdDeal,
   raw: unknown,
   issues: PendingIssues,
-  /** Отметка «сумму указали» живой копии другого проекта, из которого сделка переехала; нет её — null. */
+  /** Живая копия другого проекта, из которого сделка переехала; нет её — null. */
+  leaving: DealRow | null,
+  /** Отметка «сумму указали» этой копии; здесь она уже известна — null. */
   movedMark: boolean | null,
 ): Promise<RouteWrite> {
   const row = await dealRow(trx, pd.pipedriveId)
@@ -734,13 +747,19 @@ async function writeDeal(
   }
 
   const blocked = { id: row?.id ?? null, outcome: 'blocked', current: false } as const
-  const resolved = await check(trx, projectId, pd, row, issues)
+  const moved = new Set(leaving ? [leaving.currency, ...moneyCurrencies(leaving.custom)] : [])
+  const resolved = await check(trx, projectId, pd, row, issues, moved)
   if (resolved === null) return blocked
   const owner = await ensureOwner(trx, projectId, pd.ownerPipedriveId, ctx.users, issues)
   if (owner.blocked) return blocked
 
   const { contactId, trashedContactId } = resolved.contact
-  const mapped = await mapCustomValues(trx, 'deal', raw, ctx.fields)
+  const mapped = await mapCustomValues(trx, 'deal', raw, ctx.fields, undefined, moved)
+  // Переезд не меняет ни суммы, ни валюты и не отказывает: чужая валюта встаёт в список архивной.
+  await keepMovedCurrencies(
+    trx,
+    [pd.currency ?? '', ...moneyCurrencies(mapped.custom)].filter((code) => moved.has(code)),
+  )
   issues.raise.push(...unmappedFieldIssues(projectId, ENTITY, mapped.unmappedFields))
 
   const values = {
@@ -905,7 +924,9 @@ export async function upsertDeal(ctx: DealSyncContext, raw: unknown): Promise<De
   }
   const { current, ...write } = await withRejectedIssue(ctx.db, rejectedKey, () =>
     withSyncProject(ctx.db, projectId, (trx) =>
-      withIssues(trx, issues, () => writeDeal(trx, ctx, projectId, pd, raw, issues, movedMark)),
+      withIssues(trx, issues, () => 
+        writeDeal(trx, ctx, projectId, pd, raw, issues, leaving, movedMark),
+      ),
     ),
   )
   const writes: DealWrite[] = [{ projectId, ...write }]

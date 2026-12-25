@@ -1,9 +1,13 @@
-import { lineTotal, MAX_NEW_DEAL_LINES, type ProductSummary, sumLineTotals } from '@alpi/shared'
+import {
+  type CurrencyCode,
+  lineTotal,
+  MAX_NEW_DEAL_LINES, type ProductSummary, sumLineTotals } from '@alpi/shared'
 import { useTranslation } from 'react-i18next'
 import { useFormat } from '../../format/format-provider.tsx'
 import { Button } from '../../ui/button.tsx'
 import { Combobox } from '../../ui/combobox.tsx'
 import {
+  catalogPrice,
   fieldOfProblem,
   type LineDraft,
   type LineError,
@@ -20,8 +24,6 @@ import './deal-products.css'
 // становится строкой. Набранный, но не выбранный текст держит окно: молча создать сделку без этого
 // товара оно не даст. Пустая цена — из каталога. Сумму сделки строки не меняют: рядом «Сума по
 // товарах» и «Підставити».
-
-type Currency = 'EUR' | 'UAH' | 'USD'
 
 /** Строка окна: поля ввода и товар каталога. */
 export interface NewProductLine {
@@ -51,10 +53,10 @@ export type NewLineProblem = Problem | 'noCatalogPrice'
 
 export function readNewLine(
   { product, draft }: Pick<NewProductLine, 'product' | 'draft'>,
-  currency: Currency,
+  currency: CurrencyCode,
 ): { input: NewLineInput; total: number } | { problem: NewLineProblem } {
   const typed = draft.unitPrice.trim() !== ''
-  const price = product.prices[currency]
+  const price = catalogPrice(product, currency)
   if (!typed && price === null) return { problem: 'noCatalogPrice' }
   const read = readDraft(typed ? draft : { ...draft, unitPrice: String(price) })
   if ('problem' in read) return read
@@ -75,7 +77,7 @@ export function readNewLine(
 /** Тексты ошибок строки: разбора полей до запроса и отказа API. */
 export function useNewLineErrors() {
   const { t } = useTranslation('deal-card')
-  const ofProblem = (problem: NewLineProblem, currency: Currency): LineError =>
+  const ofProblem = (problem: NewLineProblem, currency: CurrencyCode): LineError =>
     problem === 'noCatalogPrice'
       ? { field: 'unitPrice', text: t('products.noCatalogPrice', { currency }) }
       : { field: fieldOfProblem(problem), text: t(`products.problems.${problem}`) }
@@ -122,14 +124,16 @@ export function NewDealProducts({
   searchError: boolean
   /** Каталог; undefined — ещё загружается. */
   catalogue: readonly ProductSummary[] | undefined
-  currency: Currency
+  /** '' — валюты проекта ещё не пришли. */
+  currency: CurrencyCode
   /** Сумма сделки в поле окна; null — там не число. */
   amount: number | null
   onApplyTotal: (total: number) => void
 }) {
   const { t } = useTranslation('deal-card')
   const format = useFormat()
-  const money = (value: number) => format.formatMoney(value, currency)
+  const money = (value: number) =>
+    currency === '' ? format.formatNumber(value) : format.formatMoney(value, currency)
   const needle = search.trim().toLocaleLowerCase()
   // Архивный товар в новую строку не ставится — его и не предлагаем.
   const found = (catalogue ?? []).filter(
@@ -149,7 +153,7 @@ export function NewDealProducts({
         <ul className="deal-products__lines">
           {lines.map(({ key, product, draft, termsOpen }, index) => {
             const sum = totals[index] ?? null
-            const price = product.prices[currency]
+            const price = catalogPrice(product, currency)
             return (
               <li key={key} className="deal-products__line">
                 <fieldset
@@ -182,7 +186,7 @@ export function NewDealProducts({
           value={search}
           onValueChange={onSearch}
           options={found.map((product) => {
-            const price = product.prices[currency]
+            const price = catalogPrice(product, currency)
             return {
               id: product.id,
               label: product.name,

@@ -709,7 +709,7 @@ export interface DealTable {
    * отличается от «не указали». Наружу не отдаётся.
    */
   amount_entered: Generated<boolean>
-  /** 'EUR' | 'UAH' | 'USD'. */
+  /** Код из списка валют проекта (ProjectCurrencyTable). */
   currency: Generated<string>
   owner_id: string | null
   /** Основной контакт; null — сделка без контакта (migrations/0077_deal_without_contact.ts). */
@@ -1543,6 +1543,24 @@ export interface ValueListTable {
   updated_at: Timestamp
 }
 
+/**
+ * Валюта проекта (migrations/0096_project_currencies.ts): `code` — ISO 4217, его хранят сделки, деньги
+ * своих полей и источники заявок. Начальные EUR, UAH, USD каждому проекту вставляет триггер на project.
+ */
+export interface ProjectCurrencyTable {
+  project_id: ColumnType<string, string, never>
+  code: ColumnType<string, string, never>
+  position: ColumnType<number, number | undefined, number>
+  /** Валюта новой сделки, для которой её не назвали: одна на проект, не в архиве. */
+  is_default: ColumnType<boolean, boolean | undefined, boolean>
+  /** Архивная валюта остаётся у записей, но для новых не выбирается. */
+  archived_at: Date | string | null
+  /** Когда валюту впервые записали; ставит триггер. С ним удалить нельзя — только архив. */
+  first_used_at: ColumnType<Date | null, Date | string | null | undefined, never>
+  created_at: ColumnType<Date, Date | string | undefined, never>
+  updated_at: Timestamp
+}
+
 /** Человек (контакт), привязанный к задаче; строки заменяются удалением и вставкой. */
 export interface TaskContactTable {
   project_id: string
@@ -1840,6 +1858,7 @@ export interface Database {
   task_type: TaskTypeTable
   task_result: ValueListTable
   contact_language: ValueListTable
+  project_currency: ProjectCurrencyTable
   task: TaskTable
   task_contact: TaskContactTable
   deal_label: DealLabelTable

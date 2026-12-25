@@ -1,4 +1,5 @@
 import type {
+  CurrencyCode,
   DealProductSummary,
   DealRegistrationField,
   FieldDefinitionSummary,
@@ -25,7 +26,6 @@ import {
 import type { NextTaskLabel } from '../../../components/next-task/next-task-badge.tsx'
 import { projectHeaders } from '../../../components/project-switcher/projects-api.ts'
 import type { DealChange } from '../$dealId/deal-card-api.ts'
-import type { DealCurrency } from '../deals-api.ts'
 import type { DealWarnings } from '../owner-warning.ts'
 import type { CustomValues } from './custom-values.ts'
 
@@ -287,7 +287,7 @@ export class ListsApiError extends Error {
 export interface DealTotals {
   /** Все сделки фильтра, не только загруженная страница. */
   count: number
-  sums: Partial<Record<DealCurrency, number>>
+  sums: Partial<Record<CurrencyCode, number>>
   /** Итог в гривнах по курсу НБУ на `rateDate`; нет — курсов нет. */
   totalUah?: number
   /** Дата курса НБУ (ГГГГ-ММ-ДД); null — курсов нет. */

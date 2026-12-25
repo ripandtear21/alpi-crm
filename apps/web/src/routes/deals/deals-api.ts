@@ -1,4 +1,5 @@
 import type {
+  CurrencyCode,
   FieldDefinitionSummary,
   FilterGroup,
   KanbanCardFields,
@@ -29,8 +30,6 @@ import type { DealWarnings } from './owner-warning.ts'
 // Окно «Нова угода» (тикет crm-pipedrive-look/22): поиск и создание организации —
 // `/v1/organizations`, как форма контакта (components/contact-form/contacts-api.ts).
 
-export const DEAL_CURRENCIES = ['EUR', 'UAH', 'USD'] as const
-export type DealCurrency = (typeof DEAL_CURRENCIES)[number]
 /** Сумма, как её вводят и принимает API: до 12 цифр и две после запятой. */
 export const DEAL_AMOUNT_INPUT = /^\d{1,12}([.,]\d{1,2})?$/
 export type DealStatus = 'open' | 'won' | 'lost'
@@ -57,7 +56,7 @@ export interface BoardDeal {
   pipelineId: string
   stageId: string
   amount: number
-  currency: DealCurrency
+  currency: CurrencyCode
   /** null — общая очередь. */
   ownerId: string | null
   ownerName: string | null
@@ -102,7 +101,7 @@ export interface DealsPage {
 export interface StageAggregate {
   stageId: string
   count: number
-  sums: Partial<Record<DealCurrency, number>>
+  sums: Partial<Record<CurrencyCode, number>>
   /** Итог в гривнах по курсу НБУ на `rateDate` (тикет crm-rates/02); нет — курсов нет. */
   totalUah?: number
 }
@@ -184,7 +183,8 @@ export interface NewDealInput {
   stageId: string
   /** Нет поля — сумму не указали; 0 — указали ноль (тикет crm-fields/11). */
   amount?: number
-  currency: DealCurrency
+  /** Нет поля — валюта проекта по умолчанию (тикет crm-build/38). */
+  currency?: CurrencyCode
   ownerId: string
   contactId?: string
   contact?: NewContactInput

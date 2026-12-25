@@ -1,7 +1,11 @@
 // Каталог товаров проекта (тикет crm-deals/06; spec.md MVP, раздел 3.2 — `product`): общие типы
 // API `/api/v1/products` и экрана «Настройки → Товари».
 
-/** Валюты цен товара — те же, что у сделки. */
+/**
+ * Валюты цен товара: столбцы таблицы product (миграция 0011).
+ * shortcut: только начальные валюты проекта — цена в других появится с тикетом crm-build/39, до него
+ * добавление валюты закрыто (apps/api/src/currencies).
+ */
 export const PRODUCT_CURRENCIES = ['EUR', 'UAH', 'USD'] as const
 export type ProductCurrency = (typeof PRODUCT_CURRENCIES)[number]
 

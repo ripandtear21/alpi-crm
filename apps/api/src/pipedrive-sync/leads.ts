@@ -2,7 +2,8 @@ import type { Database } from '@alpi/db'
 import { cutText } from '@alpi/shared'
 import { type Kysely, sql, type Transaction } from 'kysely'
 import { z } from 'zod'
-import { DEAL_CURRENCIES, DEFAULT_CURRENCY, MAX_AMOUNT, MAX_TITLE_LENGTH } from '../deals/store.ts'
+import { defaultCurrency, projectCurrencies } from '../currencies/store.ts'
+import { MAX_AMOUNT, MAX_TITLE_LENGTH } from '../deals/store.ts'
 import type { PipedriveSyncClient, Query } from '../pipedrive-filters/client.ts'
 import { OUT_OF_TRASH } from '../trash/mark.ts'
 import { defaultProjectId, ownerIn, type PartyHomes, partyHomes } from './contacts.ts'
@@ -45,7 +46,7 @@ import type { SyncedUser } from './users.ts'
 // - Копию контакта и организации в проекте лида заводит neededProjects (contacts.ts), даже если все их
 //   сделки — в другом проекте. Такой лид ответственному участия в проекте не заводит (тикет 37): тот
 //   уже участник — ставится, иначе лид без ответственного, как у копии контакта.
-// - Правила как у сделок (тикет 11): валюта вне DEAL_CURRENCIES — UNKNOWN_CURRENCY; нет живой
+// - Правила как у сделок (тикет 11): валюты нет в списке проекта — UNKNOWN_CURRENCY; нет живой
 //   копии контакта — PENDING_LINK (блокирующая), организации — PENDING_LINK (не блокирующая);
 //   лид без персоны — сделка без контакта (тикет 35). Другие открытые сделки контакта в воронке лиду
 //   не мешают (тикет crm-deals/17). Проблемы — без названий, ключ — id лида.
@@ -110,8 +111,8 @@ export interface PdLead {
   /** Удалён в Pipedrive (`is_deleted` — у записи вебхука или сверки). */
   deleted: boolean
   amount: number
-  /** Валюта суммы; у лида без суммы — DEFAULT_CURRENCY. */
-  currency: string
+  /** Валюта суммы; null — у лида нет суммы, и сделка получит валюту проекта по умолчанию. */
+  currency: string | null
   ownerPipedriveId: number | null
   creatorPipedriveId: number | null
   personPipedriveId: number | null
@@ -168,7 +169,7 @@ export function toLead(raw: unknown): PdLead {
     archived: pd.is_archived === true,
     deleted: pd.is_deleted === true,
     amount,
-    currency: pd.value?.currency?.trim() || DEFAULT_CURRENCY,
+    currency: pd.value?.currency?.trim() || null,
     ownerPipedriveId: pd.owner_id,
     creatorPipedriveId: pd.creator_id,
     personPipedriveId: pd.person_id,
@@ -473,7 +474,8 @@ async function writeLead(
       blocked = true
     }
   }
-  verdict(UNKNOWN_CURRENCY, (DEAL_CURRENCIES as readonly string[]).includes(pd.currency))
+  const currency = pd.currency ?? (await defaultCurrency(trx))
+  verdict(UNKNOWN_CURRENCY, (await projectCurrencies(trx)).has(currency))
 
   // PENDING_LINK — одна на все связи: блокирующая без этапа или контакта, иначе (организация)
   // — нет. Воронку записанной сделки-лида синхронизация не меняет.
@@ -523,7 +525,7 @@ async function writeLead(
     status: 'open' as const,
     lost_reason_id: null,
     amount: pd.amount,
-    currency: pd.currency,
+    currency,
     owner_id: owner.ownerId,
     primary_contact_id: contact.contactId,
     organization_id: organizationId,

@@ -10,9 +10,11 @@ import {
   fieldCodeWithSuffix,
   hasOptions,
   normalizeFieldValue,
+  type ProjectCurrencies,
 } from '@alpi/shared'
 import { type Kysely, type RawBuilder, sql, type Transaction } from 'kysely'
 import type { CONTACT_INFO_KEY } from '../contacts/pipedrive-info.ts'
+import { projectCurrencies } from '../currencies/store.ts'
 import type { PipedriveSyncClient } from '../pipedrive-filters/client.ts'
 import { withSyncProject } from './context.ts'
 import { groupsForNewFields } from './field-groups.ts'
@@ -838,16 +840,17 @@ export function customValueMapper(
       ).map((r) => [r.id, r]),
     ),
     optionLinks: await linkedIds(trx, 'field_option'),
+    currencies: await projectCurrencies(trx, { archivedUsable: true }),
   })
   let links: ReturnType<typeof load> | null = null
   return async (key, raw) => {
     links ??= load()
-    const { fieldLinks, crmFields, optionLinks } = await links
+    const { fieldLinks, crmFields, optionLinks, currencies } = await links
     const crm = pairedField(entity, key, fields, fieldLinks, crmFields)
     if (crm === null || crm === 'purchase') return null
     if (isEmpty(raw)) return { code: crm.code, value: null }
     const options = fields.get(key)?.options ?? []
-    const value = await convert(trx, key, crm.type, raw, optionLinks, options)
+    const value = await convert(trx, key, crm.type, raw, optionLinks, options, currencies)
     return { code: crm.code, value: value ?? undefined }
   }
 }
@@ -860,7 +863,8 @@ export function customValueMapper(
  * поле): по ним узнаются поля брони и пакетов. Проблемы UNMAPPED_FIELD поднимает вызывающий
  * после своей транзакции (`raiseUnmappedFields`). Пользуются тикеты 09 и 11. `unmappedAs` —
  * запись `pipedrive_unmapped`, когда она не `entity` с числовым id записи (лид — тип ссылки
- * `lead` и id-uuid, тикет 17).
+ * `lead` и id-uuid, тикет 17). `movedCurrencies` — валюты, которых в списке проекта может не быть, но
+ * принять их надо: запись переехала с ними из другого проекта (deals.ts).
  */
 export async function mapCustomValues(
   trx: Transaction<Database>,
@@ -868,6 +872,7 @@ export async function mapCustomValues(
   pdRecord: unknown,
   fields: ReadonlyMap<string, PdField>,
   unmappedAs?: { entityType: PipedriveEntityType; id: string },
+  movedCurrencies: ReadonlySet<string> = new Set(),
 ): Promise<MappedCustom> {
   const pdId = isObject(pdRecord) ? pdInt(pdRecord.id) : null
   if (pdId === null && !unmappedAs) throw new Error('запись Pipedrive без id')
@@ -890,6 +895,11 @@ export async function mapCustomValues(
   )
   const optionLinks =
     values.length === 0 ? new Map<string, string>() : await linkedIds(trx, 'field_option')
+  const hasMoney = [...crmFields.values()].some((field) => field.type === 'money')
+  const currencies: ProjectCurrencies = new Map([
+    ...[...movedCurrencies].map((code) => [code, { archived: false }] as const),
+    ...(hasMoney ? await projectCurrencies(trx, { lock: true, archivedUsable: true }) : []),
+  ])
 
   const custom: Record<string, FieldValue> = {}
   const unmapped: Record<string, unknown> = {}
@@ -904,8 +914,9 @@ export async function mapCustomValues(
       }
       continue
     }
+    const options = fields.get(key)?.options ?? []
     const value = crm
-      ? await convert(trx, key, crm.type, raw, optionLinks, fields.get(key)?.options ?? [])
+      ? await convert(trx, key, crm.type, raw, optionLinks, options, currencies)
       : null
     if (crm && value !== null) {
       custom[crm.code] = value
@@ -1004,6 +1015,7 @@ async function convert(
   raw: unknown,
   optionLinks: ReadonlyMap<string, string>,
   order: PdField['options'],
+  currencies: ProjectCurrencies,
 ): Promise<FieldValue | null> {
   if (type === 'single_option') {
     const id = pdInt(raw)
@@ -1031,7 +1043,7 @@ async function convert(
     const id = pdInt(raw)
     return id === null ? null : findLinked(trx, 'user', id)
   }
-  const result = normalizeFieldValue({ type }, candidate(type, raw))
+  const result = normalizeFieldValue({ type }, candidate(type, raw), { currencies })
   return result.ok ? result.value : null
 }
 

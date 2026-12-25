@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import type { FieldType } from './index.ts'
-import { type FieldValueContext, normalizeFieldValue, typeChangeWithValues } from './values.ts'
+import {
+  type FieldValueContext,
+  normalizeFieldValue,
+  type ProjectCurrencies,
+  typeChangeWithValues,
+} from './values.ts'
 
 // Проверка и приведение значений пользовательских полей (тикет crm-fields/02): по каждому из
 // 15 типов — верное значение в приведённом виде и неверное с причиной.
@@ -14,9 +19,19 @@ const USERS: FieldValueContext['users'] = new Map([
   ['u1', { disabled: false }],
   ['gone', { disabled: true }],
 ])
+/** Список валют проекта (тикет crm-build/38): `USD` убрали в архив, `PLN` в нём нет. */
+const CURRENCIES: ProjectCurrencies = new Map([
+  ['EUR', { archived: false }],
+  ['UAH', { archived: false }],
+  ['USD', { archived: true }],
+])
 
 const check = (type: FieldType, raw: unknown, context: FieldValueContext = {}) =>
-  normalizeFieldValue({ type, options: OPTIONS }, raw, { users: USERS, ...context })
+  normalizeFieldValue({ type, options: OPTIONS }, raw, {
+    users: USERS,
+    currencies: CURRENCIES,
+    ...context,
+  })
 
 describe('normalizeFieldValue', () => {
   it.each<[FieldType, unknown, unknown]>([
@@ -62,6 +77,8 @@ describe('normalizeFieldValue', () => {
     ['money', { amount: 0.000000001, currency: 'UAH' }, 'precision'],
     ['money', { amount: Number.MIN_VALUE, currency: 'UAH' }, 'precision'],
     ['money', { amount: 1, currency: 'PLN' }, 'currency'],
+    ['money', { amount: 1, currency: 'eur' }, 'currency'],
+    ['money', { amount: 1, currency: 'USD' }, 'archived_currency'],
     ['money', { amount: 1, currency: 'UAH', extra: 1 }, 'type'],
     ['date', '2026-02-30', 'format'],
     ['date', '0000-01-01', 'format'],
@@ -115,6 +132,24 @@ describe('normalizeFieldValue', () => {
       problem: 'archived_option',
     })
     expect(check('user', 'gone', { previous: 'gone' })).toEqual({ ok: true, value: 'gone' })
+  })
+
+  it('деньги: архивная валюта, которая уже в значении, остаётся с новой суммой; без списка — только вид', () => {
+    const dollars = { amount: 5, currency: 'USD' }
+    expect(check('money', dollars, { previous: { amount: 1, currency: 'USD' } })).toEqual({
+      ok: true,
+      value: dollars,
+    })
+    expect(check('money', dollars, { previous: { amount: 1, currency: 'EUR' } })).toEqual({
+      ok: false,
+      problem: 'archived_currency',
+    })
+    const zloty = { amount: 5, currency: 'PLN' }
+    expect(normalizeFieldValue({ type: 'money' }, zloty)).toEqual({ ok: true, value: zloty })
+    expect(normalizeFieldValue({ type: 'money' }, { amount: 5, currency: 'zł' })).toEqual({
+      ok: false,
+      problem: 'currency',
+    })
   })
 
   it('дата, записанная до границ года, допустима, пока её не меняют', () => {

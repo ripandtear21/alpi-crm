@@ -1,7 +1,6 @@
 import {
+  type CurrencyCode,
   can,
-  FIELD_MONEY_CURRENCIES,
-  type FieldMoneyCurrency,
   fieldGroupAccess,
   INTAKE_DEAL_MODES,
   INTAKE_DEAL_TARGETS,
@@ -22,6 +21,10 @@ import {
 import { useQuery } from '@tanstack/react-query'
 import { type FormEvent, type ReactNode, useId, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import {
+  CurrencySelect,
+  useDefaultCurrency,
+} from '../../../components/currencies/currencies-api.tsx'
 import { projectQueryKey } from '../../../components/project-switcher/current-project.tsx'
 import { Button } from '../../../ui/button.tsx'
 import { Dialog } from '../../../ui/dialog.tsx'
@@ -269,8 +272,11 @@ interface Row {
   key: string
   /** Куда писать: поле самой сделки (`amount`), id пользовательского поля или '' — не выбрано. */
   to: string
-  /** Валюта суммы, в значении которой она не названа; уходит только у суммы. */
-  currency: FieldMoneyCurrency
+  /**
+   * Валюта суммы, в значении которой она не названа; уходит только у суммы. '' — не выбирали: валюта
+   * проекта по умолчанию.
+   */
+  currency: CurrencyCode
 }
 
 const targetOf = (to: string): IntakeDealTarget | null => (isIntakeDealTarget(to) ? to : null)
@@ -318,6 +324,7 @@ export function FieldsDialog({
     queryFn: () => api.keys(projectId, source.id),
     retry: false,
   })
+  const defaultCurrency = useDefaultCurrency(projectId)
   const nextUid = useRef(source.fields.length)
   const [rows, setRows] = useState<Row[]>(() =>
     source.fields.map((saved, uid) => ({
@@ -325,7 +332,7 @@ export function FieldsDialog({
       saved,
       key: saved.key,
       to: saved.problem === null ? (saved.target ?? saved.field?.id ?? '') : '',
-      currency: saved.currency ?? FIELD_MONEY_CURRENCIES[0],
+      currency: saved.currency ?? '',
     })),
   )
   const [missing, setMissing] = useState(false)
@@ -345,18 +352,21 @@ export function FieldsDialog({
 
   const edit = (uid: number, change: Partial<Pick<Row, 'key' | 'to' | 'currency'>>) =>
     setRows(rows.map((row) => (row.uid === uid ? { ...row, saved: null, ...change } : row)))
+  const currencyOf = (row: Row) => row.currency || defaultCurrency
   const input = (): IntakeSourceUpdateInput | null => {
     if (rows.some((row) => !row.saved && (row.key.trim() === '' || row.to === ''))) {
       setMissing(true)
       return null
     }
+    // Список валют ещё не пришёл: какая из них по умолчанию, неизвестно.
+    if (rows.some((row) => !row.saved && row.to === 'amount' && currencyOf(row) === '')) return null
     const same =
       rows.length === source.fields.length &&
       rows.every((row, i) => row.saved !== null && row.saved.id === source.fields[i]?.id)
     if (same) return {}
     return {
       fieldsBefore: source.fields.map((field) => field.id),
-      fields: rows.map(mappingInput),
+      fields: rows.map((row) => mappingInput({ ...row, currency: currencyOf(row) })),
     }
   }
 
@@ -466,19 +476,13 @@ export function FieldsDialog({
                     </Field>
                     {target === 'amount' && (
                       <Field label={t('fields.currency')} hint={t('fields.currencyHint')}>
-                        <Select
-                          value={row.currency}
+                        <CurrencySelect
+                          projectId={projectId}
+                          current={saved?.currency}
+                          value={currencyOf(row)}
                           disabled={locked}
-                          onChange={(event) =>
-                            edit(row.uid, { currency: event.target.value as FieldMoneyCurrency })
-                          }
-                        >
-                          {FIELD_MONEY_CURRENCIES.map((currency) => (
-                            <option key={currency} value={currency}>
-                              {currency}
-                            </option>
-                          ))}
-                        </Select>
+                          onChange={(event) => edit(row.uid, { currency: event.target.value })}
+                        />
                       </Field>
                     )}
                   </div>
@@ -500,8 +504,7 @@ export function FieldsDialog({
           disabled={rows.length >= MAX_INTAKE_SOURCE_FIELDS}
           onClick={() => {
             const uid = nextUid.current++
-            const currency = FIELD_MONEY_CURRENCIES[0]
-            setRows([...rows, { uid, saved: null, key: '', to: '', currency }])
+            setRows([...rows, { uid, saved: null, key: '', to: '', currency: '' }])
           }}
         >
           {t('fields.add')}

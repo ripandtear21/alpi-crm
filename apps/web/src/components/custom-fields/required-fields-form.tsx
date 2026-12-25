@@ -158,6 +158,7 @@ export function RequiredFieldsDialog({
         <p>{t('fill.intro')}</p>
         {system.inputs}
         <RequiredFieldInputs
+          projectId={projectId}
           fields={shown}
           readOnly={readOnly}
           drafts={drafts}

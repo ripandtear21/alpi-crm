@@ -329,6 +329,7 @@ function FieldGroupBlock<T extends object>({
           {fields.map((field) => (
             <CustomFieldRow
               key={field.id}
+              projectId={props.projectId}
               field={field}
               value={props.record.custom[field.code]}
               editable={props.canEdit && !readOnly && field.convertingTo === null}
@@ -370,6 +371,7 @@ function sameValue(a: unknown, b: unknown): boolean {
 const LINK_TYPES = new Set(['phone', 'email', 'url'])
 
 function CustomFieldRow({
+  projectId,
   field,
   value,
   editable,
@@ -378,6 +380,7 @@ function CustomFieldRow({
   choosable,
   onSave,
 }: {
+  projectId: string
   field: FieldDefinitionSummary
   value: unknown
   editable: boolean
@@ -448,6 +451,7 @@ function CustomFieldRow({
     body = (
       <form className="custom-field__form" aria-label={name} noValidate onSubmit={submit}>
         <FieldEditor
+          projectId={projectId}
           field={field}
           label={name}
           draft={draft}

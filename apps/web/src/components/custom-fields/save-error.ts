@@ -19,6 +19,7 @@ const PROBLEMS: readonly FieldValueProblem[] = [
   'currency',
   'unknown_option',
   'archived_option',
+  'archived_currency',
   'unknown_user',
   'disabled_user',
 ]

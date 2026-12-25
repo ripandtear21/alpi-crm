@@ -8,6 +8,7 @@ import {
   BulkSelectionError,
 } from '../bulk/registry.ts'
 import { type ChangeAuthor, type FieldChange, recordChanges } from '../change-log/record.ts'
+import { UNKNOWN_FILTER_CURRENCY, unknownFilterCurrency } from '../currencies/store.ts'
 import { emitDealChanges } from '../events/deal-events.ts'
 import { anyMissing, missingDetails } from '../fields/requirements.ts'
 import { catalogFor, loadFilterCatalog } from '../filters/custom.ts'
@@ -128,7 +129,11 @@ export async function validateFilter(
   if (input.filter === undefined) return null
   const custom = await catalogFor(input.db, input.permissions, 'deal', JSON.stringify(input.filter))
   const parsed = parseFilter('deals', input.filter, custom)
-  return parsed.ok ? null : filterProblem(parsed.error)
+  if (!parsed.ok) return filterProblem(parsed.error)
+  const currency = await unknownFilterCurrency(input.db, 'deals', parsed.filter)
+  return currency === null
+    ? null
+    : filterProblem({ path: currency, message: UNKNOWN_FILTER_CURRENCY })
 }
 
 /**

@@ -220,6 +220,7 @@ function sample(spec: FilterFieldSpec, op: FilterOperator): unknown {
       case 'user':
         return 'user-1'
       case 'enum':
+        if (spec.list === 'currencies') return 'EUR'
         return (spec.list ? STARTER_VALUES[spec.list][0]?.code : spec.values?.[0]) ?? ''
       case 'number':
         return 10

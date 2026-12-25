@@ -25,6 +25,7 @@ import {
   RELATIVE_PERIODS,
   type RelativeDate,
   type RelativeOffset,
+  STARTER_CURRENCIES,
   STARTER_VALUES,
   type StageEntryValue,
   todayIn,
@@ -967,13 +968,16 @@ export function ConditionRow({
     if (spec.type === 'boolean') return booleanControl()
     if (spec.type === 'user') return choiceControl(people(field), isList(op))
     if (spec.type === 'enum' && spec.list) {
-      // Справочник проекта (тикет crm-tasks/19): варианты передаёт экран; без них — начальные.
-      const choices =
-        options[field] ??
-        STARTER_VALUES[spec.list].map((value) => ({
-          value: value.code,
-          label: fieldName(value, locale(i18n.language)),
-        }))
+      // Справочник проекта (тикет crm-tasks/19) или его валюты: варианты передаёт экран; без них —
+      // начальные.
+      const starters =
+        spec.list === 'currencies'
+          ? STARTER_CURRENCIES.map((code) => ({ value: code, label: code }))
+          : STARTER_VALUES[spec.list].map((value) => ({
+              value: value.code,
+              label: fieldName(value, locale(i18n.language)),
+            }))
+      const choices = options[field] ?? starters
       return choiceControl(withUnknown(choices), isList(op))
     }
     if (spec.type === 'enum') {

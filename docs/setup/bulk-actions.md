@@ -50,7 +50,7 @@
 | `deals.reopen` | нет | сделки: изменять |
 | `deals.label_add`, `deals.label_remove` | `labelId` | сделки: изменять |
 | `deals.field` | `custom` — «код поля → значение», `null` очищает | сделки: изменять и изменять группу поля |
-| `deals.amount` | `amount` и `currency`, оба обязательны; `amount: null` стирает сумму («не указана») | сделки: изменять |
+| `deals.amount` | `amount` и `currency`, оба обязательны; `amount: null` стирает сумму («не указана»). Валюта — действующая из списка проекта, иначе отказ до запуска | сделки: изменять |
 | `deals.close_date` | `expectedCloseDate` — `ГГГГ-ММ-ДД` или `null` | сделки: изменять |
 | `deals.task` | поля новой задачи без связей: `typeId` обязателен; `subject`, `startDate`, `startTime`, `endDate`, `endTime`, `priority`, `busy`, `note`, `location`, `ownerId` | задачи: создавать |
 

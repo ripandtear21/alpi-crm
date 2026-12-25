@@ -19,6 +19,7 @@ import {
   savedListFilter,
   withUnavailable,
 } from '../contacts/list.ts'
+import { withKnownCurrencies } from '../currencies/store.ts'
 import {
   type CsvValue,
   csvHeader,
@@ -157,7 +158,11 @@ export async function readOrganizationListQuery(c: Ctx): Promise<Result<Organiza
   )
   // У ключа API «я» нет — ни в filter=, ни в сохранённом фильтре.
   const me = actorOf(c) !== null
-  const filter = readFilterParam('organizations', c.req.query('filter'), custom, { me })
+  const filter = await withKnownCurrencies(
+    c.get('db'),
+    'organizations',
+    readFilterParam('organizations', c.req.query('filter'), custom, { me }),
+  )
   if (!filter.ok) {
     if (filter.unknownCustomField !== undefined) return unknownField(filter.unknownCustomField)
     return invalid(filter.path, filter.message)
