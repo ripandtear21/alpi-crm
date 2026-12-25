@@ -23,7 +23,7 @@ Code: `apps/api/src/intake/sources.ts:401-403` · key lines: 401, 402
 
 ## 3. Сумма
 
-Code: `apps/api/src/intake/deal-targets.ts:144-149` · key lines: 144, 145, 146, 148
+Code: `apps/api/src/intake/deal-targets.ts:147-152` · key lines: 147, 148, 149, 151
 ```ts
         if (amountTaken || fill.amount !== undefined) break
         const currency = mapping.currency ?? ''
@@ -40,7 +40,7 @@ Code: `apps/api/src/intake/deal-targets.ts:144-149` · key lines: 144, 145, 146,
 
 ## 4. Метки только из справочника
 
-Code: `apps/api/src/intake/deal-targets.ts:161-169` · key lines: 161, 166, 167, 168
+Code: `apps/api/src/intake/deal-targets.ts:164-172` · key lines: 164, 169, 170, 171
 ```ts
         const found = optionsOf(directory, value)
         if (!Array.isArray(found)) {
@@ -86,7 +86,7 @@ Code: `apps/api/src/organizations/organizations.ts:422-436` · key lines: 423, 4
 
 ## 6. Открытая сделка дополняется
 
-Code: `apps/api/src/intake/process.ts:466-479` · key lines: 466, 476, 477, 479
+Code: `apps/api/src/intake/deal-targets.ts:228-242` · key lines: 228, 239, 240, 242
 ```ts
   if (changesCustom(custom) || Object.keys(columns).length > 0) {
     await author.db
@@ -98,8 +98,9 @@ Code: `apps/api/src/intake/process.ts:466-479` · key lines: 466, 476, 477, 479
       })
       .where('id', '=', deal.id)
       .execute()
-    await recordChanges(author, entity, rowChanges(deal, await reloadDeal(author, deal.id)))
-    await finishCustom(author, entity, custom, { history: true })
+    const changes = rowChanges(deal, await reloadDeal(author, deal.id))
+    await recordChanges(author, { type: 'deal', id: deal.id }, changes)
+    await finishCustom(author, { type: 'deal', id: deal.id }, custom, { history: true })
   }
   if (labels.added.length > 0) await writeDealLabels(author, deal.id, labels)
 ```
@@ -111,7 +112,7 @@ Code: `apps/api/src/intake/process.ts:466-479` · key lines: 466, 476, 477, 479
 
 ## 7. Кому сказать о новой сделке
 
-Code: `apps/api/src/intake/process.ts:362-373` · key lines: 364, 365, 367, 368
+Code: `apps/api/src/intake/process.ts:356-367` · key lines: 358, 359, 361, 362
 ```ts
   const rows = await openDeals(trx, contactId)
     .select(['id', 'owner_id'])
@@ -182,4 +183,4 @@ Code: `packages/db/migrations/0093_intake_deal_targets.ts:77-80` · key lines: 7
    - Строки: `apps/api/src/notifications/routes.ts:274-276`
 3. Почему ответственных ищут до того, как сделка создана?
    - Ответ: новая сделка тоже открыта и принадлежит тому же клиенту. После вставки её ответственный получил бы уведомление о собственной сделке.
-   - Строки: `apps/api/src/intake/process.ts:362-373`
+   - Строки: `apps/api/src/intake/process.ts:356-367`

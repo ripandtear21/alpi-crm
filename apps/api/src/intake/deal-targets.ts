@@ -7,8 +7,11 @@ import {
   MAX_LABELS_PER_DEAL,
   normalizeFieldValue,
 } from '@alpi/shared'
-import type { ChangeAuthor } from '../change-log/record.ts'
-import { type DealRow, dealLabelIds } from '../deals/store.ts'
+import { sql } from 'kysely'
+import { type ChangeAuthor, recordChanges } from '../change-log/record.ts'
+import { writeDealLabels } from '../deals/labels.ts'
+import { type DealRow, dealLabelIds, reloadDeal, rowChanges } from '../deals/store.ts'
+import { type CustomWrite, changesCustom, customUpdate, finishCustom } from '../fields/values.ts'
 import { MAX_ORGANIZATION_NAME_LENGTH, organizationByName } from '../organizations/organizations.ts'
 import { projectTimezone } from '../time-zone/zones.ts'
 import {
@@ -204,4 +207,37 @@ export async function prepareDealTargets(
   }
   fill.labels = { before, added }
   return fill
+}
+
+/**
+ * Дополняет открытую сделку `deal` (заблокированную) значениями заявки: пустые поля и новые метки,
+ * с историей. Отдельно от правки контакта (process.ts): поля истории сделки и контакта разные, а
+ * список полей истории собирается по файлам (apps/web/src/test/api-history-fields.ts).
+ */
+export async function fillOpenDeal(
+  author: ChangeAuthor,
+  deal: DealRow,
+  custom: CustomWrite,
+  { amount, expectedCloseDate, organizationId, labels }: DealTargetsFill,
+): Promise<void> {
+  const columns = {
+    ...(amount && { amount: amount.amount, amount_entered: true, currency: amount.currency }),
+    ...(expectedCloseDate && { expected_close_date: expectedCloseDate }),
+    ...(organizationId && { organization_id: organizationId }),
+  }
+  if (changesCustom(custom) || Object.keys(columns).length > 0) {
+    await author.db
+      .updateTable('deal')
+      .set({
+        ...columns,
+        ...(changesCustom(custom) ? { custom: customUpdate(custom) } : {}),
+        updated_at: sql`now()`,
+      })
+      .where('id', '=', deal.id)
+      .execute()
+    const changes = rowChanges(deal, await reloadDeal(author, deal.id))
+    await recordChanges(author, { type: 'deal', id: deal.id }, changes)
+    await finishCustom(author, { type: 'deal', id: deal.id }, custom, { history: true })
+  }
+  if (labels.added.length > 0) await writeDealLabels(author, deal.id, labels)
 }

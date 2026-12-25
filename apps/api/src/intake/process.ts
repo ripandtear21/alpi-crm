@@ -29,23 +29,17 @@ import {
   findTailContact,
 } from '../contacts/match.ts'
 import { finishNewDeal, insertDealRow, type Placement, placement } from '../deals/deals.ts'
-import { insertDealLabels, writeDealLabels } from '../deals/labels.ts'
-import { type DealRow, MAX_TITLE_LENGTH, reloadDeal, rowChanges } from '../deals/store.ts'
+import { insertDealLabels } from '../deals/labels.ts'
+import { type DealRow, MAX_TITLE_LENGTH, reloadDeal } from '../deals/store.ts'
 import { enqueueDuplicateScan } from '../duplicates/queue.ts'
 import { emitEvent } from '../events/emit.ts'
-import {
-  type CustomWrite,
-  changesCustom,
-  customInsert,
-  customUpdate,
-  finishCustom,
-} from '../fields/values.ts'
+import { customInsert } from '../fields/values.ts'
 import { lockActiveMember, memberIdByEmail } from '../members/active-member.ts'
 import { notifyRepeatRegistration } from '../notifications/notifications.ts'
 import { findListValue } from '../value-lists/value-lists.ts'
 import type { IntakeSource } from './auth.ts'
 import { prepareDealFields, type StoredFieldIssue, sentMappings } from './deal-fields.ts'
-import { type DealTargetsFill, prepareDealTargets } from './deal-targets.ts'
+import { fillOpenDeal, prepareDealTargets } from './deal-targets.ts'
 
 // Обработка регистрации (тикет crm-intake/06; .scratch/crm-intake/spec.md, «Приём регистраций»;
 // ADR 0003) — одна транзакция проекта источника (`trx`), автор всех изменений — источник:
@@ -445,38 +439,6 @@ async function newDealPlacement(
   const code =
     place.code === 'PIPELINE_HAS_NO_STAGES' ? 'PIPELINE_HAS_NO_STAGES' : 'PIPELINE_ARCHIVED'
   return { ok: false, status: 422, code }
-}
-
-/**
- * Дополняет открытую сделку `deal` (заблокированную) значениями заявки: пустые поля и новые метки,
- * с историей.
- */
-async function fillOpenDeal(
-  author: ChangeAuthor,
-  deal: DealRow,
-  custom: CustomWrite,
-  { amount, expectedCloseDate, organizationId, labels }: DealTargetsFill,
-): Promise<void> {
-  const columns = {
-    ...(amount && { amount: amount.amount, amount_entered: true, currency: amount.currency }),
-    ...(expectedCloseDate && { expected_close_date: expectedCloseDate }),
-    ...(organizationId && { organization_id: organizationId }),
-  }
-  const entity = { type: 'deal', id: deal.id } as const
-  if (changesCustom(custom) || Object.keys(columns).length > 0) {
-    await author.db
-      .updateTable('deal')
-      .set({
-        ...columns,
-        ...(changesCustom(custom) ? { custom: customUpdate(custom) } : {}),
-        updated_at: sql`now()`,
-      })
-      .where('id', '=', deal.id)
-      .execute()
-    await recordChanges(author, entity, rowChanges(deal, await reloadDeal(author, deal.id)))
-    await finishCustom(author, entity, custom, { history: true })
-  }
-  if (labels.added.length > 0) await writeDealLabels(author, deal.id, labels)
 }
 
 /**
