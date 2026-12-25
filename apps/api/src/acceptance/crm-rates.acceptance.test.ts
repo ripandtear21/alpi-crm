@@ -114,7 +114,8 @@ function units(value: string | number, scale: number): bigint {
 function uahOf(deals: readonly Pick<BoardDeal, 'amount' | 'currency'>[], rates: Rates): number {
   let micro = 0n
   for (const deal of deals) {
-    const rate = deal.currency === 'UAH' ? 1_000_000n : units(rates[deal.currency as keyof Rates], 6)
+    const rate =
+      deal.currency === 'UAH' ? 1_000_000n : units(rates[deal.currency as keyof Rates], 6)
     micro += units(deal.amount, 2) * rate
   }
   const half = micro < 0n ? -500_000n : 500_000n

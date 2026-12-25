@@ -363,6 +363,19 @@ describe('операторы системных полей (таблица spec.
     }
   })
 
+  // Список валют знает только API: на экране разбор — единственная проверка (тикет crm-build/38).
+  it('валюта — три заглавные латинские буквы; иной вид — ошибка значения', () => {
+    const read = (value: unknown) =>
+      parseFilter('deals', { and: [{ field: 'currency', op: 'eq', value }] })
+    expect(read('PLN').ok).toBe(true)
+    for (const value of ['pln', 'PL', 'PLNN', 'ГРН', ' PLN', 'PLN\n', '', 5, null]) {
+      expect(read(value), JSON.stringify(value)).toMatchObject({
+        ok: false,
+        error: { path: '.and.0.value' },
+      })
+    }
+  })
+
   it('текст: значение без пробелов по краям, %, _ и \\ сохраняются как есть', () => {
     expect(
       parseFilter('deals', {

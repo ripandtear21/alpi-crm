@@ -601,7 +601,8 @@ describe('валюты проекта', () => {
         prices: { USD: 40 },
       })
       const id = await oldDeal()
-      await json(await call(admin, 'POST', `/deals/${id}/products`, { productId: product.id }), 201)
+      const line = { productId: product.id, quantity: 1 }
+      await json(await call(admin, 'POST', `/deals/${id}/products`, line), 201)
       const copy = await json<DealView>(
         await call(admin, 'POST', `/deals/${id}/duplicate`, {}),
         201,
@@ -622,6 +623,39 @@ describe('валюты проекта', () => {
         201,
       )
       expect(plain.currency).toBe('EUR')
+    })
+
+    it('валюта без курса и цены каталога: цену строки вводят, неполного итога в гривне нет', async () => {
+      const today = new Date().toISOString().slice(0, 10)
+      await h.owner
+        .insertInto('exchange_rate')
+        .values([
+          { rate_date: today, currency: 'EUR', rate: 50 },
+          { rate_date: today, currency: 'USD', rate: 40 },
+        ])
+        .execute()
+      const product = await send<ProductSummary>('/products', {
+        name: `Курс ${++counter}`,
+        prices: { EUR: 40 },
+      })
+      const { id } = await newDeal({ amount: 5, currency: 'PLN' })
+      const line = { productId: product.id, quantity: 1 }
+      const priceless = await call(admin, 'POST', `/deals/${id}/products`, line)
+      expect(priceless.status).toBe(422)
+      expect((await problemOf(priceless)).code).toBe('PRICE_REQUIRED')
+      const priced = { ...line, unitPrice: 7 }
+      await json(await call(admin, 'POST', `/deals/${id}/products`, priced), 201)
+
+      await newDeal({ amount: 2, currency: 'EUR' })
+      const totals = async (codes: string[]) =>
+        json<{ sums: Record<string, number>; totalUah?: number }>(
+          await call(admin, 'GET', `/deals/totals?filter=${filterOf('in', codes)}`),
+        )
+      const eur = await totals(['EUR'])
+      expect(eur.totalUah).toBe((eur.sums.EUR ?? 0) * 50)
+      const both = await totals(['EUR', 'PLN'])
+      expect(both.sums.PLN).toBeGreaterThanOrEqual(5)
+      expect(both).not.toHaveProperty('totalUah')
     })
 
     it('слияние переносит сумму в архивной валюте, отмена слияния возвращает прежнее', async () => {
@@ -756,6 +790,52 @@ describe('валюты проекта', () => {
     const { id } = await json<{ id: string }>(await save('NOK'), 201)
     expect((await call(admin, 'DELETE', '/currencies/NOK')).status).toBe(204)
     expect(await found(`filter_id=${id}`)).toEqual([])
+  })
+
+  it('фильтр: вложенное условие и валюта сделки у задач, контактов и организаций — по тому же списку', async () => {
+    const nested = (field: string, value: string) => ({
+      and: [
+        {
+          or: [
+            { field, op: 'eq', value: 'EUR' },
+            { field, op: 'in', value: [value] },
+          ],
+        },
+      ],
+    })
+    for (const [path, field] of [
+      ['/deals', 'currency'],
+      ['/tasks', 'deal.currency'],
+      ['/contacts/list', 'deal.currency'],
+      ['/organizations/list', 'deal.currency'],
+    ] as const) {
+      const get = (filter: unknown) =>
+        call(admin, 'GET', `${path}?filter=${encodeURIComponent(JSON.stringify(filter))}`)
+      expect((await get(nested(field, 'USD'))).status, path).toBe(200)
+      const res = await get(nested(field, 'GBP'))
+      expect(res.status, path).toBe(400)
+      expect((await problemOf(res)).details, path).toMatchObject({
+        path: 'filter.and.0.or.1.value',
+      })
+    }
+  })
+
+  it('массовая операция по фильтру: валюта не из списка — отказ до запуска, архивная годится', async () => {
+    const launch = (value: string) =>
+      admin.call(ops.app, 'POST', '/v1/bulk-jobs', {
+        project,
+        body: {
+          action: 'deals.amount',
+          selection: { filter: { and: [{ field: 'currency', op: 'eq', value }] } },
+          params: { amount: 5, currency: 'PLN' },
+        },
+      })
+    await refused(await launch('GBP'), 400, {
+      code: 'INVALID_PARAMS',
+      detail: 'фильтр: .and.0.value — такой валюты в проекте нет',
+    })
+    // Только запуск: сама операция здесь не выполняется.
+    expect((await launch('USD')).status).toBe(202)
   })
 
   // ---- Заявки ---------------------------------------------------------------------------------

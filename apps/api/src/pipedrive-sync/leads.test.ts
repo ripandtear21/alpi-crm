@@ -564,6 +564,22 @@ describe('лиды Pipedrive', () => {
     expect(await openIssues(missing)).toEqual([])
   })
 
+  it('лид без суммы получает валюту проекта по умолчанию, а не всегда EUR (тикет crm-build/38)', async () => {
+    const id = '0b6e2f7a-3838-4c1d-9a00-000000000038'
+    const setDefault = async (code: string) => {
+      const list = sync.owner.updateTable('project_currency').where('project_id', '=', alpi)
+      await list.set({ is_default: false }).execute()
+      await list.set({ is_default: true }).where('code', '=', code).execute()
+    }
+    await setDefault('UAH')
+    try {
+      expect((await upsertLead(ctx, lead(id, { person_id: null })))[0]?.outcome).toBe('created')
+    } finally {
+      await setDefault('EUR')
+    }
+    expect((await leadDeal(id)).currency).toBe('UAH')
+  })
+
   it('лид без персоны — сделка без контакта; персону добавили — контакт стоит, убрали — снят (тикет 35)', async () => {
     const id = '0b6e2f7a-6666-4c1d-9a00-000000000006'
     // Прежняя загрузка такой лид не писала, а поднимала проблему.
