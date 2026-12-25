@@ -20,6 +20,7 @@ import { withSyncProject } from '../../pipedrive-sync/context.ts'
 import { loadMemberAccess } from '../../roles/access.ts'
 import { type ApiHarness, type SignedInUser, startApiHarness } from '../../testing/api-harness.ts'
 import { createApiKey, createRole, type KeyClient } from '../../testing/api-key.ts'
+import { insertProduct } from '../../testing/products.ts'
 import { UNDO_REGISTRY } from '../bulk-undo/registry.ts'
 import { bulkOperationId, closeOperation, describeOperation } from '../operation.ts'
 import type { UndoProgress } from '../routes.ts'
@@ -126,6 +127,15 @@ describe('откат изменений ключа API за период', () =>
   }
 
   const stage = (pipeline: { stages: string[] }, index: number) => pipeline.stages[index] ?? ''
+
+  /** Товар проекта А с ценой 10 EUR. */
+  const newProduct = async (name: string) => ({
+    id: await insertProduct(
+      h.owner,
+      { project_id: projectA, name: `${name} ${++counter}` },
+      { EUR: 10 },
+    ),
+  })
 
   /** `count` сделок служебным подключением на первом этапе (у каждой свой контакт). */
   async function seedDeals(count: number, projectId = projectA): Promise<string[]> {
@@ -778,11 +788,7 @@ describe('откат изменений ключа API за период', () =>
     it('заметка ключа — в корзине заметок; подготовленные файл — в корзине, строка товаров — удалена', async () => {
       const key = await newKey()
       const [dealId] = await seedDeals(1)
-      const product = await h.owner
-        .insertInto('product')
-        .values({ project_id: projectA, name: `Курс ${++counter}`, price_eur: 10 })
-        .returning('id')
-        .executeTakeFirstOrThrow()
+      const product = await newProduct('Курс')
       const fileId = randomUUID()
       let lineId = ''
       const from = new Date(Date.now() - 1000)
@@ -846,11 +852,7 @@ describe('откат изменений ключа API за период', () =>
     /** Строка товара, добавленная ключом через API в сделку, которой до него не было в периоде. */
     async function keyLine(key: KeyClient) {
       const [dealId = ''] = await seedDeals(1)
-      const product = await h.owner
-        .insertInto('product')
-        .values({ project_id: projectA, name: `Бронь ${++counter}`, price_eur: 10 })
-        .returning('id')
-        .executeTakeFirstOrThrow()
+      const product = await newProduct('Бронь')
       const add = async (who: KeyClient | SignedInUser) => {
         const deal = await json<DealView>(
           await who.call(app, 'POST', `/v1/deals/${dealId}/products`, {
@@ -971,11 +973,7 @@ describe('откат изменений ключа API за период', () =>
     it('строку товаров ключа человек потом менял (строки товаров сделки) — «змінено після створення», строка осталась', async () => {
       const key = await newKey()
       const [dealId] = await seedDeals(1)
-      const product = await h.owner
-        .insertInto('product')
-        .values({ project_id: projectA, name: `Курс ${++counter}`, price_eur: 10 })
-        .returning('id')
-        .executeTakeFirstOrThrow()
+      const product = await newProduct('Курс')
       let lineId = ''
       const from = new Date(Date.now() - 1000)
       await keyOperation(key.id, async (trx) => {
@@ -1019,11 +1017,7 @@ describe('откат изменений ключа API за период', () =>
       const key = await newKey()
       const otherKey = await newKey()
       const [byOtherKey, byBulk] = await seedDeals(2)
-      const product = await h.owner
-        .insertInto('product')
-        .values({ project_id: projectA, name: `Курс ${++counter}`, price_eur: 10 })
-        .returning('id')
-        .executeTakeFirstOrThrow()
+      const product = await newProduct('Курс')
       const from = new Date(Date.now() - 1000)
       const keyDealId = await keyDeal(key)
       const lines: Record<string, string> = {}
@@ -1882,11 +1876,7 @@ describe('откат изменений ключа API за период', () =>
   describe('права на заметки, файлы и строки товаров', () => {
     /** Заметка ключа (через API), подготовленные файл и строка товаров ключа к сделке `dealId`. */
     async function keyAttachments(key: KeyClient, dealId: string) {
-      const product = await h.owner
-        .insertInto('product')
-        .values({ project_id: projectA, name: `Курс ${++counter}`, price_eur: 10 })
-        .returning('id')
-        .executeTakeFirstOrThrow()
+      const product = await newProduct('Курс')
       const note = await addNote(key, dealId)
       const fileId = randomUUID()
       let lineId = ''

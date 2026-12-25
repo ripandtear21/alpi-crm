@@ -1,5 +1,12 @@
 import type { Database } from '@alpi/db'
-import { type Action, can, type FieldEntity, hasStandalone, type Resource } from '@alpi/shared'
+import {
+  type Action,
+  can,
+  type FieldEntity,
+  hasStandalone,
+  productPriceCurrency,
+  type Resource,
+} from '@alpi/shared'
 import { sql, type Transaction } from 'kysely'
 import { CREATED_FIELD } from '../../change-log/record.ts'
 import {
@@ -21,7 +28,8 @@ import {
 } from '../../fields/fields.ts'
 import {
   changeProduct,
-  PRODUCT_FIELDS,
+  type PriceChange,
+  type ProductChange,
   productHistory,
   selectProducts,
 } from '../../products/products.ts'
@@ -37,6 +45,7 @@ import {
 } from '../../value-lists/value-lists.ts'
 import type { RecordPlan } from '../undo/engine.ts'
 import { skipWhole } from '../undo/engine.ts'
+import { refused } from '../undo/records.ts'
 import {
   type UndoContext,
   type UndoFieldState,
@@ -85,10 +94,10 @@ function inspection(
       new Map(
         values.map((value): [string, UndoFieldState] => {
           const refusal = refusalOf(id)
-          return [
-            value.field,
-            { current: current.get(id)?.[value.field], ...(refusal ? { refusal } : {}) },
-          ]
+          const record = current.get(id)
+          // Поля у записи нет — оно пустое: так выглядит цена, которую стёрли.
+          const now = record && (record[value.field] ?? null)
+          return [value.field, { current: now, ...(refusal ? { refusal } : {}) }]
         }),
       ),
     ]),
@@ -126,12 +135,36 @@ function columnsOf(
   )
 }
 
+/** Поле товара в истории → столбец; цены лежат в своей таблице. */
+const PRODUCT_FIELDS = { name: 'name', archivedAt: 'archived_at' } as const
+
+/**
+ * Прежние значения полей товара. Цены — по имени поля (`priceEur`), в том числе записанные, когда они
+ * были столбцами. Архивная валюта годится: цена возвращается, а не выбирается.
+ *
+ * Использованную валюту из списка проекта не удаляют (миграция 0096), поэтому обычно вернуть цену есть
+ * куда. Исключение — сервер работал между 0096 и 0097: столбцы список не проверяли, и цену могли
+ * поставить и стереть в уже удалённой валюте. Такая цена не вернётся: внешний ключ откажет, товар
+ * останется как есть с отказом DB_23503.
+ */
+function productChange(values: readonly UndoFieldValue[]): ProductChange {
+  const prices = values.flatMap(({ field, value }): PriceChange[] => {
+    const currency = productPriceCurrency(field)
+    return currency === null ? [] : [{ currency, price: value === null ? null : Number(value) }]
+  })
+  const others = values.filter(({ field }) => productPriceCurrency(field) === null)
+  return { columns: columnsOf(others, PRODUCT_FIELDS), prices }
+}
+
 const PRODUCT_UNDO: UndoHandlerPart = {
   entityType: 'product',
   fields: new Set(Object.keys(PRODUCT_FIELDS)),
+  prefix: 'price',
   async states(trx, ids, { lock }) {
     if (ids.length === 0) return new Map()
-    const query = selectProducts(trx)
+    const query = trx
+      .selectFrom('product')
+      .select('id')
       .where('id', 'in', [...ids])
       .orderBy('id')
     return live(await (lock ? query.forUpdate() : query).execute())
@@ -143,14 +176,11 @@ const PRODUCT_UNDO: UndoHandlerPart = {
     return inspection(records, new Map(rows.map((row) => [row.id, productHistory(row)])))
   },
   async revert(trx, id, values, ctx) {
-    const changed = await changeProduct(authorOf(trx, ctx), id, columnsOf(values, PRODUCT_FIELDS))
-    if (!changed) throw new UndoRefusal('PRODUCT_NOT_FOUND')
+    refused(await changeProduct(authorOf(trx, ctx), id, productChange(values)))
   },
   async trash(trx, id, ctx) {
-    const archived = { archived_at: sql<Date>`coalesce(archived_at, now())` }
-    if (!(await changeProduct(authorOf(trx, ctx), id, archived))) {
-      throw new UndoRefusal('PRODUCT_NOT_FOUND')
-    }
+    const columns = { archived_at: sql<Date>`coalesce(archived_at, now())` }
+    refused(await changeProduct(authorOf(trx, ctx), id, { columns, prices: [] }))
   },
 }
 

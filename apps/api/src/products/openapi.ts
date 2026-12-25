@@ -22,9 +22,14 @@ const ProductSchema = z
   .object({
     id: IdSchema.openapi({ description: 'Его принимает `productId` строки товара сделки' }),
     name: z.string(),
-    prices: z.object({ EUR: PriceSchema, UAH: PriceSchema, USD: PriceSchema }).openapi({
-      description: 'Цена за единицу по валютам; null — цены в этой валюте нет',
-    }),
+    prices: z
+      .object({ EUR: PriceSchema, UAH: PriceSchema, USD: PriceSchema })
+      .catchall(PriceSchema)
+      .openapi({
+        description:
+          'Цена за единицу по валютам; null — цены в этой валюте нет. EUR, UAH и USD есть всегда, ' +
+          'другая валюта проекта — ещё один ключ, только если цена в ней есть',
+      }),
     archivedAt: IsoTimeSchema.nullable().openapi({
       description: 'Архивный товар в новую строку сделки не ставится; null — действует',
     }),
@@ -64,18 +69,21 @@ export const listProductsRoute = keyRoute({
   },
 })
 
-const PriceInput = z
-  .number()
-  .min(0)
-  .nullable()
-  .optional()
-  .openapi({ description: 'До двух знаков после запятой; null — убрать цену' })
+const PriceValue = z.number().min(0).nullable()
+const PriceInput = PriceValue.optional().openapi({
+  description: 'До двух знаков после запятой; null — убрать цену',
+})
 
 const ProductInput = {
   name: z.string().openapi({ maxLength: MAX_PRODUCT_NAME_LENGTH }),
   prices: z
-    .strictObject({ EUR: PriceInput, UAH: PriceInput, USD: PriceInput })
-    .openapi({ description: 'Меняются только названные валюты' }),
+    .object({ EUR: PriceInput, UAH: PriceInput, USD: PriceInput })
+    .catchall(PriceValue)
+    .openapi({
+      description:
+        'Ключ — код валюты из `GET /v1/currencies`. Меняются только названные валюты. Валюты нет в ' +
+        'списке проекта — 400 `INVALID_PRODUCT`; новая цена в архивной — 422 `CURRENCY_ARCHIVED`',
+    }),
 }
 
 const CreateProductBody = z.strictObject({

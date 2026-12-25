@@ -18,6 +18,7 @@ import { DUPLICATE_SCAN_QUEUE } from '../../duplicates/queue.ts'
 import type { SearchResponse } from '../../search/search.ts'
 import { type ApiHarness, type SignedInUser, startApiHarness } from '../../testing/api-harness.ts'
 import { createApiKey, createRole, type KeyClient } from '../../testing/api-key.ts'
+import { insertProduct } from '../../testing/products.ts'
 import { UNDO_REGISTRY } from '../bulk-undo/registry.ts'
 import { closeOperation, describeOperation } from '../operation.ts'
 import type { UndoProgress } from '../routes.ts'
@@ -114,13 +115,11 @@ describe('отмена изменений ключа: название и сум
     project = (await h.createProject(admin, 'Поля')).id
     role = await createRole(h, project, fullPermissions())
     pipeline = await createPipeline()
-    product = (
-      await h.owner
-        .insertInto('product')
-        .values({ project_id: project, name: 'Курс вигаданий', price_eur: 50 })
-        .returning('id')
-        .executeTakeFirstOrThrow()
-    ).id
+    product = await insertProduct(
+      h.owner,
+      { project_id: project, name: 'Курс вигаданий' },
+      { EUR: 50 },
+    )
   })
 
   afterAll(async () => {

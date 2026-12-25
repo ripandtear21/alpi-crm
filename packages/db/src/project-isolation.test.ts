@@ -116,6 +116,7 @@ const migrationNames = [
   '0094_file_task',
   '0095_more_required_fields',
   '0096_project_currencies',
+  '0097_product_prices',
 ]
 
 /**
@@ -290,6 +291,8 @@ const tablesOfMigration = [
   'contact_language',
   // 0096_project_currencies
   'project_currency',
+  // 0097_product_prices
+  'product_price',
 ]
 
 describe('схема и изоляция проектов', () => {
@@ -512,6 +515,7 @@ describe('схема и изоляция проектов', () => {
         const down = await createMigrator(scratch).migrateTo('0021_webhook_events')
         expect(down.error).toBeUndefined()
         expect(down.results?.map((r) => [r.migrationName, r.direction, r.status])).toEqual([
+          ['0097_product_prices', 'Down', 'Success'],
           ['0096_project_currencies', 'Down', 'Success'],
           ['0095_more_required_fields', 'Down', 'Success'],
           ['0094_file_task', 'Down', 'Success'],
@@ -670,6 +674,7 @@ describe('схема и изоляция проектов', () => {
           ['0094_file_task', 'Success'],
           ['0095_more_required_fields', 'Success'],
           ['0096_project_currencies', 'Success'],
+          ['0097_product_prices', 'Success'],
         ])
       } finally {
         await scratch.destroy()
@@ -836,6 +841,7 @@ describe('схема и изоляция проектов', () => {
         { table: 'pipeline', rls: true, policies: 1 },
         { table: 'pipeline_card_field', rls: true, policies: 1 },
         { table: 'product', rls: true, policies: 1 },
+        { table: 'product_price', rls: true, policies: 1 },
         { table: 'project_currency', rls: true, policies: 1 },
         { table: 'project_member', rls: true, policies: 1 },
         { table: 'project_setting', rls: true, policies: 1 },
@@ -3594,6 +3600,7 @@ describe('схема и изоляция проектов', () => {
           ['0094_file_task', 'Success'],
           ['0095_more_required_fields', 'Success'],
           ['0096_project_currencies', 'Success'],
+          ['0097_product_prices', 'Success'],
         ])
         const { rows } = await sql<{
           pipedrive_mirror: boolean

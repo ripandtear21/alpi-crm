@@ -20,6 +20,7 @@ import { down as downWebinarViews } from '../../../../packages/db/migrations/008
 import { down as downSystemFields } from '../../../../packages/db/migrations/0089_required_system_fields.ts'
 import { down as downFileTask } from '../../../../packages/db/migrations/0094_file_task.ts'
 import { down as downCurrencies } from '../../../../packages/db/migrations/0096_project_currencies.ts'
+import { down as downProductPrices } from '../../../../packages/db/migrations/0097_product_prices.ts'
 import type { ContactView, SavedContactView } from '../contacts/contacts.ts'
 import {
   type ApiHarness,
@@ -1898,8 +1899,10 @@ describe('сделки', () => {
           // 0081_intake_source_settings: соответствия источников ссылаются на поля и этапы; а до неё —
           // 0083_webinar_views_of_contact: просмотры и уведомления ссылаются на регистрации. Ещё раньше —
           // 0089_required_system_fields: правила ссылаются на этапы составным ключом. До них —
-          // 0094_file_task: файлы ссылаются на задачи. Первой — 0096_project_currencies: её
-          // триггеры стоят на deal и на столбцах custom.
+          // 0094_file_task: файлы ссылаются на задачи. До них — 0096_project_currencies: её
+          // триггеры стоят на deal и на столбцах custom. Первой — 0097_product_prices: цены
+          // ссылаются на список валют.
+          await downProductPrices(trx as unknown as Kysely<unknown>)
           await downCurrencies(trx as unknown as Kysely<unknown>)
           await downFileTask(trx as unknown as Kysely<unknown>)
           await downSystemFields(trx as unknown as Kysely<unknown>)

@@ -768,20 +768,29 @@ export interface DealParticipantTable {
 }
 
 /**
- * Товар каталога (migrations/0011_products.ts). Виден только в контексте своего проекта. Цены
- * numeric(14, 2) — читаются строкой, null — цены в этой валюте нет. Не удаляется: archived_at.
+ * Товар каталога (migrations/0011_products.ts). Виден только в контексте своего проекта. Цены —
+ * ProductPriceTable. Не удаляется: archived_at.
  */
 export interface ProductTable {
   id: Generated<string>
   project_id: string
   name: string
-  price_eur: ColumnType<string | null, number | string | null | undefined, number | string | null>
-  price_uah: ColumnType<string | null, number | string | null | undefined, number | string | null>
-  price_usd: ColumnType<string | null, number | string | null | undefined, number | string | null>
   archived_at: Date | string | null
   created_at: Timestamp
   updated_at: Timestamp
   created_by: string | null
+}
+
+/**
+ * Цена товара в одной валюте из списка проекта (migrations/0097_product_prices.ts). Цены нет — нет
+ * строки, ноль — это цена.
+ */
+export interface ProductPriceTable {
+  project_id: ColumnType<string, string, never>
+  product_id: ColumnType<string, string, never>
+  currency: ColumnType<string, string, never>
+  /** numeric(14, 2): читается строкой, пишется числом или строкой. */
+  price: ColumnType<string, number | string, number | string>
 }
 
 /**
@@ -1822,6 +1831,7 @@ export interface Database {
   deal_stage_entry: DealStageEntryTable
   deal_participant: DealParticipantTable
   product: ProductTable
+  product_price: ProductPriceTable
   deal_product: DealProductTable
   note: NoteTable
   file: FileTable

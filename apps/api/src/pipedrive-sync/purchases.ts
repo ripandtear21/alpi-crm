@@ -185,22 +185,8 @@ const zero = (): LineCounts => ({ created: 0, updated: 0, deleted: 0, unchanged:
 interface CatalogProduct {
   id: string
   name: string
-  price_eur: string | null
-  price_uah: string | null
-  price_usd: string | null
-}
-
-/** Цена товара в валюте сделки; нет — 0. */
-function priceIn(product: CatalogProduct, currency: string): number {
-  const price =
-    currency === 'EUR'
-      ? product.price_eur
-      : currency === 'UAH'
-        ? product.price_uah
-        : currency === 'USD'
-          ? product.price_usd
-          : null
-  return price === null ? 0 : Number(price)
+  /** Цена в валюте сделки; null — нет, строка встаёт с ценой 0. */
+  price: string | null
 }
 
 /**
@@ -267,11 +253,17 @@ async function writePurchases(
   const catalog = new Map<string, CatalogProduct>()
   if (named) {
     const rows = await trx
-      .selectFrom('product')
-      .select(['id', 'name', 'price_eur', 'price_uah', 'price_usd'])
-      .where('archived_at', 'is', null)
-      .orderBy('created_at')
-      .orderBy('id')
+      .selectFrom('product as p')
+      .leftJoin('product_price as pp', (join) =>
+        join
+          .onRef('pp.project_id', '=', 'p.project_id')
+          .onRef('pp.product_id', '=', 'p.id')
+          .on('pp.currency', '=', deal.currency),
+      )
+      .select(['p.id', 'p.name', 'pp.price'])
+      .where('p.archived_at', 'is', null)
+      .orderBy('p.created_at')
+      .orderBy('p.id')
       .execute()
     for (const row of rows) if (!catalog.has(nameKey(row.name))) catalog.set(nameKey(row.name), row)
   }
@@ -297,7 +289,7 @@ async function writePurchases(
     taken.add(product.id)
     keep.add(line.key)
 
-    const price = priceIn(product, deal.currency)
+    const price = Number(product.price ?? 0)
     const bookedAt = line.bookedOn === null ? null : await midnight(trx, projectId, line.bookedOn)
     const sameLine =
       existing !== undefined &&
@@ -361,10 +353,10 @@ async function createProduct(
   const row = await trx
     .insertInto('product')
     .values({ project_id: projectId, name })
-    .returning(['id', 'name', 'price_eur', 'price_uah', 'price_usd'])
+    .returning(['id', 'name'])
     .executeTakeFirstOrThrow()
   await relink(trx, 'product', row.id, link)
-  return row
+  return { ...row, price: null }
 }
 
 /** Полночь дня `day` («ГГГГ-ММ-ДД») в часовом поясе проекта. */
