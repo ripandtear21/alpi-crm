@@ -68,9 +68,17 @@ describe('правка из ячейки списка сделок: запрос
     const update = (answer: object, change: RelatedCellChange) =>
       recorder({ phones: [], emails: [] }, answer).api.updateRelated('p1', 'contact', 'c1', change)
     const phone = '+380503333333'
-    expect(await update(saved, { phone })).toEqual({ phone, match: match(phone) })
+    expect(await update(saved, { phone })).toEqual({
+      phone,
+      phones: saved.phones,
+      match: match(phone),
+    })
     const other = { ...saved, phoneMatches: [match('+380672222222')] }
-    expect(await update(other, { phone })).toEqual({ phone, match: null })
+    expect(await update(other, { phone })).toEqual({
+      phone,
+      phones: saved.phones,
+      match: null,
+    })
     expect(await update({ ...saved, phones: [] }, { phone: null })).toBeNull()
     expect(await update(saved, { email: 'work@example.test' })).toBeNull()
   })

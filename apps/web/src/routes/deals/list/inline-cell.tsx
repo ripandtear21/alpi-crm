@@ -6,6 +6,7 @@ import {
   isPhoneIncomplete,
   type PipelineSummary,
   type ProjectAccess,
+  phoneKey,
   type RequiredFieldsMissing,
 } from '@alpi/shared'
 import { useQueryClient } from '@tanstack/react-query'
@@ -325,9 +326,10 @@ const phoneInput =
 /** Телефон, записанный в ячейке: чей он и у кого ещё есть. */
 type PhoneNote = SavedPhone & { contactId: string }
 
-/** Номер контакта `contactId` записали заново: прежнее «такой номер уже есть у него» неверно. */
-function withoutHolder(note: PhoneNote, contactId: string): PhoneNote {
-  if (!note.match) return note
+/** У контакта `contactId` теперь `phones`: нет среди них номера сообщения — нет и его имени. */
+function withoutHolder(note: PhoneNote, contactId: string, phones: string[]): PhoneNote {
+  const key = phoneKey(note.phone)
+  if (!note.match || phones.some((phone) => phoneKey(phone) === key)) return note
   const contacts = note.match.contacts.filter((contact) => contact.id !== contactId)
   const nobody = contacts.length === 0 && note.match.outOfScope === null
   return { ...note, match: nobody ? null : { ...note.match, contacts } }
@@ -345,7 +347,7 @@ function usePhoneNotes() {
     keep: (rowId: string, contactId: string, saved: SavedPhone | null) =>
       setNotes((current) => {
         const others = Object.entries(current).flatMap(([id, note]) =>
-          id === rowId ? [] : [[id, withoutHolder(note, contactId)] as const],
+          id === rowId ? [] : [[id, withoutHolder(note, contactId, saved?.phones ?? [])] as const],
         )
         return {
           ...Object.fromEntries(others),

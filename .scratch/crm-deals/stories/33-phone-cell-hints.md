@@ -9,7 +9,7 @@ Kind: pr · Epic: crm-deals · Ticket: 33 · PR: #535 · Language: ru
 
 ## 2. Под полем ячейки — та же подсказка, что в форме
 
-Code: `apps/web/src/routes/deals/list/inline-cell.tsx:300-319` · key lines: 300, 308, 312
+Code: `apps/web/src/routes/deals/list/inline-cell.tsx:301-320` · key lines: 301, 309, 313
 ```tsx
   const hint = useIncompleteText(value)
   const hintId = useId()
@@ -54,7 +54,7 @@ Code: `apps/web/src/routes/deals/list/lists-api.ts:588-590` · key lines: 588, 5
 
 ## 4. Подсказки живут, пока в строке тот же контакт и тот же номер
 
-Code: `apps/web/src/routes/deals/list/inline-cell.tsx:355-368` · key lines: 357, 358, 362, 363
+Code: `apps/web/src/routes/deals/list/inline-cell.tsx:357-370` · key lines: 359, 360, 364, 365
 ```tsx
     note: (rowId: string, contactId: string | null, phone: string | null | undefined) => {
       const last = notes[rowId]
@@ -77,22 +77,23 @@ Code: `apps/web/src/routes/deals/list/inline-cell.tsx:355-368` · key lines: 357
 - Требование: [Что сделать](../issues/33-phone-cell-hints.md#что-сделать)
 - Риски и пробелы test-ов: строка после правки ушла из списка по фильтру — подсказок не видно.
 
-## 5. Номер другого клиента исправили — его имя уходит из сообщений
+## 5. У другого клиента этого номера больше нет — его имя уходит из сообщений
 
-Code: `apps/web/src/routes/deals/list/inline-cell.tsx:329-334` · key lines: 331, 332
+Code: `apps/web/src/routes/deals/list/inline-cell.tsx:330-336` · key lines: 332, 333
 ```tsx
-function withoutHolder(note: PhoneNote, contactId: string): PhoneNote {
-  if (!note.match) return note
+function withoutHolder(note: PhoneNote, contactId: string, phones: string[]): PhoneNote {
+  const key = phoneKey(note.phone)
+  if (!note.match || phones.some((phone) => phoneKey(phone) === key)) return note
   const contacts = note.match.contacts.filter((contact) => contact.id !== contactId)
   const nobody = contacts.length === 0 && note.match.outOfScope === null
   return { ...note, match: nobody ? null : { ...note.match, contacts } }
 }
 ```
-- Что делает: когда контакту записали телефон в соседней строке, убирает его из сообщений других строк. Никого не осталось — убирает и сообщение.
+- Что делает: контакту записали телефон в соседней строке. Если среди всех его номеров из ответа сервера нет номера сообщения, его имя из сообщения уходит. Никого не осталось — уходит и сообщение.
 - Почему здесь: замечание проверки PR.
 - Без него: у Ірини стояло бы «номер уже є у Павло», хотя номер Павла только что исправили на том же экране.
 - Требование: [Что сделать](../issues/33-phone-cell-hints.md#что-сделать)
-- Риски и пробелы test-ов: номер исправили не в этом списке — сообщение остаётся до новой правки или до ухода со списка. Тот же номер записали заново в другом виде — имя тоже уйдёт, но в строке самого клиента сообщение появится.
+- Риски и пробелы test-ов: номер исправили не в этом списке — сообщение остаётся до новой правки или до ухода со списка. Второй номер клиента и тот же номер в другом виде имя не убирают: сравнение — по ключу номера, как на сервере. Оба случая держат тесты.
 
 ## 6. Что сознательно не меняли
 
@@ -112,4 +113,4 @@ function withoutHolder(note: PhoneNote, contactId: string): PhoneNote {
    - Строки: `apps/web/src/routes/deals/list/lists-api.ts:588-590`
 2. Зачем вместе с ответом хранится id контакта, если номер и так сравнивается?
    - Ответ: у сделки могут сменить контакт на того, у кого тот же номер. Номер в строке совпал бы, а сообщение было бы уже о самом контакте.
-   - Строки: `apps/web/src/routes/deals/list/inline-cell.tsx:355-368`
+   - Строки: `apps/web/src/routes/deals/list/inline-cell.tsx:357-370`

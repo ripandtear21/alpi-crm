@@ -1073,6 +1073,24 @@ describe('правка в ячейке списка сделок (тикет crm
       expect(await status('Альфа')).toBeNull()
     })
 
+    it.each([
+      ['сменили основной, а этот — его второй номер', '050 999 88 77', ['0935556677']],
+      ['записали тот же номер в другом виде', '+38 093 555 66 77', []],
+    ])('другому клиенту %s — сообщение о нём остаётся', async (_label, phone, others) => {
+      const api = withPhone()
+      api.phoneMatch = { contacts: [PAVLO], hasMore: false, outOfScope: null }
+      await renderList(api)
+      await savePhone('093 555 66 77')
+      api.phoneMatch = null
+      const update = api.updateRelated.bind(api)
+      api.updateRelated = async (...args) => {
+        const saved = await update(...args)
+        return saved && { ...saved, phones: [...saved.phones, ...others] }
+      }
+      await savePhone(phone, 'Бета')
+      expect((await status('Альфа'))?.textContent).toContain('Павло')
+    })
+
     it('номер другого клиента: записан, под ним — ссылка на клиента, в других строках её нет', async () => {
       const api = withPhone()
       api.phoneMatch = { contacts: [PAVLO], hasMore: false, outOfScope: null }
