@@ -628,6 +628,9 @@ export function NewDealDialog({
               ...(jobTitle.trim() === '' ? {} : { jobTitle: jobTitle.trim() }),
               ...(birthday === '' ? {} : { birthday }),
               ...(language === '' ? {} : { language }),
+              // Организация сделки — и новому контакту: иначе этап, которому нужна организация
+              // контакта, не принял бы сделку (тикет crm-deals/35). Имеющийся контакт не меняется.
+              ...(organization ? { organizationId: organization.id } : {}),
               ...(Object.keys(contactCustom).length > 0 ? { custom: contactCustom } : {}),
             },
           }
@@ -853,6 +856,9 @@ export function NewDealDialog({
                 ? { emptyText: t('newDeal.noOrganizations') }
                 : {})}
             />
+          )}
+          {organization && createsContact && (
+            <span className="ui-field__hint">{t('newDeal.organizationForContact')}</span>
           )}
           {fieldError('organization') && (
             <span className="ui-field__error" role="alert">

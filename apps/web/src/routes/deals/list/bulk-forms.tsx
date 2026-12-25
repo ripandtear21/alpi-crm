@@ -27,15 +27,13 @@ import {
   isEmptyFieldValue,
   problemKey,
 } from '../../../components/custom-fields/field-values.ts'
-import { RequiredFieldInputs } from '../../../components/custom-fields/required-field-inputs.tsx'
 import {
   type RequiredFieldProblem,
-  requiredDrafts,
-  requiredFor,
   splitByAccess,
 } from '../../../components/custom-fields/required-fields.ts'
 import { DateInput, useDateProblem } from '../../../components/date-input/date-input.tsx'
 import { useDealLabels } from '../../../components/deal-labels/deal-labels-api.tsx'
+import { projectQueryKey } from '../../../components/project-switcher/current-project.tsx'
 import { newDraft, toInput } from '../../../components/task-form/task-draft.ts'
 import type { TaskOwner, TaskTypeSummary } from '../../../components/task-form/tasks-api.ts'
 import { tasksQueryKey, useTasksApi } from '../../../components/task-form/tasks-api-context.tsx'
@@ -52,9 +50,10 @@ import { DEAL_AMOUNT_INPUT } from '../deals-api.ts'
 import { LossFields, useLossForm } from '../lost-dialog.tsx'
 import { useLostReasonRequired } from '../lost-reason-required.ts'
 import { MomentInput, useMomentField } from '../moment-field.tsx'
+import { useRequiredFill } from './bulk-fill.tsx'
 import { liveFields } from './custom-values.ts'
 import type { ListOwner } from './lists-api.ts'
-import { useMoveFill } from './move-fill.tsx'
+import type { SelectedPipelines } from './selected-pipelines.ts'
 
 // Данные массового действия (тикет crm-deals/29): у каждого действия своя форма, поля — те же, что
 // в карточке сделки. Форма отдаёт параметры операции (`params` запроса `POST /v1/bulk-jobs`),
@@ -77,8 +76,10 @@ export interface BulkSources {
   /** Кто запускает: без права «передача сделок» ответственным ставится только он сам. */
   userId: string
   permissions: RolePermissions
-  /** Обязательные поля воронки, кроме своих полей сделки, — форме переноса. */
+  /** Обязательные поля воронки, кроме своих полей сделки, — формам этапа, переноса и выигрыша. */
   requiredFields: (projectId: string, pipelineId: string) => Promise<PipelineRequiredFields>
+  /** Воронки выбранных сделок — форме выигрыша. */
+  selected: SelectedPipelines
   /** Действующие воронки. */
   pipelines: PipelineSummary[]
   /** Кому можно передать сделку. */
@@ -196,13 +197,27 @@ export function OwnerForm({ sources, ...form }: BulkFormProps) {
   )
 }
 
+/** Смена этапа в воронке сделки; обязательные поля этапа — как у переноса. */
 export function StageForm({ sources, ...form }: BulkFormProps) {
   const { t } = useTranslation('lists')
   const [stage, setStage] = useState('')
+  const pipeline = sources.pipelines.find((item) => item.stages.some((s) => s.id === stage))
+  const places = pipeline ? [{ pipeline, to: { stageId: stage } }] : []
+  const required = useRequiredFill({ sources, places })
+  const read = () => {
+    const values = required.read()
+    return values && { stageId: stage, ...values }
+  }
   return (
-    <BulkForm {...form} blocked={stage === ''} read={() => ({ stageId: stage })}>
+    <BulkForm {...form} blocked={stage === '' || required.pending} read={read}>
       <Field label={t('bulk.stage')}>
-        <Select value={stage} onChange={(event) => setStage(event.target.value)}>
+        <Select
+          value={stage}
+          onChange={(event) => {
+            setStage(event.target.value)
+            required.forgetProblems()
+          }}
+        >
           <option value="">—</option>
           {sources.pipelines.map((pipeline) => (
             <optgroup key={pipeline.id} label={pipeline.name}>
@@ -215,20 +230,39 @@ export function StageForm({ sources, ...form }: BulkFormProps) {
           ))}
         </Select>
       </Field>
+      {required.view}
     </BulkForm>
   )
 }
 
-export function WinForm({ sources: _, ...form }: BulkFormProps) {
+/** Выигрыш: дата и поля, которые требуют при выигрыше воронки выбранных сделок. */
+export function WinForm({ sources, ...form }: BulkFormProps) {
   const { t } = useTranslation('deal-card')
+  const { t: tLists } = useTranslation('lists')
   const wonAt = useMomentField('project')
+  const { projectId, selected } = sources
+  const pipelines = useQuery({
+    queryKey: projectQueryKey(projectId, 'lists', 'selected-pipelines', selected.key),
+    queryFn: selected.read,
+    // Сделки переходят из воронки в воронку: у каждого открытия окна — свой ответ.
+    gcTime: 0,
+    retry: false,
+  })
+  const required = useRequiredFill({
+    sources,
+    places: (pipelines.data ?? []).map((pipeline) => ({ pipeline, to: { won: true } })),
+  })
   const read = () => {
     const at = wonAt.read()
-    return at === null ? null : at === '' ? {} : { wonAt: at }
+    const values = required.read()
+    if (at === null || values === null) return null
+    return { ...(at === '' ? {} : { wonAt: at }), ...values }
   }
   return (
-    <BulkForm {...form} read={read}>
+    <BulkForm {...form} blocked={pipelines.isPending || required.pending} read={read}>
       <MomentInput label={t('fields.wonAt')} field={wonAt} />
+      {pipelines.isPending && <Progress label={tLists('bulk.requiredLoading')} />}
+      {required.view}
     </BulkForm>
   )
 }
@@ -587,55 +621,34 @@ function TaskTemplateInputs({
 }
 
 /**
- * Перенос в воронку. Обязательные поля нового этапа — в форме (системные — move-fill.tsx): значение
- * получат сделки, у которых поле пустое; оставили пустым — такие сделки останутся на месте и попадут в
- * журнал ошибок, остальные перенесутся.
+ * Перенос в воронку. Обязательные поля нового этапа — в форме (bulk-fill.tsx): значение получат сделки, у
+ * которых поле пустое; оставили пустым — такие сделки останутся на месте и попадут в журнал ошибок,
+ * остальные перенесутся.
  */
 export function MoveForm(props: BulkFormProps) {
   const { t } = useTranslation('lists')
   return (
     <WithDirectory directory={props.sources.fields} loading={t('bulk.fieldsLoading')}>
-      {(fields) => <MoveInputs {...props} fields={fields} />}
+      {() => <MoveInputs {...props} />}
     </WithDirectory>
   )
 }
 
-function MoveInputs({ sources, fields, ...form }: WithFields) {
-  const { t } = useTranslation('lists')
+function MoveInputs({ sources, ...form }: BulkFormProps) {
   const { t: tCard } = useTranslation('deal-card')
-  const { pipelines, permissions } = sources
+  const { pipelines } = sources
   const [pipelineId, setPipelineId] = useState('')
   const [stageId, setStageId] = useState('')
-  const [edited, setEdited] = useState<Record<string, FieldDraft>>({})
-  const [problems, setProblems] = useState<Record<string, RequiredFieldProblem>>({})
   const pipeline = pipelines.find((item) => item.id === pipelineId)
-  const { editable, readOnly } = splitByAccess(
-    pipeline ? requiredFor(fields, pipeline, { stageId }) : [],
-    permissions,
-  )
-  const drafts = { ...requiredDrafts(editable), ...edited }
-  const fill = useMoveFill({ sources, pipeline, stageId })
+  const places = pipeline ? [{ pipeline, to: { stageId } }] : []
+  const required = useRequiredFill({ sources, places })
 
   const read = () => {
-    const custom: Record<string, unknown> = {}
-    const wrong: Record<string, RequiredFieldProblem> = {}
-    for (const field of editable) {
-      const checked = checkDraft(field, drafts[field.code] ?? '')
-      if (!checked.ok) wrong[field.code] = checked.problem
-      else if (!isEmptyFieldValue(checked.value)) custom[field.code] = checked.value
-    }
-    setProblems(wrong)
-    const filled = fill.collect()
-    if (Object.keys(wrong).length > 0 || filled === null) return null
-    return {
-      pipelineId,
-      stageId,
-      ...(Object.keys(custom).length > 0 ? { custom } : {}),
-      ...(Object.keys(filled).length > 0 ? { fill: filled } : {}),
-    }
+    const values = required.read()
+    return values && { pipelineId, stageId, ...values }
   }
   return (
-    <BulkForm {...form} blocked={stageId === '' || fill.pending} read={read}>
+    <BulkForm {...form} blocked={stageId === '' || required.pending} read={read}>
       <Field label={tCard('move.pipeline')}>
         <Select
           value={pipelineId}
@@ -643,7 +656,7 @@ function MoveInputs({ sources, fields, ...form }: WithFields) {
             const next = pipelines.find((item) => item.id === event.target.value)
             setPipelineId(event.target.value)
             setStageId(next?.stages[0]?.id ?? '')
-            setProblems({})
+            required.forgetProblems()
           }}
         >
           <option value="">—</option>
@@ -660,7 +673,7 @@ function MoveInputs({ sources, fields, ...form }: WithFields) {
             value={stageId}
             onChange={(event) => {
               setStageId(event.target.value)
-              setProblems({})
+              required.forgetProblems()
             }}
           >
             {pipeline.stages.map((stage) => (
@@ -671,29 +684,7 @@ function MoveInputs({ sources, fields, ...form }: WithFields) {
           </Select>
         </Field>
       )}
-      {fill.pending && <Progress label={t('bulk.requiredLoading')} />}
-      {(editable.length + readOnly.length > 0 || fill.inputs || fill.rest) && (
-        <fieldset className="bulk-form__required">
-          <legend className="ui-field__label">{t('bulk.required')}</legend>
-          {(editable.length > 0 || fill.inputs) && (
-            <p className="ui-field__hint">{t('bulk.requiredHint')}</p>
-          )}
-          {fill.inputs}
-          <RequiredFieldInputs
-            projectId={sources.projectId}
-            fields={editable}
-            readOnly={readOnly}
-            drafts={drafts}
-            onDraft={(code, draft) => {
-              setEdited((current) => ({ ...current, [code]: draft }))
-              setProblems({})
-            }}
-            problems={problems}
-            members={membersOf(sources.owners)}
-          />
-          {fill.rest}
-        </fieldset>
-      )}
+      {required.view}
     </BulkForm>
   )
 }

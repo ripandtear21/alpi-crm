@@ -152,6 +152,7 @@
     "requiredFields": "Заполните обязательные поля.",
     "organization": "Организация",
     "organizationPlaceholder": "Название организации",
+    "organizationForContact": "Её получит и новый контакт.",
     "noOrganizations": "Ничего не найдено",
     "createOrganization": "Создать организацию «{{name}}»",
     "clearOrganization": "Убрать организацию",

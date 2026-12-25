@@ -294,7 +294,7 @@ export interface DealTotals extends DealSums {
 export interface ListsApi {
   access(projectId: string): Promise<ProjectAccess>
   pipelines(projectId: string): Promise<PipelineSummary[]>
-  /** Обязательные поля воронки, кроме своих полей сделки, — форме массового переноса. */
+  /** Обязательные поля воронки, кроме своих полей сделки, — формам массового переноса, смены этапа и выигрыша. */
   requiredFields(projectId: string, pipelineId: string): Promise<PipelineRequiredFields>
   /** Кому ответственный может передать свою сделку: все действующие участники. */
   transferOwners(projectId: string): Promise<ListOwner[]>

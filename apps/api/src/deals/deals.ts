@@ -480,8 +480,8 @@ function labelsInFill<T>(result: Result<T>): Result<T> {
 }
 
 /**
- * `fill` массового переноса (тикет crm-fields/12, bulk-change.ts): одно значение на все сделки, поэтому
- * только поля самой сделки и метки, а сумма — вместе с валютой.
+ * `fill` массового действия (тикеты crm-fields/12 и crm-deals/35, bulk-fill.ts): одно значение на все
+ * сделки, поэтому только поля самой сделки и метки, а сумма — вместе с валютой.
  */
 export function readBulkFill(value: unknown): Result<DealFill | undefined> {
   if (value === undefined) return ok(undefined)
@@ -1671,10 +1671,10 @@ const wroteElsewhere = (
 /** Что записать сделке вместе с постановкой на этап или выигрышем. */
 export interface PlacedValues {
   /**
-   * Значения пользовательских полей; функцией — они зависят от самой сделки (массовый перенос
-   * заполняет пустые).
+   * Значения пользовательских полей; функцией — они зависят от самой сделки (массовое действие
+   * заполняет пустые, bulk-fill.ts).
    */
-  custom?: CustomValues | undefined | ((row: DealRow) => CustomValues)
+  custom?: CustomValues | undefined | ((row: DealRow) => Promise<CustomValues>)
   /**
    * Системные поля (тикет crm-fields/11); функцией — как `custom`: только поля самой сделки и метки, без
    * контакта, организации и участников. Повтора и отката у функции здесь нет: их даёт порция.
@@ -1731,7 +1731,7 @@ async function placeFilled(
     const { fields = {}, products = [], labels = [], participants = [] } = fill ?? {}
     const placed = placedDeal(row, fields)
     if (wroteElsewhere(records, placed)) return refuse(503, 'RECORDS_BUSY')
-    const input = typeof customInput === 'function' ? customInput(row) : (customInput ?? {})
+    const input = typeof customInput === 'function' ? await customInput(row) : (customInput ?? {})
     const prepared = await prepareCustom(ctx, 'deal', row.custom, input)
     if (!prepared.ok) return prepared
     // Поле «всегда» не очищается ни на одном пути, как в updateDeal: проверка до `place`, потому
@@ -1808,7 +1808,22 @@ async function changeStage(
   if (!parsed.ok) return parsed
   const stageId = readUuid(parsed.value.body.stageId)
   if (stageId === undefined) return invalid('stageId')
-  const changed = await placeDeal(ctx, id, parsed.value, async (row, custom, placed) => {
+  const changed = await placeOnStage(ctx, id, stageId, parsed.value, requirements)
+  return placedView(ctx, changed, parsed.value.fill)
+}
+
+/**
+ * Поставить сделку на этап её воронки вместе со значениями полей: маршрут и массовая смена этапа с
+ * заполнением (bulk.ts). Сделка уже на этом этапе — пишутся только значения.
+ */
+export function placeOnStage(
+  ctx: DealContext,
+  id: string,
+  stageId: string,
+  values: PlacedValues,
+  requirements: StageRequirements = STAGE_FIELD_REQUIREMENTS,
+): Promise<Result<DealRow>> {
+  return placeDeal(ctx, id, values, async (row, custom, placed) => {
     if (row.stage_id === stageId) return ok(null)
     const stage = await liveStage(ctx, row.pipeline_id, stageId)
     if (!stage.ok) return stage
@@ -1816,7 +1831,6 @@ async function changeStage(
     if (!required.ok) return required
     return ok({ stage_id: stageId, stage_changed_at: sql`now()` })
   })
-  return placedView(ctx, changed, parsed.value.fill)
 }
 
 /**

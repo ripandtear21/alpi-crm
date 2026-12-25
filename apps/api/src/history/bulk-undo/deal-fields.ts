@@ -9,6 +9,7 @@ import { dealContextOf, dealLabelIds, dealTriggerCode } from '../../deals/store.
 import { emitDealChanges } from '../../events/deal-events.ts'
 import { lockActiveMember } from '../../members/active-member.ts'
 import { returnDealTasks } from '../../tasks/deal-transfer.ts'
+import { CLOSING_FIELDS } from '../key-undo/fields.ts'
 import { isBulk, type RecordPlan } from '../undo/engine.ts'
 import { refused } from '../undo/records.ts'
 import {
@@ -54,7 +55,8 @@ import {
 //   а не переход; удалённый этап — STAGE_DELETED, этап другой воронки — STAGE_NOT_IN_PIPELINE. Так же
 //   возвращается и перенос, в том числе в архивную воронку; поля, которые он заполнил (свои и, с тикета
 //   crm-fields/12, сумма, дата закрытия, организация, ответственный, метки), пустеют только вместе с
-//   возвратом: сделка осталась в новой воронке — остаются и они (keepFilled);
+//   возвратом: сделка осталась в новой воронке — остаются и они (keepFilled). Так же — у смены этапа и
+//   выигрыша с заполнением (тикет crm-deals/35);
 // - метка возвращается сама по себе, а не весь прежний набор: остальные метки сделки могла поменять
 //   синхронизация Pipedrive, у неё строк истории нет. Снятую метку удалили из справочника — вернуть
 //   нечего, LABEL_NOT_FOUND; удалили поставленную — её на сделке уже нет, отмена проходит (тикет
@@ -276,16 +278,23 @@ async function revertDeal(
   }
 }
 
-/** Поля самого перемещения; прочие поля той же операции заполнил перенос. */
-const PLACE_FIELDS: ReadonlySet<string | null> = new Set(['stageId', 'pipelineId'])
+/** Поля самого действия — места сделки и её итога; прочие поля той же операции оно заполнило. */
+const PLACE_FIELDS: ReadonlySet<string | null> = new Set([
+  'stageId',
+  'pipelineId',
+  ...CLOSING_FIELDS,
+])
 
 /**
- * Перенос не возвращается (сделку потом передвинул человек) — остаются и поля, которые он заполнил:
- * без них сделка стояла бы на этапе с пустым обязательным полем.
+ * Перенос, смена этапа или выигрыш не возвращаются (сделку потом передвинул или открыл человек) —
+ * остаются и поля, которые они заполнили: без них сделка стояла бы на этапе или выигранной с пустым
+ * обязательным полем.
  */
 function keepFilled(plan: RecordPlan): RecordPlan {
   const { action } = plan
-  const stays = plan.items.find((i) => i.field === 'stageId' && i.outcome === 'skipped')
+  const stays = plan.items.find(
+    (i) => (i.field === 'stageId' || i.field === 'status') && i.outcome === 'skipped',
+  )
   if (!stays || action.kind !== 'revert') return plan
   const filled = (field: string | null) => field !== null && !PLACE_FIELDS.has(field)
   const values = action.values.filter(({ field }) => !filled(field))
