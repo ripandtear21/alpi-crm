@@ -373,7 +373,7 @@ async function organizationRefusals(
 const isMoment = (value: unknown) => typeof value === 'string' && !Number.isNaN(Date.parse(value))
 
 /** Поля, которые меняются только вместе: статус сделки, его дата, причина и комментарий проигрыша. */
-const CLOSING_FIELDS = ['status', 'wonAt', 'lostAt', ...LOSS_KEYS] as const
+export const CLOSING_FIELDS = ['status', 'wonAt', 'lostAt', ...LOSS_KEYS] as const
 
 /** Каким сделкам не вернуть прежний итог: причины больше нет или этап открытой сделки удалён. */
 async function closingRefusals(

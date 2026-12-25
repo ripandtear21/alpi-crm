@@ -480,8 +480,8 @@ function labelsInFill<T>(result: Result<T>): Result<T> {
 }
 
 /**
- * `fill` массового переноса (тикет crm-fields/12, bulk-change.ts): одно значение на все сделки, поэтому
- * только поля самой сделки и метки, а сумма — вместе с валютой.
+ * `fill` массового действия (тикеты crm-fields/12 и crm-deals/35, bulk-fill.ts): одно значение на все
+ * сделки, поэтому только поля самой сделки и метки, а сумма — вместе с валютой.
  */
 export function readBulkFill(value: unknown): Result<DealFill | undefined> {
   if (value === undefined) return ok(undefined)
@@ -1670,17 +1670,18 @@ const wroteElsewhere = (
 
 /** Что записать сделке вместе с постановкой на этап или выигрышем. */
 export interface PlacedValues {
-  /**
-   * Значения пользовательских полей; функцией — они зависят от самой сделки (массовый перенос
-   * заполняет пустые).
-   */
-  custom?: CustomValues | undefined | ((row: DealRow) => CustomValues)
-  /**
-   * Системные поля (тикет crm-fields/11); функцией — как `custom`: только поля самой сделки и метки, без
-   * контакта, организации и участников. Повтора и отката у функции здесь нет: их даёт порция.
-   */
-  fill?: DealFill | undefined | ((row: DealRow) => Promise<DealFill>)
+  /** Значения пользовательских полей. */
+  custom?: CustomValues | undefined
+  /** Системные поля (тикет crm-fields/11). */
+  fill?: DealFill | undefined
 }
+
+/**
+ * То же, когда значения зависят от самой сделки: массовое действие заполняет пустые (bulk-fill.ts). В
+ * `fill` — только поля самой сделки и метки, без контакта, организации и участников. Повтора и отката
+ * здесь нет: их даёт порция.
+ */
+export type ValuesOfDeal = (row: DealRow) => Promise<PlacedValues>
 
 /** Сделка `row` после записи полей `fields` — для проверки требований этапа. */
 const placedDeal = (row: DealRow, fields: DealFields): PlacedDeal => ({
@@ -1701,18 +1702,18 @@ const placedDeal = (row: DealRow, fields: DealFields): PlacedDeal => ({
 async function placeDeal(
   ctx: DealContext,
   id: string,
-  { custom: customInput, fill }: PlacedValues,
+  values: PlacedValues | ValuesOfDeal,
   place: (
     row: DealRow,
     custom: CustomValues,
     placed: PlacedDeal,
   ) => Promise<Result<DealSet | null>>,
 ): Promise<Result<DealRow>> {
-  if (typeof fill === 'function') return placeFilled(ctx, id, customInput, fill, {}, place)
-  return filling(ctx, fill, async () => {
-    const records = await fillRecords(ctx, id, ctx.scope.write, fill)
+  if (typeof values === 'function') return placeFilled(ctx, id, values, {}, place)
+  return filling(ctx, values.fill, async () => {
+    const records = await fillRecords(ctx, id, ctx.scope.write, values.fill)
     if (!records.ok) return records
-    return placeFilled(ctx, id, customInput, fill, records.value, place)
+    return placeFilled(ctx, id, async () => values, records.value, place)
   })
 }
 
@@ -1720,19 +1721,17 @@ async function placeDeal(
 async function placeFilled(
   ctx: DealContext,
   id: string,
-  customInput: PlacedValues['custom'],
-  fillInput: PlacedValues['fill'],
+  valuesOf: ValuesOfDeal,
   records: FilledRecords,
   place: Parameters<typeof placeDeal>[3],
 ): Promise<Result<DealRow>> {
   let custom: CustomWrite | undefined
   const changed = await changeDeal(ctx, id, async (row) => {
-    const fill = typeof fillInput === 'function' ? await fillInput(row) : fillInput
-    const { fields = {}, products = [], labels = [], participants = [] } = fill ?? {}
+    const values = await valuesOf(row)
+    const { fields = {}, products = [], labels = [], participants = [] } = values.fill ?? {}
     const placed = placedDeal(row, fields)
     if (wroteElsewhere(records, placed)) return refuse(503, 'RECORDS_BUSY')
-    const input = typeof customInput === 'function' ? customInput(row) : (customInput ?? {})
-    const prepared = await prepareCustom(ctx, 'deal', row.custom, input)
+    const prepared = await prepareCustom(ctx, 'deal', row.custom, values.custom ?? {})
     if (!prepared.ok) return prepared
     // Поле «всегда» не очищается ни на одном пути, как в updateDeal: проверка до `place`, потому
     // что `place` ничего не проверяет, когда сделка уже стоит там, куда её ставят (тот же этап,
@@ -1808,7 +1807,22 @@ async function changeStage(
   if (!parsed.ok) return parsed
   const stageId = readUuid(parsed.value.body.stageId)
   if (stageId === undefined) return invalid('stageId')
-  const changed = await placeDeal(ctx, id, parsed.value, async (row, custom, placed) => {
+  const changed = await placeOnStage(ctx, id, stageId, parsed.value, requirements)
+  return placedView(ctx, changed, parsed.value.fill)
+}
+
+/**
+ * Поставить сделку на этап её воронки вместе со значениями полей: маршрут и массовая смена этапа с
+ * заполнением (bulk.ts). Сделка уже на этом этапе — пишутся только значения.
+ */
+export function placeOnStage(
+  ctx: DealContext,
+  id: string,
+  stageId: string,
+  values: PlacedValues | ValuesOfDeal,
+  requirements: StageRequirements = STAGE_FIELD_REQUIREMENTS,
+): Promise<Result<DealRow>> {
+  return placeDeal(ctx, id, values, async (row, custom, placed) => {
     if (row.stage_id === stageId) return ok(null)
     const stage = await liveStage(ctx, row.pipeline_id, stageId)
     if (!stage.ok) return stage
@@ -1816,7 +1830,6 @@ async function changeStage(
     if (!required.ok) return required
     return ok({ stage_id: stageId, stage_changed_at: sql`now()` })
   })
-  return placedView(ctx, changed, parsed.value.fill)
 }
 
 /**
@@ -1859,9 +1872,8 @@ async function win(
   if (!parsed.ok) return parsed
   const dates = readFields({ wonAt: parsed.value.body.wonAt })
   if (!dates.ok) return dates
-  const { custom, fill } = parsed.value
-  const won = await winDeal(ctx, id, dates.value.wonAt, { custom, fill, requirements })
-  return placedView(ctx, won, fill)
+  const won = await winDeal(ctx, id, dates.value.wonAt, parsed.value, requirements)
+  return placedView(ctx, won, parsed.value.fill)
 }
 
 /** Выиграть сделку (winSet) вместе со значениями полей: маршрут и массовое действие. */
@@ -1869,10 +1881,8 @@ export function winDeal(
   ctx: DealContext,
   id: string,
   wonAt: string | undefined,
-  {
-    requirements = STAGE_FIELD_REQUIREMENTS,
-    ...values
-  }: PlacedValues & { requirements?: StageRequirements } = {},
+  values: PlacedValues | ValuesOfDeal,
+  requirements: StageRequirements = STAGE_FIELD_REQUIREMENTS,
 ): Promise<Result<DealRow>> {
   return placeDeal(ctx, id, values, (row, custom, placed) =>
     winSet(ctx, row, custom, requirements, wonAt, placed),
@@ -2085,7 +2095,7 @@ export function placeInPipeline(
   ctx: DealContext,
   id: string,
   { pipelineId, stageId }: MoveTarget,
-  values: PlacedValues,
+  values: PlacedValues | ValuesOfDeal,
   requirements: StageRequirements = STAGE_FIELD_REQUIREMENTS,
 ): Promise<Result<DealRow>> {
   return placeDeal(ctx, id, values, async (row, custom, placed) => {

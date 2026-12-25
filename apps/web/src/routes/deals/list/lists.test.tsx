@@ -966,6 +966,23 @@ describe('список сделок', () => {
     expect(await screen.findByText('Нічого не знайдено. Змініть фільтр.')).toBeTruthy()
   }, 15000)
 
+  it('воронки не прочитались: выигрыш говорит, что обязательные поля неизвестны, и даёт повторить (тикет crm-deals/35)', async () => {
+    const api = fakeListsApi({ deals: [fakeDealRow({ title: 'Одна' })] })
+    const { pipelines } = api
+    api.pipelines = () => Promise.reject(new ListsApiError(500, ''))
+    await renderAt('/deals/list', api)
+    fireEvent.click(await screen.findByRole('checkbox', { name: 'Вибрати «Одна»' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Масова дія' }))
+    const dialog = within(await screen.findByRole('dialog', { name: 'Масова дія' }))
+    fireEvent.change(dialog.getByLabelText('Дія'), { target: { value: 'deals.win' } })
+    expect((await dialog.findByRole('alert')).textContent).toContain(
+      'Не вдалося дізнатися обов’язкові поля',
+    )
+    api.pipelines = pipelines
+    fireEvent.click(dialog.getByRole('button', { name: 'Спробувати ще раз' }))
+    await waitFor(() => expect(dialog.queryByRole('alert')).toBeNull())
+  }, 15000)
+
   it('без права «масові операції» нет выбора строк действия, без «експорт» — выгрузки', async () => {
     await renderAt(
       '/deals/list',

@@ -119,14 +119,21 @@ export function mergeMissing(
   }
 }
 
-/** Действует ли правило «с этапа `from`» на этапе `stageId`; null — «только при выигрыше». */
+/** Куда ставят сделку: на этап или в выигранные. */
+export type RequiredTarget = { stageId: string } | { won: true }
+
+/**
+ * Действует ли в `to` правило «с этапа `from`»; null — «только при выигрыше». Выигрыш требует всего, что
+ * требует воронка.
+ */
 export function requiredAt(
   pipeline: PipelineSummary,
   from: string | null,
-  stageId: string,
+  to: RequiredTarget,
 ): boolean {
+  if ('won' in to) return true
   const order = (id: string | null) => pipeline.stages.findIndex((stage) => stage.id === id)
-  return order(from) !== -1 && order(from) <= order(stageId)
+  return order(from) !== -1 && order(from) <= order(to.stageId)
 }
 
 /**
@@ -138,7 +145,7 @@ export function requiredAt(
 export function requiredFor(
   fields: readonly FieldDefinitionSummary[],
   pipeline: PipelineSummary,
-  to: { stageId: string } | { won: true },
+  to: RequiredTarget,
 ): FieldDefinitionSummary[] {
   return fields.filter((field) => {
     if (field.archivedAt !== null || field.purgeRequestedAt !== null) return false
@@ -146,8 +153,7 @@ export function requiredFor(
     if (field.required.mode === 'always') return true
     if (field.required.mode !== 'stages') return false
     const rule = field.required.stages.find((s) => s.pipelineId === pipeline.id)
-    if (!rule) return false
-    return 'won' in to || requiredAt(pipeline, rule.stageId, to.stageId)
+    return rule !== undefined && requiredAt(pipeline, rule.stageId, to)
   })
 }
 

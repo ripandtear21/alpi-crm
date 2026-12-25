@@ -170,6 +170,8 @@ export interface NewContactInput {
   jobTitle?: string
   birthday?: string
   language?: string
+  /** Организация контакта (тикет crm-deals/35); нет поля — без организации. */
+  organizationId?: string
   /** Значения пользовательских полей нового контакта; его поля «всегда» обязательны (тикет crm-fields/04). */
   custom?: Record<string, unknown>
 }

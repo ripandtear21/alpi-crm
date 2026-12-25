@@ -153,6 +153,7 @@
     "organization": "Організація",
     "organizationPlaceholder": "Назва організації",
     "noOrganizations": "Нічого не знайдено",
+    "organizationForContact": "Її отримає й новий контакт.",
     "createOrganization": "Створити організацію «{{name}}»",
     "clearOrganization": "Прибрати організацію",
     "labels": "Мітки",

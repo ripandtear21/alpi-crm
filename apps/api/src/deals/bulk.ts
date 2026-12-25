@@ -1,6 +1,7 @@
 import type { Database } from '@alpi/db'
 import { type FilterError, parseFilter, type RequiredFieldsMissing } from '@alpi/shared'
 import { type Kysely, sql, type Transaction } from 'kysely'
+import { applied, parsedParams, problemFrom } from '../bulk/refusals.ts'
 import {
   type BulkAction,
   type BulkContext,
@@ -17,6 +18,8 @@ import { isUserId, lockActiveMember } from '../members/active-member.ts'
 import { lockDealsWithTasks, moveDealTasks } from '../tasks/deal-transfer.ts'
 import { projectTimezone, zonesOf } from '../time-zone/zones.ts'
 import { dealsWhere } from './board.ts'
+import { bulkValuesProblem, emptyValues, readBulkValues } from './bulk-fill.ts'
+import { placeOnStage } from './deals.ts'
 import { dealColumns, dealInScope, personInScope, pipelineInAccess } from './scope.ts'
 import { STAGE_FIELD_REQUIREMENTS } from './stage-requirements.ts'
 import { dealContextOf, dealTriggerCode } from './store.ts'
@@ -33,6 +36,8 @@ import { dealContextOf, dealTriggerCode } from './store.ts'
 // открытые задачи прежнего ответственного (tasks/deal-transfer.ts); новому — одно уведомление в
 // конце операции (bulk/runner.ts). Остальные массовые действия (выиграть, проиграть, метка, поле,
 // перенос…) — bulk-change.ts.
+// Смена этапа с `custom` или `fill` заполняет пустые обязательные поля (тикет crm-deals/35,
+// bulk-fill.ts) и идёт тем же путём, что карточка; без них — прежний короткий путь.
 
 export const DEAL_BULK_ACTIONS = {
   archive: 'deals.archive',
@@ -310,13 +315,17 @@ export const changeDealsStage: BulkAction = {
   requires: { resource: 'deals', action: 'edit' },
   async validate({ params, ...input }) {
     if (readStage(params) === undefined) return 'ожидается stageId — этап воронки'
-    return validateFilter(input)
+    const values = readBulkValues(params)
+    if (!values.ok) return problemFrom(values)
+    return (await bulkValuesProblem(input, values.value)) ?? validateFilter(input)
   },
   async apply(trx, id, ctx) {
     const stageId = readStage(ctx.params)
     if (stageId === undefined) throw new Error('массовая смена этапа: неверные параметры')
+    const values = parsedParams(readBulkValues(ctx.params))
     const deal = await lockDeal(trx, id)
-    if (deal.stage_id === stageId) return
+    // Сделке, которая уже на этом этапе, значения нужны тоже: так же заполняет и перенос.
+    if (deal.stage_id === stageId && values === undefined) return
     const stage = await trx
       .selectFrom('stage')
       .select(['pipeline_id', 'deleted_at'])
@@ -330,11 +339,17 @@ export const changeDealsStage: BulkAction = {
     if (stage.pipeline_id !== deal.pipeline_id) {
       throw new BulkRecordError('STAGE_NOT_IN_PIPELINE', 'этап другой воронки')
     }
+    const who = { ...ctx, projectId: deal.project_id, actorId: ctx.initiatorId }
+    const card = dealContextOf(trx, who)
+    if (values !== undefined) {
+      applied(await placeOnStage(card, id, stageId, emptyValues(card, values)), requirementsText)
+      return
+    }
     // Обязательные поля этапа (тикет crm-fields/04) — та же проверка, что у смены этапа в API:
     // сделка с незаполненным полем не меняется, а попадает в журнал ошибок операции. Поля
     // скрытых от инициатора групп — только числом. Системные поля (тикет crm-fields/11) — так же.
     const missing = await STAGE_FIELD_REQUIREMENTS.missingFields(
-      dealContextOf(trx, { ...ctx, projectId: deal.project_id, actorId: ctx.initiatorId }),
+      card,
       { pipelineId: deal.pipeline_id, stageId },
       deal.custom,
       deal,
