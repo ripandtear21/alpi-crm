@@ -168,7 +168,7 @@ export function taskDue(
 
 ## 8. Когда настройки перечитываются
 
-Code: `apps/web/src/format/format-provider.tsx:222-226` · key lines: 223, 226
+Code: `apps/web/src/format/format-provider.tsx:227-231` · key lines: 228, 231
 ```ts
     refetchOnWindowFocus: ({ state }) =>
       (state.data ? state.data.timeZone : remembered) === null ? true : 'always',
@@ -185,7 +185,7 @@ Code: `apps/web/src/format/format-provider.tsx:222-226` · key lines: 223, 226
 
 ## 9. Пояс сменился — списки заново
 
-Code: `apps/web/src/format/format-provider.tsx:315-333` · key lines: 319, 320, 332
+Code: `apps/web/src/format/format-provider.tsx:328-346` · key lines: 332, 333, 345
 ```ts
   const answered = isPlaceholderData ? undefined : data?.timeZone
   const previous = useRef(answered)
@@ -216,7 +216,7 @@ Code: `apps/web/src/format/format-provider.tsx:315-333` · key lines: 319, 320, 
 
 ## 10. Предложение пояса компьютера
 
-Code: `apps/web/src/layout/time-zone-offer.tsx:27-29` · key lines: 27, 28, 29
+Code: `apps/web/src/layout/time-zone-offer.tsx:32-34` · key lines: 32, 33, 34
 ```ts
   if (timeZone === undefined || timeZoneOffered === undefined || answer === 'kept') return null
   if (computer === null || !differ) return null
@@ -290,4 +290,4 @@ const COMPUTER_CLOCK = [
    - Строки: `apps/web/src/components/task-form/task-draft.ts:187-203`
 3. Человек без личного пояса вернулся в окно. Сколько запросов настроек уйдёт?
    - Ответ: ни одного: `timeZone` равен null, а данные не устаревают сами.
-   - Строки: `apps/web/src/format/format-provider.tsx:222-226`
+   - Строки: `apps/web/src/format/format-provider.tsx:227-231`

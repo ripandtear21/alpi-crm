@@ -2,6 +2,7 @@ import { sameTimeZone } from '@alpi/shared'
 import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { usePreferences, useSavePreferences, useZones } from '../format/format-provider.tsx'
+import { refusedZone } from '../format/remembered-zone.ts'
 import { computerZone, differWithinYear, zoneTitle } from '../format/zones.ts'
 import { Button } from '../ui/button.tsx'
 
@@ -9,14 +10,18 @@ import { Button } from '../ui/button.tsx'
 // один раз спрашиваем, показывать ли время в нём; сама CRM пояс не меняет. Ответ — на сервере
 // (`timeZoneOffered`): ни эта вкладка, ни другое устройство об этом поясе больше не спросят. Другое
 // имя тех же часов — не повод: сравнивается время сейчас и в ближайший год. Пояс компьютера не
-// распознан (`EET`) — предлагать нечего.
+// распознан (`EET`) или сервер его уже отверг — предлагать нечего.
 
 export function TimeZoneOffer() {
   const { t } = useTranslation('layout')
   const { timeZone, timeZoneOffered } = usePreferences()
   const { viewer } = useZones()
   const save = useSavePreferences()
-  const [computer] = useState(computerZone)
+  // Отказ в этот раз остаётся на экране: запись читается при открытии.
+  const [computer] = useState(() => {
+    const zone = computerZone()
+    return zone === refusedZone() ? null : zone
+  })
   const [now] = useState(() => new Date())
   const differ = useMemo(
     () => computer !== null && differWithinYear(computer, viewer, now),

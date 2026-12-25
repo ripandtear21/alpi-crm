@@ -440,7 +440,10 @@ describe('экран вебхуков: «наздогнати події з да
       const log = await openLog()
       const day = todayIn(mine)
       fireEvent.change(within(log).getByLabelText(label), { target: { value: day } })
+      expect(within(log).queryByText(/^Часовий пояс цього поля/)).toBeNull()
       await zoneFromOtherTab(preferences, 'user-1', 'Asia/Tokyo')
+      // На экране уже другой пояс — у поля сказано, чьими часами введено.
+      expect(within(log).getByText(/^Часовий пояс цього поля: America\/New York/)).toBeTruthy()
       fireEvent.click(within(log).getByRole('button', { name: action }))
       if (method === 'catchUp') {
         const dialog = await screen.findByRole('dialog')

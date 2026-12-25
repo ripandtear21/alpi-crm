@@ -824,11 +824,15 @@ describe('экран источников: провести заново', () =>
     fireEvent.change(within(section).getByLabelText('З моменту'), {
       target: { value: `${date}T09:15` },
     })
+    expect(within(section).queryByText(/^Часовий пояс цього поля/)).toBeNull()
     await zoneFromOtherTab(preferences, 'user-1', 'Asia/Tokyo')
+    // На экране уже другой пояс — у поля сказано, чьими часами введено.
+    expect(within(section).getByText(/^Часовий пояс цього поля: America\/New York/)).toBeTruthy()
     fireEvent.click(
       within(section).getByRole('button', { name: 'Провести заново вхідні з моменту…' }),
     )
-    const confirm = await screen.findByRole('dialog', { name: /^Провести заново вхідні з / })
+    // Подтверждают то же время, что введено.
+    const confirm = await screen.findByRole('dialog', { name: /^Провести заново вхідні з .*09:15/ })
     fireEvent.click(within(confirm).getByRole('button', { name: 'Провести заново' }))
     await waitFor(() => expect(api.calls.some((c) => c.method === 'replay')).toBe(true))
     expect(api.calls.find((c) => c.method === 'replay')?.input).toBe(

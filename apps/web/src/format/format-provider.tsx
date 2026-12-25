@@ -26,8 +26,13 @@ import { useTranslation } from 'react-i18next'
 import { PROJECT_QUERY_ROOT } from '../components/project-switcher/current-project.tsx'
 import { applyServerLanguage, DEFAULT_LANGUAGE, isLanguage } from '../i18n/index.ts'
 import { createFormat, type Format } from './format.ts'
-import type { PreferencesApi } from './preferences-api.ts'
-import { rememberedZone, rememberZone, watchRememberedZone } from './remembered-zone.ts'
+import { type PreferencesApi, PreferencesApiError } from './preferences-api.ts'
+import {
+  rememberedZone,
+  rememberRefusedZone,
+  rememberZone,
+  watchRememberedZone,
+} from './remembered-zone.ts'
 import { type Zones, zonesOf } from './zones.ts'
 
 // Поставщик личных настроек в каркасе (тикет crm-pipedrive-look/04): `GET /api/me/preferences`
@@ -284,7 +289,15 @@ export function FormatProvider({
           }
           return true
         },
-        () => false,
+        (error) => {
+          const { timeZone: zone, timeZoneOffered: offered } = change
+          // 400 на один этот пояс — сервер его не знает; другой пояс в запросе мог подвести и сам.
+          const refused = error instanceof PreferencesApiError && error.status === 400
+          if (refused && offered && (zone === undefined || zone === offered)) {
+            rememberRefusedZone(offered)
+          }
+          return false
+        },
       )
     },
     [api, userId, projectId, queryClient, queryKey, choose],

@@ -22,6 +22,26 @@ export function rememberZone(userId: string, zone: string | null): void {
   }
 }
 
+// Пояс этого компьютера, который сервер отверг: у него своя база поясов. Предлагать его ещё раз
+// незачем — ответ будет тот же. Не по человеку: пояс и сервер у всех на этом устройстве одни.
+const REFUSED = 'alpi.refused-time-zone'
+
+export function refusedZone(): string | null {
+  try {
+    return window.localStorage.getItem(REFUSED)
+  } catch {
+    return null
+  }
+}
+
+export function rememberRefusedZone(zone: string): void {
+  try {
+    window.localStorage.setItem(REFUSED, zone)
+  } catch {
+    // Не записали — предложим при следующем открытии снова.
+  }
+}
+
 /**
  * Следить за записью других вкладок. `pageshow` — страница вернулась из кэша браузера («назад»):
  * событий `storage` она не получала. Возвращает отписку.

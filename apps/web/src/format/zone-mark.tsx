@@ -4,6 +4,7 @@ import { useZones } from './format-provider.tsx'
 import {
   clocksDiffer,
   type TaskTimes,
+  typedInstant,
   type Zones,
   zoneName,
   zoneOffset,
@@ -40,6 +41,19 @@ export function useZoneHint(
     const at = typed ?? new Date()
     if (!clocksDiffer(zones, at)) return undefined
     return t(`zone.${whose}`, { zone: zoneTitle(zones[whose], at) })
+  }
+}
+
+/**
+ * Подсказка у поля, которое помнит пояс `zone` (held-data.ts): `value` введено его часами, а на
+ * экране действует уже другой. Пояс не меняли — подсказки нет.
+ */
+export function useFieldZoneHint(): (zone: string, value: string) => string | undefined {
+  const { t } = useTranslation()
+  const { viewer } = useZones()
+  return (zone, value) => {
+    if (zone === viewer) return undefined
+    return t('zone.field', { zone: zoneTitle(zone, typedInstant(value, zone) ?? new Date()) })
   }
 }
 

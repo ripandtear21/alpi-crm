@@ -635,9 +635,11 @@ describe('Календар дня: смена даты', () => {
 })
 
 describe('Окно задачи', () => {
-  function renderDialog(api: FakeTasksApi, taskId: string) {
+  const newClient = () => new QueryClient({ defaultOptions: { queries: { retry: false } } })
+
+  /** `client` — кэш страницы: тот же, когда окно открывают снова. */
+  function renderDialog(api: FakeTasksApi, taskId: string, client = newClient()) {
     const closed: number[] = []
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     render(
       <I18nextProvider i18n={createI18n('uk')}>
         <QueryClientProvider client={client}>
@@ -657,7 +659,7 @@ describe('Окно задачи', () => {
   }
 
   // Тикет crm-build/35: смена пояса в другой вкладке перечитывает все данные проекта.
-  it('задача не перечиталась — открытая форма и введённое остаются', async () => {
+  it('связь оборвалась при перечитывании — открытая форма и введённое остаются', async () => {
     const api = fakeTasksApi()
     const task = fakeTask({ subject: 'Дзвінок клієнту' })
     api.tasks.push(task)
@@ -669,6 +671,21 @@ describe('Окно задачи', () => {
     await settle()
     expect(screen.getByDisplayValue('Дзвінок клієнту зранку')).toBeTruthy()
     expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it('задачу удалили, а в кэше она есть — вместо живой формы ответ сервера', async () => {
+    const api = fakeTasksApi()
+    const task = fakeTask({ subject: 'Дзвінок клієнту' })
+    api.tasks.push(task)
+    const { client } = renderDialog(api, task.id)
+    await screen.findByDisplayValue('Дзвінок клієнту')
+    cleanup()
+    api.tasks.length = 0
+    renderDialog(api, task.id, client)
+    expect((await screen.findByRole('alert')).textContent).toBe(
+      'Задачу не знайдено або вона поза вашим охопленням.',
+    )
+    expect(screen.queryByRole('form')).toBeNull()
   })
 
   it('задача не прочитана — причина вместо формы', async () => {

@@ -26,6 +26,7 @@ import {
 } from '../../../components/project-switcher/current-project.tsx'
 import { StaleNotice } from '../../../components/stale-notice/stale-notice.tsx'
 import { useFormat, useZones } from '../../../format/format-provider.tsx'
+import { useFieldZoneHint } from '../../../format/zone-mark.tsx'
 import { useFrozen } from '../../../held-data.ts'
 import { NoAccess } from '../../../layout/no-access.tsx'
 import { loadFailed, useOfflineText } from '../../../offline.ts'
@@ -713,6 +714,7 @@ function DeliveryLog({
   const { viewer } = useZones()
   const sinceZone = useFrozen(viewer, since !== '')
   const catchUpZone = useFrozen(viewer, catchUpDay !== '')
+  const zoneHint = useFieldZoneHint()
   const [confirmCatchUp, setConfirmCatchUp] = useState(false)
   const dateProblem = useDateProblem()
   // Недописанный день или описка в годе: текст у поля после нажатия его кнопки.
@@ -819,7 +821,11 @@ function DeliveryLog({
       </div>
       {canEdit && (
         <div className="webhooks__filters">
-          <Field label={t('log.since')} error={dayErrorOf('since')}>
+          <Field
+            label={t('log.since')}
+            hint={zoneHint(sinceZone, since)}
+            error={dayErrorOf('since')}
+          >
             <DateInput size="sm" type="date" value={since} onValue={changeDay(setSince)} />
           </Field>
           <Button
@@ -840,7 +846,11 @@ function DeliveryLog({
       )}
       {canEdit && (
         <div className="webhooks__filters">
-          <Field label={t('log.catchUpSince')} error={dayErrorOf('catchUp')}>
+          <Field
+            label={t('log.catchUpSince')}
+            hint={zoneHint(catchUpZone, catchUpDay)}
+            error={dayErrorOf('catchUp')}
+          >
             <DateInput
               size="sm"
               type="date"

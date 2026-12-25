@@ -1,5 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
+import { loadFailed } from '../../offline.ts'
 import { Dialog } from '../../ui/dialog.tsx'
 import { Progress } from '../../ui/feedback.tsx'
 import { useTaskErrorText } from './task-errors.ts'
@@ -70,14 +71,18 @@ function DialogBody({
     queryFn: () => (taskId ? api.get(projectId, taskId) : null),
     enabled: taskId !== undefined,
   })
-  // Задачу перечитали и получили отказ, а форма уже открыта — введённое остаётся.
-  if (taskId !== undefined && !task.data) {
-    if (!task.isError) return <Progress label={t('form.loading')} />
-    return (
-      <p className="task-form__error" role="alert">
-        {errorText(task.error)}
-      </p>
-    )
+  if (taskId !== undefined) {
+    // Перечитывание оборвалось без ответа сервера — форма и введённое остаются. Сервер ответил
+    // отказом — показан он, даже если задача в кэше: её удалили или передали вне охвата (404); при
+    // 401 и 403 данные из кэша убирает denied-data.ts.
+    if (loadFailed(task)) {
+      return (
+        <p className="task-form__error" role="alert">
+          {errorText(task.error)}
+        </p>
+      )
+    }
+    if (!task.data) return <Progress label={t('form.loading')} />
   }
   return (
     <TaskForm

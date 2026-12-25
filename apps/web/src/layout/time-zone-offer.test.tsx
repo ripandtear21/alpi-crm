@@ -7,7 +7,7 @@ import { axeViolations } from '../components/filter-menu/axe.ts'
 import { fakeComputerZone } from '../format/fake-computer-zone.ts'
 import { type FakePreferencesApi, fakePreferencesApi } from '../format/fake-preferences-api.ts'
 import { FormatProvider, useFormat } from '../format/format-provider.tsx'
-import type { PreferencesApi } from '../format/preferences-api.ts'
+import { type PreferencesApi, PreferencesApiError } from '../format/preferences-api.ts'
 import { createI18n, type Language } from '../i18n/index.ts'
 import { settle } from '../test/settle.ts'
 import { TimeZoneOffer } from './time-zone-offer.tsx'
@@ -141,6 +141,33 @@ describe('предложение часового пояса компьютер�
     )
     expect(clock()).toBe('12:00')
   })
+
+  it.each([
+    ['Так, за комп’ютером', 'alert'],
+    ['Ні, залишити як є', null],
+  ])(
+    'сервер не знает этого пояса («%s») — на этом компьютере его больше не предлагаем',
+    async (answer, role) => {
+      const refuse = (status: number): PreferencesApi => ({
+        get: person().get,
+        update: () => Promise.reject(new PreferencesApiError(status)),
+      })
+      // Сбой сервера — не ответ о поясе: спросим снова.
+      await open(refuse(503), 'Europe/Madrid')
+      press(answer)
+      await settle()
+      await open(refuse(400), 'Europe/Madrid')
+      press(answer)
+      await settle()
+      // Причина отказа видна сейчас; при следующем открытии вопроса нет.
+      if (role) expect(screen.getByRole(role)).toBeTruthy()
+      await open(refuse(400), 'Europe/Madrid')
+      expect(offer()).toBeNull()
+      // Компьютер в другом поясе — вопрос о нём.
+      await open(refuse(400), 'Asia/Tokyo')
+      expect(offer()?.textContent).toContain('Asia/Tokyo (GMT+9)')
+    },
+  )
 
   it('тексты на русском', async () => {
     await open(person({ language: 'ru' }), 'Europe/Madrid', 'ru')

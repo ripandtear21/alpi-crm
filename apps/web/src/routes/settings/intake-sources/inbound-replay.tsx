@@ -5,6 +5,7 @@ import { useTranslation } from 'react-i18next'
 import { DateInput, useDateProblem } from '../../../components/date-input/date-input.tsx'
 import { projectQueryKey } from '../../../components/project-switcher/current-project.tsx'
 import { useFormat } from '../../../format/format-provider.tsx'
+import { useFieldZoneHint } from '../../../format/zone-mark.tsx'
 import { useFrozen } from '../../../held-data.ts'
 import { Button } from '../../../ui/button.tsx'
 import { Dialog } from '../../../ui/dialog.tsx'
@@ -57,6 +58,7 @@ export function InboundReplay({ api, projectId }: { api: IntakeSourcesApi; proje
   })
   const [since, setSince] = useState('')
   const format = useFrozen(useFormat(), since !== '')
+  const zoneHint = useFieldZoneHint()
   const [fieldError, setFieldError] = useState<string | null>(null)
   const [confirming, setConfirming] = useState<string | null>(null)
   const [notice, setNotice] = useState<Notice>(null)
@@ -105,7 +107,11 @@ export function InboundReplay({ api, projectId }: { api: IntakeSourcesApi; proje
       <h2 id={titleId}>{t('replay.title')}</h2>
       <p className="directory__hint">{t('replay.hint')}</p>
       <form className="intake-sources__filters" onSubmit={submit} noValidate>
-        <Field label={t('replay.since')} error={fieldError ?? undefined}>
+        <Field
+          label={t('replay.since')}
+          hint={zoneHint(format.settings.timeZone, since)}
+          error={fieldError ?? undefined}
+        >
           <DateInput
             type="datetime-local"
             min={format.toLocalInput(earliest())}
@@ -127,7 +133,8 @@ export function InboundReplay({ api, projectId }: { api: IntakeSourcesApi; proje
         <Dialog
           open
           onClose={() => setConfirming(null)}
-          title={t('replay.confirm.title', { date: date(confirming) })}
+          // Часами поля: подтверждают то, что ввели.
+          title={t('replay.confirm.title', { date: format.formatDateTime(confirming) })}
           footer={
             <>
               <Button variant="quiet" onClick={() => setConfirming(null)}>
