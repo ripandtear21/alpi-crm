@@ -1,7 +1,8 @@
 # Валюты проекта, часть 3 — курс, итоги и добавление валюты
 
 Type: task
-Status: open 2026-12-25T10:10Z
+Status: done 2026-12-25T15:58Z
+PR: #553
 Blocked by: 38, 39
 Risk: high
 Source: пункт 34 списка, который владелец одобрил целиком 2026-12-24 (`.scratch/crm-mvp/spec.md`, 13.0.5). Устройство — решения управляющих сессий, не слова владельца
@@ -36,25 +37,35 @@ Source: пункт 34 списка, который владелец одобри
   - evidence: test-run pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51804807406, полный объём (задание красное из-за строки скорости после массового update, эти шаги верны): одна 0098 — вперёд 42 мс, назад 26 мс, после отката данные и схема без отличий · linux - · 6c7d220921e9ca24649bc20615c669c6e13904d9
   - evidence: test-run pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51806103637, поломки 1–6 success, исходные тесты зелёные: apps/api/src/rates/migration.test.ts · linux - · bb825254b13d7f64b2f989e41c1a946c5f944e3d
   - evidence: test-run pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51806103637, полный объём (задание красное из-за строки скорости после массового update, эти шаги верны): 0098 вперёд 66 мс, назад 56 мс, после отката данные и схема без отличий · linux - · bb825254b13d7f64b2f989e41c1a946c5f944e3d
+  - evidence: review pass · PR #553 · - - · 962935e0646c85e4b5b820487136f325149f8773
 - [ ] Отпечатки до и после равны: итоги канбана и списка, отчёты, выгрузка для трёх прежних валют.
   - evidence: test-run pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51804807406, полный объём (задание красное из-за строки скорости после массового update, эти шаги верны): 874 ответа API при обновлении, 70 с курсами и 70 без курсов — без отличий; отпечатки данных равны, кроме журнала миграций · linux - · 6c7d220921e9ca24649bc20615c669c6e13904d9
   - evidence: test-run pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51806103637, полный объём (задание красное из-за строки скорости после массового update, эти шаги верны): 874 ответа API, 70 с курсами и 70 без курсов с выгрузкой — отличий 0; отпечаток данных — одно отличие, журнал миграций · linux - · bb825254b13d7f64b2f989e41c1a946c5f944e3d
+  - evidence: review pass · PR #553 · - - · 962935e0646c85e4b5b820487136f325149f8773
 - [ ] Тест: курс есть, курса нет, НБУ не ответил, курс появился позже; две валюты без курса; отрицательных и двойных сумм нет.
   - evidence: test-run pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51806103637, поломки 1–6 success, исходные тесты зелёные: apps/api/src/deals/board.test.ts, apps/api/src/rates/rates.test.ts, apps/api/src/currencies/currencies.test.ts · linux - · bb825254b13d7f64b2f989e41c1a946c5f944e3d
+  - evidence: review pass · PR #553 · - - · 962935e0646c85e4b5b820487136f325149f8773
 - [ ] Тест на поддельном Pipedrive: незнакомая валюта, добавление, сверка, проблема закрыта, второй копии нет.
   - evidence: test-run pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51806103637, поломки 1–6 success, исходные тесты зелёные: apps/api/src/pipedrive-sync/reconcile.test.ts, waiting-money.test.ts · linux - · bb825254b13d7f64b2f989e41c1a946c5f944e3d
+  - evidence: review pass · PR #553 · - - · 962935e0646c85e4b5b820487136f325149f8773
 - [ ] Тест: право добавлять валюту, ключ API, проект-зеркало.
   - evidence: test-run pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51806103637, поломки 1–6 success, исходные тесты зелёные: apps/api/src/currencies/currencies.test.ts, describe «права» · linux - · bb825254b13d7f64b2f989e41c1a946c5f944e3d
+  - evidence: review pass · PR #553 · - - · 962935e0646c85e4b5b820487136f325149f8773
 - [ ] Канбан и список не медленнее прежнего больше чем на 20 % на 220 тыс. сделок.
   - evidence: test-run pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51806103637, полный объём, main против тикета на одних данных: сумма медиан 2098 → 2079 мс, медленнее нет; само задание красное из-за /v1/deals?limit=50 после массового update 30 тыс. сделок · linux - · bb825254b13d7f64b2f989e41c1a946c5f944e3d
   - evidence: test-run pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51806953283, скорость, полный объём success: при равных условиях main с USD → тикет с PLN и JPY 1532 → 1552 мс, ни один адрес не медленнее 20 %; main после такого же update замедляется сам, 193 → 247 мс · linux - · bb825254b13d7f64b2f989e41c1a946c5f944e3d
+  - evidence: review pass · PR #553 · - - · 962935e0646c85e4b5b820487136f325149f8773
 - [ ] Поломка «итог без отметки о валюте без курса» роняет тест.
   - evidence: test-run pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51806103637, поломки 1–6 success, 82 из 82: «итог без отметки о валюте без курса» роняет apps/api/src/deals/board.test.ts · linux - · bb825254b13d7f64b2f989e41c1a946c5f944e3d
+  - evidence: review pass · PR #553 · - - · 962935e0646c85e4b5b820487136f325149f8773
 - [ ] Снимки: добавление валюты с предупреждением, канбан и список со строкой «без курсу»; 390 и 1440 px, обе темы.
   - evidence: screenshot pass · .scratch/crm-build/evidence/40-{currency-not-published,currency-unavailable,kanban,list-end}-*.png, прогон 51806103637, кроме 40-currency-unavailable-uk-390-light.png · linux dev · bb825254b13d7f64b2f989e41c1a946c5f944e3d
   - evidence: screenshot pass · .scratch/crm-build/evidence/40-currency-unavailable-uk-390-light.png, прогон 51807623577, снимки экрана валют success: на 390 px сообщение целиком ниже шапки и выше края экрана · linux dev · ce32096d89546bf6942fc3c8666e0e391e0a6ac9
+  - evidence: review pass · PR #553 · - - · 962935e0646c85e4b5b820487136f325149f8773
 - [ ] Проверка обновления базы с 6de299d2 на этом коммите зелёная.
+  - evidence: review pass · PR #553 · - - · 962935e0646c85e4b5b820487136f325149f8773
 - [ ] `pnpm verify` зелёный (CI).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51808457558 · ci - · 962935e0646c85e4b5b820487136f325149f8773
 
 ## Результат
 
