@@ -37,7 +37,10 @@ describe('правка из ячейки списка сделок: запрос
   })
 
   it('телефон контакта: запись читается, PUT несёт все телефоны с новым основным', async () => {
-    const { sent, api } = recorder({ phones: ['+380671111111', '+380672222222'], emails: [] })
+    const { sent, api } = recorder(
+      { phones: ['+380671111111', '+380672222222'], emails: [] },
+      { phones: ['+380503333333', '+380672222222'], emails: [] },
+    )
     await api.updateRelated('p1', 'contact', 'c1', { phone: '+380503333333' })
     expect(sent).toEqual([
       { method: 'GET', url: '/api/v1/contacts/c1', body: undefined },
