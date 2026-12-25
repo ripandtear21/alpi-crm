@@ -3,6 +3,7 @@ import {
   MAX_LABELS_PER_DEAL,
   MAX_LINE_COMMENT_LENGTH,
   MAX_NEW_DEAL_LINES,
+  MAX_NEW_DEAL_PARTICIPANTS,
   NEXT_TASK_STATES,
 } from '@alpi/shared'
 import type { Hook } from '@hono/zod-openapi'
@@ -43,11 +44,14 @@ import {
 
 /**
  * Наибольшее тело создания сделки (app.ts): MAX_NEW_DEAL_LINES строк с самыми длинными примечаниями,
- * записанными в JSON как `\uXXXX` (6 байт на букву), до 500 байт на остальные поля строки и ещё 100 КБ
- * на саму сделку, как у обычного запроса (app.ts, MAX_BODY_BYTES).
+ * записанными в JSON как `\uXXXX` (6 байт на букву), до 500 байт на остальные поля строки; столько же
+ * участников с самой длинной ролью, до 100 байт на остальное; и ещё 100 КБ на саму сделку, как у
+ * обычного запроса (app.ts, MAX_BODY_BYTES).
  */
 export const MAX_NEW_DEAL_BODY_BYTES =
-  MAX_NEW_DEAL_LINES * (MAX_LINE_COMMENT_LENGTH * 6 + 500) + 100 * 1024
+  MAX_NEW_DEAL_LINES * (MAX_LINE_COMMENT_LENGTH * 6 + 500) +
+  MAX_NEW_DEAL_PARTICIPANTS * (MAX_ROLE_LENGTH * 6 + 100) +
+  100 * 1024
 
 /** Создание сделки — единственный её запрос, который несёт сразу много строк товаров (app.ts). */
 export const isDealCreate = (method: string, path: string): boolean =>
@@ -478,7 +482,7 @@ const ListQuerySchema = PageQuerySchema.extend({
 
 const NewContactSchema = z.record(z.string(), z.unknown()).openapi({
   description:
-    'Новый контакт — как тело создания контакта: firstName (обязательно), lastName, language (код из `GET /v1/contact-languages`), phones, emails, organizationId, custom. Телефон, который есть у другого клиента, созданию не мешает. Нужно право «контакты: создавать»',
+    'Новый контакт — как тело создания контакта: firstName (обязательно), lastName, jobTitle, birthday (`ГГГГ-ММ-ДД`), language (код из `GET /v1/contact-languages`), phones, emails, organizationId, custom. Телефон, который есть у другого клиента, созданию не мешает. Нужно право «контакты: создавать»',
   example: { firstName: 'Олена', lastName: 'Тестова', phones: ['+380670000001'] },
 })
 
@@ -543,6 +547,13 @@ const Fill = z
       'Системные поля сделки, которых требует этап, — под теми же именами, что в `errors[].field`. Пишутся вместе с действием: отказ любой части не меняет ничего. Снять ими значение нельзя: null — 400, у `amount` — как не переданное поле',
   })
 
+const Role = z.string().max(MAX_ROLE_LENGTH).nullable().openapi({
+  description: 'Кем приходится сделке; null — не указано',
+})
+
+/** Участник в запросе: добавление к сделке и создание сделки с участниками. */
+const ParticipantSchema = z.strictObject({ contactId: Id, role: Role.optional() })
+
 const CreateBodySchema = z.strictObject({
   title: Title,
   pipelineId: Id,
@@ -577,6 +588,13 @@ const CreateBodySchema = z.strictObject({
     .optional()
     .openapi({
       description: `Строки товаров по порядку, не больше ${MAX_NEW_DEAL_LINES}; поля и проверки — как у \`POST /v1/deals/{id}/products\`, \`amount\` они не меняют. Не подошла одна — сделка не создаётся, \`errors[].field\` называет строку (с нуля) и поле: \`products.1.discount\``,
+    }),
+  participants: z
+    .array(ParticipantSchema)
+    .max(MAX_NEW_DEAL_PARTICIPANTS)
+    .optional()
+    .openapi({
+      description: `Участники по порядку, не больше ${MAX_NEW_DEAL_PARTICIPANTS}; права и проверки — как у \`POST /v1/deals/{id}/participants\`: контакт вне охвата чтения или другого проекта — 404 CONTACT_NOT_FOUND, основной контакт этой же сделки — 409 CONTACT_IS_PRIMARY, один контакт дважды — 409 PARTICIPANT_EXISTS. Не подошёл один — сделка не создаётся, \`errors[].field\` называет его (с нуля): \`participants.1.contactId\``,
     }),
   createdAt: CreatedAt.optional(),
   status: z.enum(DEAL_STATUSES).optional().openapi({
@@ -718,7 +736,7 @@ export const createDealRoute = keyRoute({
   tags: ['Сделки'],
   summary: 'Создать сделку',
   description:
-    'Обязательны название и воронка. Основной контакт — существующий (`contactId`), новый (`contact`) или никакого: сделка бывает на компанию (`organizationId`) или только с названием. У контакта может быть несколько открытых сделок в одной воронке: запрос всегда создаёт новую и об уже открытых не предупреждает — нужна прежняя, сначала найдите её через `GET /v1/deals?primary_contact=`. Этап с обязательными полями — 422 STAGE_REQUIREMENTS_MISSING со списком в `errors`; значения передаются в том же запросе: свои поля — в `custom`, системные — в полях тела (`contactPhone` и `contactEmail` — телефон и email основного контакта). Сделку можно создать задним числом (`createdAt`) и сразу закрытой (`status` won или lost): `wonAt` и `lostAt` — дата, без неё — сейчас; дата не того статуса — 422 DEAL_DATE_STATUS_MISMATCH, причина не у проигранной — 400. Проверки те же, что у «выиграть» и «проиграть», события — deal.created, затем deal.won или deal.lost. Сделка, новый контакт и строки товаров (`products`) пишутся вместе: не прошла одна часть — не создано ничего. Для `createdAt`, закрытого статуса и `products` нужно и право «сделки: изменять».',
+    'Обязательны название и воронка. Основной контакт — существующий (`contactId`), новый (`contact`) или никакого: сделка бывает на компанию (`organizationId`) или только с названием. У контакта может быть несколько открытых сделок в одной воронке: запрос всегда создаёт новую и об уже открытых не предупреждает — нужна прежняя, сначала найдите её через `GET /v1/deals?primary_contact=`. Этап с обязательными полями — 422 STAGE_REQUIREMENTS_MISSING со списком в `errors`; значения передаются в том же запросе: свои поля — в `custom`, системные — в полях тела (`contactPhone` и `contactEmail` — телефон и email основного контакта). Сделку можно создать задним числом (`createdAt`) и сразу закрытой (`status` won или lost): `wonAt` и `lostAt` — дата, без неё — сейчас; дата не того статуса — 422 DEAL_DATE_STATUS_MISMATCH, причина не у проигранной — 400. Проверки те же, что у «выиграть» и «проиграть», события — deal.created, затем deal.won или deal.lost. Сделка, новый контакт, строки товаров (`products`) и участники (`participants`) пишутся вместе: не прошла одна часть — не создано ничего. Отдельного deal.updated об участниках новой сделки нет: о них говорит deal.created. Для `createdAt`, закрытого статуса, `products` и `participants` нужно и право «сделки: изменять».',
   middleware: [create],
   request: body(
     CreateBodySchema,
@@ -937,9 +955,6 @@ const ParticipantParams = pathParams({
   id: EXAMPLE_IDS.deal,
   contactId: EXAMPLE_IDS.participant,
 })
-const Role = z.string().max(MAX_ROLE_LENGTH).nullable().openapi({
-  description: 'Кем приходится сделке; null — не указано',
-})
 const PARTICIPANT_EXAMPLE = {
   ...DEAL_EXAMPLE,
   participants: [{ contactId: EXAMPLE_IDS.participant, role: 'Бухгалтер' }],
@@ -955,11 +970,7 @@ export const addParticipantRoute = keyRoute({
   middleware: [edit],
   request: {
     params: IdParams,
-    ...body(
-      z.strictObject({ contactId: Id, role: Role.optional() }),
-      { contactId: EXAMPLE_IDS.participant, role: 'Бухгалтер' },
-      true,
-    ),
+    ...body(ParticipantSchema, { contactId: EXAMPLE_IDS.participant, role: 'Бухгалтер' }, true),
   },
   responses: {
     201: { description: 'Участник добавлен', content: json(DealSchema, PARTICIPANT_EXAMPLE) },

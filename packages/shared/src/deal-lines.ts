@@ -38,6 +38,8 @@ export const LINE_PERCENT_DECIMALS = 4
 export const MAX_LINE_COMMENT_LENGTH = 5_000
 /** Сколько строк принимает создание сделки (`products`); остальные добавляются к готовой сделке. */
 export const MAX_NEW_DEAL_LINES = 100
+/** Сколько участников принимает создание сделки (`participants`); остальные — к готовой сделке. */
+export const MAX_NEW_DEAL_PARTICIPANTS = 100
 
 /** То, что в строке правит человек; товар и id строки не меняются. */
 export const LINE_VALUE_FIELDS = [

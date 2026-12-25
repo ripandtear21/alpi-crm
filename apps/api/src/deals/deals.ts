@@ -7,6 +7,7 @@ import {
   hasPhoneOrEmail,
   hasStandalone,
   isCalendarDay,
+  MAX_NEW_DEAL_PARTICIPANTS,
   NAMELESS,
   type PipelineAccess,
   REQUIRABLE_SYSTEM_FIELDS,
@@ -603,6 +604,8 @@ interface NewDeal {
   copiedCustom?: CustomWrite
   /** Строки товаров; сумму сделки они не меняют. */
   products?: readonly NewLine[]
+  /** Участники по порядку (`participants` тела). */
+  participants?: readonly NewParticipant[]
   /** Дата создания задним числом; нет — сейчас. */
   createdAt?: string | undefined
   /** Сделка создаётся сразу закрытой: что поменять в новой, чтобы выиграть или проиграть её. */
@@ -682,6 +685,9 @@ async function insertDeal(
     const contact = await liveContact(ctx, deal.contactId, 'bind')
     if (!contact.ok) return contact
   }
+  const participants = deal.participants ?? []
+  const people = await checkNewParticipants(ctx, deal.contactId, participants)
+  if (!people.ok) return people
   if (deal.organizationId !== null && !(await organizationExists(ctx, deal.organizationId))) {
     return refuse(404, 'ORGANIZATION_NOT_FOUND')
   }
@@ -736,7 +742,14 @@ async function insertDeal(
   }
   const lines = await insertNewLines(ctx, { id, currency: deal.currency }, deal.products ?? [])
   if (!lines.ok) return lines
+  await insertParticipants(ctx, id, participants)
   const row = await finishNewDeal(ctx, id, custom.value)
+  if (participants.length > 0) {
+    // Та же строка истории, что у добавления в карточке (changeParticipants).
+    await recordChanges(ctx, { type: 'deal', id }, [
+      { field: 'participants', before: [], after: participants },
+    ])
+  }
   if (!deal.close) return ok({ ...(await dealView(ctx, row)), ...warnings })
   // То же, что «выиграть» и «проиграть»: проверки, история и событие — после deal.created.
   const set = await deal.close(row, customAfter({}, custom.value))
@@ -755,6 +768,7 @@ const CREATE_KEYS = [
   'contact',
   'labelIds',
   'products',
+  'participants',
   'status',
   ...LOSS_KEYS,
 ]
@@ -791,8 +805,9 @@ function readClosing(
 /**
  * Создать сделку с существующим контактом (`contactId`), новым (`contact` — тело как у
  * `POST /v1/contacts`, нужно право «контакты: создавать») или без контакта. Ответственный по
- * умолчанию — сам пользователь. Товары (`products`) требуют права менять сделки, как строка готовой
- * сделки (lines.ts). Отказ откатывает и созданный для сделки контакт.
+ * умолчанию — сам пользователь. Товары (`products`) и участники (`participants`) требуют права менять
+ * сделки, как у готовой сделки (lines.ts, addParticipant). Отказ откатывает и созданный для сделки
+ * контакт.
  */
 async function createDeal(
   c: Ctx,
@@ -828,9 +843,10 @@ async function createDeal(
   if (custom === null) return invalid('custom')
   const products = readNewLines(body.products)
   if (!products.ok) return products
-  if (products.value.length > 0 && !can(ctx.permissions, 'deals', 'edit')) {
-    return refuse(403, 'PERMISSION_DENIED')
-  }
+  const participants = readNewParticipants(body.participants)
+  if (!participants.ok) return participants
+  const adds = products.value.length + participants.value.length > 0
+  if (adds && !can(ctx.permissions, 'deals', 'edit')) return refuse(403, 'PERMISSION_DENIED')
   // Метки (тикет crm-pipedrive-look/42) — до новой сделки и нового контакта: чужая — 404.
   const labelIds = readLabelIds(body.labelIds)
   if (!labelIds.ok) return labelIds
@@ -850,6 +866,12 @@ async function createDeal(
       id = created.value.id
       if (created.value.warnings) contactWarnings = { warnings: created.value.warnings }
     }
+    if (participants.value.length > 0) {
+      // Все контакты сделки — одним списком по id, как у слияния контактов: по одному в порядке
+      // запроса они сцепились бы. После нового контакта: телефоны и email блокируются раньше строк.
+      const contacts = participants.value.map((person) => person.contactId)
+      await shareContacts(ctx.db, id === null ? contacts : [id, ...contacts])
+    }
     const deal = await insertDeal(
       ctx,
       {
@@ -865,6 +887,7 @@ async function createDeal(
         expectedCloseDate: fields.value.expectedCloseDate ?? null,
         custom: custom ?? {},
         products: products.value,
+        participants: participants.value,
         createdAt: fields.value.createdAt,
         close: close.value,
       },
@@ -1015,27 +1038,12 @@ async function copyParticipants(ctx: DealContext, from: string, to: string): Pro
     .execute()
   if (people.length === 0) return true
   if (!can(ctx.permissions, 'deals', 'edit')) return false
-  const usable: typeof people = []
-  for (const person of people) {
-    const contact = await liveContact(ctx, person.contact_id, 'bind')
-    if (contact.ok) usable.push(person)
+  const usable: NewParticipant[] = []
+  for (const { contact_id: contactId, role } of people) {
+    const contact = await liveContact(ctx, contactId, 'bind')
+    if (contact.ok) usable.push({ contactId, role })
   }
-  if (usable.length > 0) {
-    await ctx.db
-      .insertInto('deal_participant')
-      .values(
-        usable.map((person, index) => ({
-          project_id: ctx.projectId,
-          deal_id: to,
-          contact_id: person.contact_id,
-          role: person.role,
-          // Участники стоят по времени добавления, а у одной вставки оно общее.
-          created_at: sql<string>`now() + ${index} * interval '1 microsecond'`,
-          created_by: ctx.actorId,
-        })),
-      )
-      .execute()
-  }
+  await insertParticipants(ctx, to, usable)
   return usable.length === people.length
 }
 
@@ -1989,6 +1997,77 @@ async function purgeDeal(ctx: DealContext, id: string): Promise<Result<null>> {
 
 function readRole(value: unknown): string | null | undefined {
   return value === undefined ? null : optionalText(value, MAX_ROLE_LENGTH)
+}
+
+/** Участник новой сделки: контакт и кем он ей приходится. */
+interface NewParticipant {
+  contactId: string
+  role: string | null
+}
+
+/** Участники новой сделки (`participants` тела); поля нет — без них. */
+function readNewParticipants(value: unknown): Result<NewParticipant[]> {
+  if (value === undefined) return ok([])
+  if (!Array.isArray(value) || value.length > MAX_NEW_DEAL_PARTICIPANTS) {
+    return invalid('participants')
+  }
+  const people: NewParticipant[] = []
+  for (const [index, item] of value.entries()) {
+    const path = `participants.${index}`
+    if (typeof item !== 'object' || item === null || Array.isArray(item)) return invalid(path)
+    const extra = unknownKey(item as Record<string, unknown>, ['contactId', 'role'])
+    if (extra !== null) return invalid(`${path}.${extra}`)
+    const contactId = readUuid(item.contactId)
+    if (contactId === undefined) return invalid(`${path}.contactId`)
+    const role = readRole(item.role)
+    if (role === undefined) return invalid(`${path}.role`)
+    people.push({ contactId, role })
+  }
+  return ok(people)
+}
+
+/**
+ * Можно ли поставить `people` участниками новой сделки с основным контактом `primaryId`: правила и
+ * коды — как у addParticipant, отказ называет участника (`participants.1.contactId`).
+ */
+async function checkNewParticipants(
+  ctx: DealContext,
+  primaryId: string | null,
+  people: readonly NewParticipant[],
+): Promise<Result<null>> {
+  const seen = new Set<string>()
+  for (const [index, { contactId }] of people.entries()) {
+    const details = { path: `participants.${index}.contactId` }
+    if (contactId === primaryId) return refuse(409, 'CONTACT_IS_PRIMARY', details)
+    if (seen.has(contactId)) return refuse(409, 'PARTICIPANT_EXISTS', details)
+    seen.add(contactId)
+    const contact = await liveContact(ctx, contactId, 'bind')
+    if (!contact.ok) return { ...contact, details }
+  }
+  return ok(null)
+}
+
+/** Вставляет проверенных участников `people` новой сделке в их порядке. */
+async function insertParticipants(
+  ctx: DealContext,
+  dealId: string,
+  people: readonly NewParticipant[],
+): Promise<void> {
+  if (people.length === 0) return
+  await ctx.db
+    .insertInto('deal_participant')
+    .values(
+      people.map(({ contactId, role }, index) => ({
+        project_id: ctx.projectId,
+        deal_id: dealId,
+        contact_id: contactId,
+        role,
+        // Участники стоят по времени добавления, а у одной вставки оно общее.
+        created_at: sql<string>`now() + ${index} * interval '1 microsecond'`,
+        created_by: ctx.actorId,
+      })),
+    )
+    .execute()
 }
 
 /** Изменение участников сделки: «было → стало» всем списком (поле participants). */
