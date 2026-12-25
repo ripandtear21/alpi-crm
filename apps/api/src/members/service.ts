@@ -11,6 +11,7 @@ import {
   type RolesErrorCode,
 } from '@alpi/shared'
 import { APIError } from 'better-auth/api'
+import { hashPassword } from 'better-auth/crypto'
 import { type Kysely, sql } from 'kysely'
 import { type AuditEvent, audit } from '../audit/record.ts'
 import type { Auth } from '../auth/auth.ts'
@@ -264,6 +265,7 @@ export async function listMembers(
       teamIdsOf('m').as('team_ids'),
       'm.accepts_new_deals',
       'm.disabled_at',
+      'u.role',
       hasPassword('m.user_id').as('has_password'),
     ])
     .orderBy('u.name')
@@ -280,6 +282,7 @@ export async function listMembers(
     acceptsNewDeals: row.accepts_new_deals,
     disabled: row.disabled_at !== null,
     hasPassword: Boolean(row.has_password),
+    systemOwner: isSystemOwner(row),
   }))
 }
 
@@ -678,16 +681,15 @@ async function deniedInOtherProjects(
 }
 
 /**
- * Записывает учётной записи новый временный пароль с must_change_password и возвращает его; хэш —
- * функцией Better Auth. Учётная запись заблокирована вызывающим (lockAccount).
+ * Записывает учётной записи временный пароль с must_change_password; в базу идёт его хэш — функцией
+ * Better Auth, той же, что при входе. Учётная запись заблокирована вызывающим (lockAccount).
  */
-async function setTemporaryPassword(
+async function storeTemporaryPassword(
   db: Kysely<Database>,
-  auth: Auth,
   account: LockedAccount,
-): Promise<string> {
-  const value = temporaryPassword()
-  const password = await (await auth.$context).password.hash(value)
+  temporary: string,
+): Promise<void> {
+  const password = await hashPassword(temporary)
   if (account.hasPassword) {
     await db
       .updateTable('account')
@@ -712,7 +714,6 @@ async function setTemporaryPassword(
     .set({ must_change_password: true, updated_at: sql`now()` })
     .where('id', '=', account.id)
     .execute()
-  return value
 }
 
 /**
@@ -728,7 +729,6 @@ async function setTemporaryPassword(
  */
 export async function issueTemporaryPassword(
   ctx: MemberContext,
-  auth: Auth,
   userId: string,
 ): Promise<Outcome<{ member: MemberSummary; temporaryPassword: string }>> {
   // Сначала учётная запись: так две выдачи из разных проектов, блокировка синхронизацией и новое
@@ -749,7 +749,8 @@ export async function issueTemporaryPassword(
     return refuse(403, 'MEMBER_IN_OTHER_PROJECTS')
   }
 
-  const password = await setTemporaryPassword(ctx.db, auth, account)
+  const password = temporaryPassword()
+  await storeTemporaryPassword(ctx.db, account, password)
   // Пароля в журнале нет: только факт выдачи.
   await record(ctx, { action: 'member.password_issued', entity: { type: 'user', id: userId } })
   return ok({ member: await memberSummary(ctx.db, userId), temporaryPassword: password })
@@ -806,19 +807,42 @@ async function endSignIns(db: Kysely<Database>, userId: string): Promise<void> {
 }
 
 /**
- * Сбросить вход участника (тикет crm-build/31): он забыл пароль или потерял коды второго фактора.
- * Прежние пароль, второй фактор, резервные коды, начатые входы и сессии перестают действовать; новый
- * временный пароль — в ответе, один раз. Дальше — как у новой учётной записи: смена пароля и настройка
- * второго фактора (auth/access-guard.ts). Код второго фактора того, кто сбрасывает, проверил маршрут.
+ * Прежние пароль, второй фактор, резервные коды, начатые входы и сессии учётной записи перестают
+ * действовать; новый временный пароль `password` она сменит при первом входе. Общая часть сброса
+ * участнику и команды для владельца системы (cli/reset-owner-sign-in.ts). Учётная запись заблокирована
+ * вызывающим (lockAccount).
  *
  * Сессии удаляются дважды. Сначала — потому что смена пароля самим человеком держит их раньше строки
  * `account` (тот же порядок — без взаимной блокировки). В конце — потому что вход мог успеть создать
  * сессию по прежнему паролю. Вход и смену пароля, которые закончатся ещё позже, отклоняет
- * auth/sign-in-guard.ts.
+ * auth/sign-in-guard.ts. Так же с известными браузерами и начатыми входами: их отметки база стирает
+ * сама, когда меняется пароль (триггер forget_known_devices, миграция 0064), а появившиеся после этого —
+ * endSignIns.
+ */
+export async function replaceSignIn(
+  db: Kysely<Database>,
+  account: LockedAccount,
+  password: string,
+): Promise<void> {
+  await deleteSessions(db, account.id)
+  await storeTemporaryPassword(db, account, password)
+  await db.deleteFrom('two_factor').where('user_id', '=', account.id).execute()
+  await db
+    .updateTable('user')
+    .set({ two_factor_enabled: false })
+    .where('id', '=', account.id)
+    .execute()
+  await endSignIns(db, account.id)
+}
+
+/**
+ * Сбросить вход участника (тикет crm-build/31): он забыл пароль или потерял коды второго фактора.
+ * Прежние пароль, второй фактор, резервные коды, начатые входы и сессии перестают действовать; новый
+ * временный пароль — в ответе, один раз. Дальше — как у новой учётной записи: смена пароля и настройка
+ * второго фактора (auth/access-guard.ts). Код второго фактора того, кто сбрасывает, проверил маршрут.
  */
 export async function resetSignIn(
   ctx: MemberContext,
-  auth: Auth,
   userId: string,
 ): Promise<Outcome<{ member: MemberSummary; temporaryPassword: string }>> {
   const locked = await lockForChange(ctx, userId, 'sign_in')
@@ -827,15 +851,8 @@ export async function resetSignIn(
   if (target.disabled) return refuse(409, 'MEMBER_DISABLED')
   if (account.banned) return refuse(409, 'MEMBER_BANNED')
 
-  await deleteSessions(ctx.db, userId)
-  const password = await setTemporaryPassword(ctx.db, auth, account)
-  await ctx.db.deleteFrom('two_factor').where('user_id', '=', userId).execute()
-  await ctx.db
-    .updateTable('user')
-    .set({ two_factor_enabled: false })
-    .where('id', '=', userId)
-    .execute()
-  await endSignIns(ctx.db, userId)
+  const password = temporaryPassword()
+  await replaceSignIn(ctx.db, account, password)
   // Пароля в журнале нет: только факт сброса.
   await record(ctx, { action: 'member.sign_in_reset', entity: { type: 'user', id: userId } })
   await notifyReset(ctx, userId)
@@ -873,7 +890,36 @@ export async function changeProfile(
 ): Promise<Outcome<MemberSummary>> {
   // `confirmed` — email другой; без него email ниже не меняется.
   const locked = await lockForChange(ctx, userId, change.confirmed ? 'sign_in' : 'name')
-  if (!locked.ok) return locked
+  return locked.ok ? applyProfile(ctx, userId, change) : locked
+}
+
+/**
+ * Своё имя (тикет crm-build/37): меняют администратор проекта и владелец системы, какой бы ни была его
+ * роль. Имя общее для всех проектов, поэтому администратору нужно быть администратором в каждом своём
+ * проекте — то же правило, что у чужого имени. Email здесь не меняется: это вход.
+ */
+export async function renameSelf(
+  ctx: MemberContext,
+  name: string,
+): Promise<Outcome<MemberSummary>> {
+  const { userId, isAdmin } = ctx.actor
+  const account = await lockAccount(ctx.db, { id: userId })
+  if (!account || !(await lockTarget(ctx, userId))) return refuse(404, 'MEMBER_NOT_FOUND')
+  if (!isSystemOwner(account)) {
+    if (!isAdmin) return refuse(403, 'ADMIN_ONLY')
+    if (await deniedInOtherProjects(ctx, userId, 'name')) {
+      return refuse(403, 'MEMBER_IN_OTHER_PROJECTS')
+    }
+  }
+  return applyProfile(ctx, userId, { name, email: undefined, confirmed: false })
+}
+
+/** Записать имя и email и журнал; права проверены, учётная запись и участие заблокированы. */
+async function applyProfile(
+  ctx: MemberContext,
+  userId: string,
+  change: ProfileChange,
+): Promise<Outcome<MemberSummary>> {
   // Имя и email — после блокировки: их мог сменить другой администратор.
   const before = await memberSummary(ctx.db, userId)
   const name = change.name === before.name ? undefined : change.name

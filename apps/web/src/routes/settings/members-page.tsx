@@ -35,7 +35,8 @@ import { Button } from '../../ui/button.tsx'
 // crm-build/29); передавать нечего, а ключи есть — открывается окно только с ними. Добавление существующего пользователя или новой учётной записи с
 // временным паролем (показывается один раз); временный пароль участнику без пароля —
 // перенесённому из Pipedrive (тикет crm-pipedrive-sync/06). Имя, email и сброс входа — окна
-// member-account.tsx (тикет crm-build/31); свою учётную запись так не меняют. Что кому можно, решает API (права и
+// member-account.tsx (тикет crm-build/31); свою учётную запись и владельца системы так не меняют, и
+// кнопок у них нет (тикет crm-build/37). Что кому можно, решает API (права и
 // правила guard.ts): экран показывает его отказ текстом. Поля и кнопки, на которые прав точно нет,
 // экран не показывает (тикет crm-pipedrive-look/72): менять — «користувачі та ролі: змінювати»,
 // добавлять — «створювати», передавать записи — «змінювати» и право менять записи этого вида
@@ -176,6 +177,10 @@ function MembersEditor({
       (member.userId !== rights.userId &&
         !roleList.data.some((role) => role.id === member.roleId && role.isAdmin)))
 
+  /** Имя, email и вход себе и владельцу системы сервер здесь не меняет никогда. */
+  const foreign = (member: MemberListEntry) =>
+    member.userId !== rights.userId && !member.systemOwner
+
   const run = (action: () => Promise<unknown>) => {
     setMessage(null)
     change.mutate(action)
@@ -271,8 +276,8 @@ function MembersEditor({
                 teams={teams.data}
                 roleName={roleName}
                 editable={editable(member)}
-                nameEditable={editable(member) && member.userId !== rights.userId}
-                signInEditable={rights.isAdmin && member.userId !== rights.userId}
+                nameEditable={editable(member) && foreign(member)}
+                signInEditable={rights.isAdmin && foreign(member)}
                 teamEditable={rights.isAdmin}
                 transferable={transferable(member)}
                 pending={change.isPending}
@@ -461,9 +466,9 @@ function MemberRow({
   roleName: (role: RoleSummary) => string
   /** Роль, приём новых сделок и отключение. */
   editable: boolean
-  /** Имя: то же, что `editable`, но не себе. */
+  /** Имя: то же, что `editable`, но не себе и не владельцу системы. */
   nameEditable: boolean
-  /** Email, сброс входа и временный пароль: только администратор и не себе (guard.ts). */
+  /** Email, сброс входа и временный пароль: только администратор, не себе и не владельцу системы. */
   signInEditable: boolean
   teamEditable: boolean
   /** Есть что передать, или передача уже идёт. */
