@@ -136,7 +136,12 @@ describe('файл ключа API (0086_file_api_key_author)', () => {
     await migrateToLatest(owner)
     expect(await node()).toBe(was)
     expect(await rows()).toEqual(
-      kept.map((row) => ({ ...row, author_api_key_id: null, deleted_by_api_key_id: null })),
+      kept.map((row) => ({
+        ...row,
+        author_api_key_id: null,
+        deleted_by_api_key_id: null,
+        task_id: null, // 0094_file_task
+      })),
     )
     expect(kept.map((row) => row.id)).toEqual([old])
   })
@@ -196,7 +201,7 @@ describe('файл ключа API (0086_file_api_key_author)', () => {
     const users = await rows()
     expect((await createMigrator(owner).migrateTo(before)).error).toBeUndefined()
     expect(await rows()).toEqual(
-      users.map(({ author_api_key_id: _, deleted_by_api_key_id: __, ...row }) => row),
+      users.map(({ author_api_key_id: _, deleted_by_api_key_id: __, task_id: ___, ...row }) => row),
     )
     await expect(
       sql`insert into file (id, project_id, deal_id, name, external_url)

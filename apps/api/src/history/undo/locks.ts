@@ -141,5 +141,13 @@ export async function lockPortion(
     ...(await previousValues(trx, undoId, 'organization', 'ownerId', idsOf('organization'))),
     ...(await previousValues(trx, undoId, 'task', 'ownerId', tasks)),
   ])
-  await lockReturningTasks(trx, undoId, await portionDeals(trx, refs, trashed), { owners, tasks })
+  // Задачи файлов порции (тикет crm-pipedrive-sync/46) — раньше самих файлов, в общем порядке.
+  const { rows: ofFiles } = await sql<{ id: string }>`
+    select distinct task_id as id from file
+    where id = any(${idsOf('file')}::uuid[]) and task_id is not null
+  `.execute(trx)
+  await lockReturningTasks(trx, undoId, await portionDeals(trx, refs, trashed), {
+    owners,
+    tasks: [...tasks, ...ofFiles.map((row) => row.id)],
+  })
 }

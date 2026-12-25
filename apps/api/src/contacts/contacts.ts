@@ -497,7 +497,7 @@ export function pipedriveLinked(entity: PipedriveEntity, pipedriveId: number) {
  */
 export async function pipedriveIds(
   db: Kysely<Database>,
-  entity: PipedriveEntity,
+  entity: PipedriveEntity | 'task',
   ids: readonly string[],
 ): Promise<Map<string, number>> {
   const byRecord = new Map<string, number>()

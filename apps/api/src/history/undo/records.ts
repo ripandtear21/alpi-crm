@@ -12,6 +12,7 @@ import {
   restoreOrganization,
   trashOrganization,
 } from '../../organizations/organizations.ts'
+import { taskWritePredicate } from '../../tasks/scope.ts'
 import { ENTITY_RESOURCE } from '../../timeline/entity.ts'
 import {
   type UndoContext,
@@ -50,6 +51,24 @@ function stateOf(row: {
 
 /** Действие части системы, которое нужно для `purpose`: вернуть поля — изменять, убрать — удалять. */
 export const actionFor = (purpose: UndoPurpose) => (purpose === 'trash' ? 'delete' : 'edit')
+
+/** Какие из задач `ids` откатывающий может менять для `purpose`: право и охват изменения. */
+export async function tasksInScope(
+  trx: Transaction<Database>,
+  ids: readonly string[],
+  { access, viewer }: UndoContext,
+  purpose: UndoPurpose,
+): Promise<ReadonlySet<string>> {
+  const { permissions } = access
+  if (ids.length === 0 || !can(permissions, 'tasks', actionFor(purpose))) return new Set()
+  const rows = await trx
+    .selectFrom('task')
+    .select('id')
+    .where('id', 'in', [...ids])
+    .where(taskWritePredicate({ permissions, viewer }))
+    .execute()
+  return new Set(rows.map((row) => row.id))
+}
 
 /** Контекст функций контактов от имени того, кто откатывает. */
 export function contactContext(trx: Transaction<Database>, ctx: UndoContext): ContactContext {

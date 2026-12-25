@@ -94,11 +94,14 @@ export function deletedByUser(
  * удалённых ключом API до миграции 0086 он тоже пуст. Но любое удаление в CRM — своё, массовое, вместе с
  * контактом — пишет в журнал `deletedAt` со временем корзины, а синхронизация в журнал не пишет
  * (withSyncProject). В журнале — миллисекунды, поэтому время сравнивается с запасом. Слитая с другой в
- * CRM — не она (организации в CRM не сливаются).
+ * CRM — не она (организации и задачи в CRM не сливаются).
  */
-export const trashedBySync = (entity: CopyEntity, table: string) => {
+export const trashedBySync = (entity: CopyEntity | 'task', table: string) => {
   const column = (name: string) => sql.ref(`${table}.${name}`)
-  const merged = entity === 'organization' ? sql`` : sql`and ${column('merged_into_id')} is null`
+  const merged =
+    entity === 'organization' || entity === 'task'
+      ? sql``
+      : sql`and ${column('merged_into_id')} is null`
   return sql<boolean>`(${column('deleted_at')} is not null and ${column('deleted_by')} is null
     and ${column('deleted_by_api_key_id')} is null
     ${merged}

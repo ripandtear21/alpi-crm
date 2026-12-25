@@ -24,6 +24,9 @@ import type { Task, TaskOwner } from '../task-form/tasks-api.ts'
 /** Вид записи — сегмент пути API. */
 export type TimelineEntity = 'deals' | 'contacts' | 'organizations'
 
+/** Запись с файлами: ещё и задача — ленты у неё нет (тикет crm-pipedrive-sync/46). */
+export type FileEntity = TimelineEntity | 'tasks'
+
 export const TIMELINE_KINDS = ['note', 'file', 'change', 'task', 'webinar_view'] as const
 export type TimelineKind = (typeof TIMELINE_KINDS)[number]
 
@@ -210,13 +213,13 @@ export interface TimelineApi {
    */
   uploadFile(
     projectId: string,
-    entity: TimelineEntity,
+    entity: FileEntity,
     id: string,
     file: File,
   ): Promise<{ id: string; contentType: string }>
   /** Содержимое файла: скачивание идёт с заголовком проекта, поэтому не простой ссылкой. */
-  downloadFile(projectId: string, entity: TimelineEntity, id: string, fileId: string): Promise<Blob>
-  deleteFile(projectId: string, entity: TimelineEntity, id: string, fileId: string): Promise<void>
+  downloadFile(projectId: string, entity: FileEntity, id: string, fileId: string): Promise<Blob>
+  deleteFile(projectId: string, entity: FileEntity, id: string, fileId: string): Promise<void>
   /** «Фокус»: невыполненные задачи записи в охвате чтения, по времени начала. */
   openTasks(projectId: string, entity: TimelineEntity, id: string): Promise<Task[]>
   /** Ответственные, чьи задачи пользователь видит (`/tasks/owners?for=filter`): их имена. */
@@ -269,7 +272,7 @@ export function createTimelineApi(
     return res
   }
 
-  const base = (entity: TimelineEntity, id: string) => `/${entity}/${encodeURIComponent(id)}`
+  const base = (entity: FileEntity, id: string) => `/${entity}/${encodeURIComponent(id)}`
 
   return {
     async page(projectId, entity, id, query = {}) {

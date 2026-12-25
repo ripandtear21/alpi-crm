@@ -122,7 +122,7 @@ export interface UndoReportRow extends UndoReportItem {
   trash?: UndoRowTrash
 }
 
-/** Запись в корзине: у заметки и файла `parent` — сделка, контакт или организация, где их искать. */
+/** Запись в корзине: у заметки и файла `parent` — запись, где их искать (у файла — и задача). */
 export interface UndoRowTrash {
   parent: { entityType: string; entityId: string; title: string } | null
 }
