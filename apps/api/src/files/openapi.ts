@@ -12,11 +12,11 @@ import {
   pathParams,
 } from '../openapi/openapi.ts'
 import {
-  ENTITY_GENITIVE,
-  ENTITY_RESOURCE,
-  ENTITY_TAG,
-  type EntityType,
-} from '../timeline/entity.ts'
+  FILE_RECORD_GENITIVE,
+  FILE_RECORD_RESOURCE,
+  FILE_RECORD_TAG,
+  type FileRecordType,
+} from './record.ts'
 
 // Файлы записи, открытые ключу API (тикет crm-integrations-api/30), в описании OpenAPI: список,
 // скачать, приложить, добавить ссылку, убрать в корзину, вернуть. Те же маршруты обслуживают
@@ -103,10 +103,10 @@ const fileResponse = (status: 200 | 201, description: string, example: object = 
 })
 
 /** Маршруты файлов записи вида `type` для `openapi()`. */
-export function fileRoutes(type: EntityType) {
-  const resource = ENTITY_RESOURCE[type]
-  const tags = [ENTITY_TAG[type]]
-  const record = ENTITY_GENITIVE[type]
+export function fileRoutes(type: FileRecordType) {
+  const resource = FILE_RECORD_RESOURCE[type]
+  const tags = [FILE_RECORD_TAG[type]]
+  const record = FILE_RECORD_GENITIVE[type]
   return {
     list: keyRoute({
       method: 'get',

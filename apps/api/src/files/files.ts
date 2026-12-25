@@ -25,33 +25,35 @@ import { problem } from '../http/problem.ts'
 import { memberName } from '../members/active-member.ts'
 import { type PermissionsEnv, requirePermission } from '../middleware/permissions.ts'
 import { type FileStorage, objectKey } from '../storage/storage.ts'
-import {
-  ENTITY_COLUMN,
-  ENTITY_PATH,
-  ENTITY_TYPES,
-  type EntityErrorCode,
-  type EntityRef,
-  type EntityType,
-  entityCan,
-  entityFor,
-  targetValues,
-} from '../timeline/entity.ts'
 import { restoreAttached, trashAttached } from '../trash/attached.ts'
 import { trashedBySomeone } from '../trash/mark.ts'
 import { deleteContentAfterCommit, rememberRemoved } from './content.ts'
 import { readExternalUrl } from './external-url.ts'
 import { fileRoutes, MAX_FILE_BYTES, MAX_FILE_NAME_LENGTH } from './openapi.ts'
+import {
+  FILE_RECORD_COLUMN,
+  FILE_RECORD_PATH,
+  FILE_RECORD_TYPES,
+  type FileRecordErrorCode,
+  type FileRecordRef,
+  type FileRecordType,
+  fileRecordCan,
+  fileRecordFor,
+  fileTargetValues,
+} from './record.ts'
 import { contentTypeSniffer } from './sniff.ts'
 
-// Файлы к сделке, контакту или организации (тикет crm-deals/07): `/v1/{deals|contacts|
-// organizations}/:id/files`. Права — как у заметок (notes/notes.ts): смотреть — кто видит
-// запись; загружать — кто может её менять; удалять — автор файла или тот, у кого есть право
-// «удалять» эту часть системы (решено без владельца — подтвердить).
+// Файлы к сделке, контакту или организации (тикет crm-deals/07) и к задаче (тикет
+// crm-pipedrive-sync/46; files/record.ts): `/v1/{deals|contacts|organizations|tasks}/:id/files`.
+// Права — как у заметок (notes/notes.ts): смотреть — кто видит запись; загружать — кто может её
+// менять; удалять — автор файла или тот, у кого есть право «удалять» эту часть системы (решено без
+// владельца — подтвердить).
 //
 // Ключ API (тикет crm-integrations-api/30; files/openapi.ts): те же действия с теми же правами.
 // Автор файла ключа — сам ключ (file.author_api_key_id, миграция 0086), имя автора — название
 // ключа. Пользователь стирает файл сразу, а ключ убирает его в корзину: отмена изменений ключа
-// возвращает такой файл. Удаление и возврат пишутся в историю (change_log, вид 'file'); вернуть
+// возвращает такой файл. Файл задачи в корзину убирает и пользователь (тикет
+// crm-pipedrive-sync/46). Удаление и возврат пишутся в историю (change_log, вид 'file'); вернуть
 // файл ключ может, стереть окончательно — нет.
 //
 // Загрузка — тело запроса целиком и есть файл (не multipart/form-data): POST
@@ -70,7 +72,7 @@ import { contentTypeSniffer } from './sniff.ts'
 // такого файла — 409 FILE_IS_LINK, а удаление, корзина и окончательное стирание хранилище не трогают.
 
 export type FilesErrorCode =
-  | EntityErrorCode
+  | FileRecordErrorCode
   /** Нет имени файла (`?name=`) или адреса ссылки, или они не годятся: `details.path`. */
   | 'INVALID_FILE'
   | 'FILE_EMPTY'
@@ -133,7 +135,7 @@ function view(row: FileRow): FileView {
  * Файлы записи с именем автора (пользователя или ключа). Файлы в корзине (тикет crm-history/02) не
  * видны и не скачиваются; `trashed` — только они: для восстановления и окончательного удаления.
  */
-function selectFiles(c: Ctx, entity: EntityRef, { trashed = false } = {}) {
+function selectFiles(c: Ctx, entity: FileRecordRef, { trashed = false } = {}) {
   return c
     .get('db')
     .selectFrom('file')
@@ -142,13 +144,13 @@ function selectFiles(c: Ctx, entity: EntityRef, { trashed = false } = {}) {
     .selectAll('file')
     .select(sql<string | null>`coalesce(${memberName('user')}, api_key.name)`.as('author_name'))
     .select(isoMicros('file.created_at').as('cursor_at'))
-    .where(ENTITY_COLUMN[entity.type], '=', entity.id)
+    .where(FILE_RECORD_COLUMN[entity.type], '=', entity.id)
     .where('file.deleted_at', trashed ? 'is not' : 'is', null)
 }
 
 /** Загрузка файла: POST `/v1/<раздел>/<id>/files` — у неё свой предел тела, не общий JSON. */
 const UPLOAD_PATH = new RegExp(
-  `^/v1/(${ENTITY_TYPES.map((type) => ENTITY_PATH[type]).join('|')})/[^/]+/files/?$`,
+  `^/v1/(${FILE_RECORD_TYPES.map((type) => FILE_RECORD_PATH[type]).join('|')})/[^/]+/files/?$`,
 )
 
 export function isFileUpload(method: string, path: string): boolean {
@@ -266,14 +268,14 @@ const tooLarge = (c: Ctx) =>
     details: { maxBytes: MAX_FILE_BYTES },
   })
 
-async function uploadFile(c: Ctx, type: EntityType, storage: FileStorage): Promise<Response> {
+async function uploadFile(c: Ctx, type: FileRecordType, storage: FileStorage): Promise<Response> {
   const name = readFileName(c.req.query('name'))
   if (!name) return fail(c, refuse(400, 'INVALID_FILE', { path: 'name' }))
   const declared = c.req.header('content-length')
   if (declared !== undefined && Number(declared) > MAX_FILE_BYTES) return tooLarge(c)
   // Вход — без блокировки строки сделки или контакта: поток тела (до 25 МБ) идёт долго, и
   // FOR SHARE на всё это время держал бы правку, этапы, корзину и слияние записи (FOR UPDATE).
-  const entity = await entityFor(c, type, c.req.param('id') ?? '', 'write', { lock: false })
+  const entity = await fileRecordFor(c, type, c.req.param('id') ?? '', 'write', { lock: false })
   if (!entity.ok) return fail(c, entity)
   const body = c.req.raw.body
   if (!body) return fail(c, refuse(422, 'FILE_EMPTY'))
@@ -304,7 +306,7 @@ async function uploadFile(c: Ctx, type: EntityType, storage: FileStorage): Promi
   // за время потока запись могли слить (тикеты crm-intake/01 и 02), убрать в корзину или вывести
   // из охвата. Слияние, начатое раньше, держит запись FOR UPDATE — проверка ждёт его и получает
   // 404, файл не остаётся у скрытой сделки или скрытого контакта.
-  const current = await entityFor(c, type, entity.value.id, 'write')
+  const current = await fileRecordFor(c, type, entity.value.id, 'write')
   if (!current.ok) {
     await storage.delete(key)
     return fail(c, current)
@@ -315,7 +317,7 @@ async function uploadFile(c: Ctx, type: EntityType, storage: FileStorage): Promi
     .values({
       id,
       project_id: projectId,
-      ...targetValues(entity.value),
+      ...fileTargetValues(entity.value),
       name,
       content_type: sniffer.type(),
       size: counter.bytes,
@@ -323,20 +325,20 @@ async function uploadFile(c: Ctx, type: EntityType, storage: FileStorage): Promi
       ...authorValues(c),
     })
     .execute()
-  await emitAttachedEvent(authorOf(c), 'file.created', id, targetValues(entity.value))
+  await emitAttachedEvent(authorOf(c), 'file.created', id, fileTargetValues(entity.value))
   const row = await selectFiles(c, entity.value).where('file.id', '=', id).executeTakeFirstOrThrow()
   uploadHashes.set(c, hash.digest('hex'))
   return c.json<FileView>(view(row), 201)
 }
 
 /** Файл-ссылка: название и адрес; содержимое остаётся на другом сайте. */
-async function addLink(c: Ctx, type: EntityType): Promise<Result<FileView>> {
+async function addLink(c: Ctx, type: FileRecordType): Promise<Result<FileView>> {
   const body = await readBody(c)
   const name = requiredText(body?.name, MAX_FILE_NAME_LENGTH)
   if (!name) return refuse(400, 'INVALID_FILE', { path: 'name' })
   const url = readExternalUrl(body?.url)
   if (!url) return refuse(400, 'INVALID_FILE', { path: 'url' })
-  const entity = await entityFor(c, type, c.req.param('id') ?? '', 'write')
+  const entity = await fileRecordFor(c, type, c.req.param('id') ?? '', 'write')
   if (!entity.ok) return entity
   const id = randomUUID()
   await c
@@ -345,26 +347,26 @@ async function addLink(c: Ctx, type: EntityType): Promise<Result<FileView>> {
     .values({
       id,
       project_id: c.get('projectId'),
-      ...targetValues(entity.value),
+      ...fileTargetValues(entity.value),
       name,
       external_url: url,
       ...authorValues(c),
     })
     .execute()
-  await emitAttachedEvent(authorOf(c), 'file.created', id, targetValues(entity.value))
+  await emitAttachedEvent(authorOf(c), 'file.created', id, fileTargetValues(entity.value))
   const row = await selectFiles(c, entity.value).where('file.id', '=', id).executeTakeFirstOrThrow()
   return ok(view(row))
 }
 
 /** Файлы записи: новые сверху, курсорная выдача `/api/v1` (`?limit=`, `?cursor=`). */
-async function listFiles(c: Ctx, type: EntityType): Promise<Result<Page<FileView>>> {
+async function listFiles(c: Ctx, type: FileRecordType): Promise<Result<Page<FileView>>> {
   const limit = readLimit(c.req.query('limit'))
   if (limit === undefined) return refuse(400, 'INVALID_FILE', { path: 'limit' })
   const rawCursor = c.req.query('cursor')
   const cursor =
     rawCursor === undefined ? undefined : decodePageCursor(rawCursor, FILES_SORT, 'timestamptz')
   if (rawCursor !== undefined && !cursor) return refuse(400, 'INVALID_FILE', { path: 'cursor' })
-  const entity = await entityFor(c, type, c.req.param('id') ?? '', 'read')
+  const entity = await fileRecordFor(c, type, c.req.param('id') ?? '', 'read')
   if (!entity.ok) return entity
   let query = selectFiles(c, entity.value)
     .orderBy('file.created_at', 'desc')
@@ -390,9 +392,9 @@ async function listFiles(c: Ctx, type: EntityType): Promise<Result<Page<FileView
 /** Файл видимой записи. */
 async function findFile(
   c: Ctx,
-  type: EntityType,
-): Promise<Result<{ entity: EntityRef; file: FileRow }>> {
-  const entity = await entityFor(c, type, c.req.param('id') ?? '', 'read')
+  type: FileRecordType,
+): Promise<Result<{ entity: FileRecordRef; file: FileRow }>> {
+  const entity = await fileRecordFor(c, type, c.req.param('id') ?? '', 'read')
   if (!entity.ok) return entity
   const fileId = c.req.param('fileId') ?? ''
   if (!UUID.test(fileId)) return refuse(404, 'FILE_NOT_FOUND')
@@ -400,7 +402,11 @@ async function findFile(
   return file ? ok({ entity: entity.value, file }) : refuse(404, 'FILE_NOT_FOUND')
 }
 
-async function downloadFile(c: Ctx, type: EntityType, storage: FileStorage): Promise<Response> {
+async function downloadFile(
+  c: Ctx,
+  type: FileRecordType,
+  storage: FileStorage,
+): Promise<Response> {
   const found = await findFile(c, type)
   if (!found.ok) return fail(c, found)
   const { file } = found.value
@@ -420,19 +426,23 @@ async function downloadFile(c: Ctx, type: EntityType, storage: FileStorage): Pro
   })
 }
 
-async function deleteFile(c: Ctx, type: EntityType, storage: FileStorage): Promise<Result<null>> {
+async function deleteFile(
+  c: Ctx,
+  type: FileRecordType,
+  storage: FileStorage,
+): Promise<Result<null>> {
   // Без блокировки строки: одновременное второе удаление не найдёт строку, а удаление объекта
   // повторять можно.
   const found = await findFile(c, type)
   if (!found.ok) return found
   const { entity, file } = found.value
-  if (!entityCan(c, type, ownedBy(c, file) ? 'edit' : 'delete')) {
+  if (!fileRecordCan(c, type, ownedBy(c, file) ? 'edit' : 'delete')) {
     return refuse(403, 'PERMISSION_DENIED')
   }
-  const writable = await entityFor(c, type, entity.id, 'write')
+  const writable = await fileRecordFor(c, type, entity.id, 'write')
   if (!writable.ok) return writable
   const actor = c.get('actor')
-  if (actor.type === 'api_key') {
+  if (actor.type === 'api_key' || type === 'task') {
     const deletedAt = await trashAttached(c.get('db'), 'file', file.id, requestAuthor(actor))
     if (!deletedAt) return refuse(404, 'FILE_NOT_FOUND')
     await recordTrash(c, file.id, null, deletedAt)
@@ -457,7 +467,7 @@ async function deleteFile(c: Ctx, type: EntityType, storage: FileStorage): Promi
  * запись в охвате изменения; в историю — `deletedAt` «время → null». Файла нет в корзине этой
  * записи — 404.
  */
-async function restoreFile(c: Ctx, type: EntityType): Promise<Result<FileView>> {
+async function restoreFile(c: Ctx, type: FileRecordType): Promise<Result<FileView>> {
   const found = await trashedFile(c, type)
   if (!found.ok) return found
   const { entity, file } = found.value
@@ -472,7 +482,11 @@ async function restoreFile(c: Ctx, type: EntityType): Promise<Result<FileView>> 
  * Файл из корзины — окончательно, вместе с объектом в хранилище: право «корзина: удалять» и
  * запись в охвате изменения.
  */
-async function purgeFile(c: Ctx, type: EntityType, storage: FileStorage): Promise<Result<null>> {
+async function purgeFile(
+  c: Ctx,
+  type: FileRecordType,
+  storage: FileStorage,
+): Promise<Result<null>> {
   const found = await trashedFile(c, type)
   if (!found.ok) return found
   const { file } = found.value
@@ -488,9 +502,9 @@ async function purgeFile(c: Ctx, type: EntityType, storage: FileStorage): Promis
  */
 async function trashedFile(
   c: Ctx,
-  type: EntityType,
-): Promise<Result<{ entity: EntityRef; file: FileRow }>> {
-  const entity = await entityFor(c, type, c.req.param('id') ?? '', 'write')
+  type: FileRecordType,
+): Promise<Result<{ entity: FileRecordRef; file: FileRow }>> {
+  const entity = await fileRecordFor(c, type, c.req.param('id') ?? '', 'write')
   if (!entity.ok) return entity
   const fileId = c.req.param('fileId') ?? ''
   const file = UUID.test(fileId)
@@ -503,7 +517,7 @@ async function trashedFile(
 }
 
 /** Маршруты файлов записи вида `type`; монтируются на путь раздела (`/v1/deals`…). */
-export function filesRoutes(type: EntityType, storage: FileStorage) {
+export function filesRoutes(type: FileRecordType, storage: FileStorage) {
   const routes = fileRoutes(type)
   const hook = refusalHook('INVALID_FILE')
   const respond = <T>(c: Ctx, outcome: Result<T>, status: 200 | 201 = 200) =>

@@ -13,6 +13,7 @@ import { registrationColumns } from '../contacts/hidden.ts'
 import { type Ctx, fail, type Outcome, ok, readLimit, refuse } from '../contacts/http.ts'
 import { contactScopePredicate } from '../contacts/scope.ts'
 import { dealColumns, dealInScope } from '../deals/scope.ts'
+import type { FileRecordRef } from '../files/record.ts'
 import {
   afterPosition,
   decodePageCursor,
@@ -24,8 +25,7 @@ import { type PermissionsEnv, requirePermission } from '../middleware/permission
 import { noteStartOf } from '../notes/start.ts'
 import { requestViewer } from '../roles/scope.ts'
 import { taskReadPredicate } from '../tasks/scope.ts'
-import type { EntityRef } from '../timeline/entity.ts'
-import type { AttachedType } from './attached.ts'
+import { type AttachedType, attachedTask } from './attached.ts'
 import { deleterKeyName } from './mark.ts'
 import { TRASH_RETENTION_DAYS } from './purge.ts'
 
@@ -38,7 +38,7 @@ import { TRASH_RETENTION_DAYS } from './purge.ts'
 // удалять»): маршруты разделов.
 //
 // Заметки и файлы (`type=note|file`, тикет crm-history/02; в корзину их кладут откат и ключ API, а
-// заметку — и человек, тикет crm-deals/30) видны тому, кто видит их запись: право «смотреть» её часть системы, запись в охвате чтения и не в
+// заметку и файл задачи — и человек, тикеты crm-deals/30 и crm-pipedrive-sync/46) видны тому, кто видит их запись: право «смотреть» её часть системы, запись в охвате чтения и не в
 // корзине (вложения записи из корзины уходят и возвращаются вместе с ней). У каждого — ссылка на
 // запись (`record`). Восстановить и удалить — маршруты записи: `/v1/<раздел>/:id/notes/:noteId/
 // restore` и `…/permanent`, то же у files.
@@ -77,7 +77,7 @@ export interface TrashItem {
    * Заметка и файл (тикет crm-history/02): запись, к которой они относятся, — ссылка на экране
    * корзины и путь восстановления (`/v1/<раздел>/:id/notes/:noteId/restore`). У записей — null.
    */
-  record: EntityRef | null
+  record: FileRecordRef | null
   /**
    * Контакт (тикет crm-deals/20): сколько его заявок сотрётся вместе с ним при окончательном
    * удалении — из тех, что пользователь видит. У остальных — null.
@@ -106,6 +106,8 @@ interface Row {
   deal_id?: string | null
   contact_id?: string | null
   organization_id?: string | null
+  /** Только у файла. */
+  task_id?: string | null
   /** Заявки контакта; у остальных нет. */
   registrations?: number
   registrationsHidden?: boolean
@@ -143,6 +145,7 @@ async function attachedRows(
   let query = db
     .selectFrom(table)
     .select(['a.id', 'a.deleted_by', 'a.deal_id', 'a.contact_id', 'a.organization_id'])
+    .select(attachedTask(type))
     .select((type === 'note' ? noteStartOf('a.text') : sql<string>`a.name`).as('title'))
     .select(key.text.as('deleted_at'))
     .select(deleterKeyName('a.deleted_by_api_key_id').as('deleted_by_key_name'))
@@ -181,6 +184,16 @@ async function attachedRows(
                 .where('organization.deleted_at', 'is', null),
             )
           : sql<boolean>`false`,
+        type === 'file'
+          ? eb.exists(
+              eb
+                .selectFrom('task')
+                .select('task.id')
+                .where(sql<boolean>`task.id = a.task_id`)
+                .where('task.deleted_at', 'is', null)
+                .where(taskReadPredicate({ permissions, viewer })),
+            )
+          : sql<boolean>`false`,
       ]),
     )
     .orderBy('a.deleted_at', 'desc')
@@ -192,10 +205,11 @@ async function attachedRows(
 }
 
 /** Запись, к которой относится заметка или файл. */
-function recordOf(row: Row): EntityRef | null {
+function recordOf(row: Row): FileRecordRef | null {
   if (row.deal_id) return { type: 'deal', id: row.deal_id }
   if (row.contact_id) return { type: 'contact', id: row.contact_id }
   if (row.organization_id) return { type: 'organization', id: row.organization_id }
+  if (row.task_id) return { type: 'task', id: row.task_id }
   return null
 }
 

@@ -4,16 +4,26 @@ import { sql, type Transaction } from 'kysely'
 import { type FieldChange, recordChanges } from '../../change-log/record.ts'
 import { removeLine } from '../../deals/lines.ts'
 import { dealContextOf } from '../../deals/store.ts'
+import {
+  FILE_RECORD_COLUMN,
+  FILE_RECORD_TYPES,
+  type FileRecordType,
+} from '../../files/record.ts'
 import { editedBy } from '../../notes/edited.ts'
 import { noteTextFromInput } from '../../notes/note-text.ts'
-import { ENTITY_COLUMN, ENTITY_TYPES, type EntityType } from '../../timeline/entity.ts'
-import { type AttachedType, restoreAttached, trashAttached } from '../../trash/attached.ts'
+import {
+  type AttachedType,
+  attachedTask,
+  restoreAttached,
+  trashAttached,
+} from '../../trash/attached.ts'
 import { skipWhole } from '../undo/engine.ts'
 import {
   CONTACT_UNDO_BASE,
   DEAL_UNDO_BASE,
   ORGANIZATION_UNDO_BASE,
   refused,
+  tasksInScope,
 } from '../undo/records.ts'
 import {
   type UndoContext,
@@ -61,17 +71,18 @@ import { trashedByOperations } from '../undo/returning.ts'
 // заметки, файла или строки товаров (notes/notes.ts, ownNote; слияние держит записи FOR UPDATE и
 // переносит их вложения) — иначе откат и слияние могли бы сцепиться (40P01).
 
-/** Основа записи, к которой прикреплены заметка и файл: её право и охват. */
-const PARENT_BASE: Record<EntityType, UndoHandlerPart> = {
-  deal: DEAL_UNDO_BASE,
-  contact: CONTACT_UNDO_BASE,
-  organization: ORGANIZATION_UNDO_BASE,
+/** Право и охват записи, к которой прикреплены заметка и файл (к задаче — только файл). */
+const PARENT_SCOPE: Record<FileRecordType, UndoHandlerPart['inScope']> = {
+  deal: DEAL_UNDO_BASE.inScope,
+  contact: CONTACT_UNDO_BASE.inScope,
+  organization: ORGANIZATION_UNDO_BASE.inScope,
+  task: tasksInScope,
 }
 
 /** Заметка, файл или строка товаров и запись, к которой они прикреплены. */
 interface AttachedRow {
   id: string
-  parent: { type: EntityType; id: string } | null
+  parent: { type: FileRecordType; id: string } | null
 }
 
 async function attachedRows(
@@ -79,15 +90,16 @@ async function attachedRows(
   table: AttachedType,
   ids: readonly string[],
 ): Promise<AttachedRow[]> {
-  // Столбцы у note и file одинаковые: тип запроса — по note.
+  // Столбцы у note и file одинаковые, кроме задачи файла: тип запроса — по note.
   const rows = await trx
     .selectFrom(table as 'note')
     .select(['id', 'deal_id', 'contact_id', 'organization_id'])
+    .select(attachedTask(table))
     .where('id', 'in', [...ids])
     .execute()
   return rows.map((row) => {
-    const type = ENTITY_TYPES.find((t) => row[ENTITY_COLUMN[t]] !== null)
-    return { id: row.id, parent: type ? { type, id: row[ENTITY_COLUMN[type]] ?? '' } : null }
+    const type = FILE_RECORD_TYPES.find((t) => row[FILE_RECORD_COLUMN[t]] !== null)
+    return { id: row.id, parent: type ? { type, id: row[FILE_RECORD_COLUMN[type]] ?? '' } : null }
   })
 }
 
@@ -96,7 +108,7 @@ async function lockParents(
   trx: Transaction<Database>,
   parents: readonly AttachedRow['parent'][],
 ): Promise<void> {
-  for (const type of ENTITY_TYPES) {
+  for (const type of FILE_RECORD_TYPES) {
     const ids = [...new Set(parents.flatMap((p) => (p?.type === type ? [p.id] : [])))]
     if (ids.length > 0) {
       await trx.selectFrom(type).select('id').where('id', 'in', ids).forShare().execute()
@@ -131,7 +143,7 @@ function attachedBase(table: AttachedType, notFound: string): UndoHandlerPart {
       if (ids.length === 0) return new Set()
       const rows = await attachedRows(trx, table, ids)
       const allowed = new Set<string>()
-      for (const type of ENTITY_TYPES) {
+      for (const type of FILE_RECORD_TYPES) {
         const own = rows.filter((r) => r.parent?.type === type)
         const parents = await parentScope(trx, type, own, ctx, purpose)
         for (const row of own) if (row.parent && parents.has(row.parent.id)) allowed.add(row.id)
@@ -147,13 +159,13 @@ function attachedBase(table: AttachedType, notFound: string): UndoHandlerPart {
 /** Какие записи вида `type` из `rows` откатывающий может менять для `purpose`. */
 async function parentScope(
   trx: Transaction<Database>,
-  type: EntityType,
+  type: FileRecordType,
   rows: readonly AttachedRow[],
   ctx: UndoContext,
   purpose: UndoPurpose,
 ): Promise<ReadonlySet<string>> {
   const ids = [...new Set(rows.flatMap((r) => (r.parent ? [r.parent.id] : [])))]
-  const inScope = PARENT_BASE[type].inScope as UndoEntityHandler['inScope']
+  const inScope = PARENT_SCOPE[type] as UndoEntityHandler['inScope']
   return ids.length === 0 ? new Set() : inScope(trx, ids, ctx, purpose)
 }
 
@@ -380,10 +392,10 @@ export const DEAL_PRODUCT_UNDO_BASE: UndoHandlerPart = {
  * у сделки и контакта — привязанная к ним регистрация (приём регистраций пишет её без строки
  * истории записи и без операции). Без отсечки по времени: вложение к записи, созданной операцией,
  * появилось только после неё, даже если его транзакция началась раньше; перенесённое слиянием —
- * тоже чужое.
+ * тоже чужое. У задачи — только файлы (тикет crm-pipedrive-sync/46).
  */
-function attachedEdits(type: EntityType): UndoHandlerPart {
-  const column = ENTITY_COLUMN[type]
+function attachedEdits(type: FileRecordType): UndoHandlerPart {
+  const column = FILE_RECORD_COLUMN[type]
   return {
     entityType: type,
     async editAfter(trx, id, _since, operationIds) {
@@ -393,9 +405,17 @@ function attachedEdits(type: EntityType): UndoHandlerPart {
         where h.entity_type = ${kind} and h.entity_id = ${sql.ref(`${alias}.id`)}
           and h.operation_id = any(${ops})
       )`
-      // Регистрации — только у сделки и контакта: у организации их нет.
+      const notes =
+        type === 'task'
+          ? sql``
+          : sql`select n.created_at as at, n.author_id::text as actor_id,
+              n.author_api_key_id::text as api_key_id, null::text as intake_source_id
+            from note n
+            where ${sql.ref(`n.${column}`)} = ${id} and ${notCreatedBy('note', 'n')}
+            union all`
+      // Регистрации — только у сделки и контакта: у организации и задачи их нет.
       const registrations =
-        type === 'organization'
+        type === 'organization' || type === 'task'
           ? sql``
           : sql`union all
             select r.created_at, null, null, r.intake_source_id::text
@@ -403,12 +423,9 @@ function attachedEdits(type: EntityType): UndoHandlerPart {
       const { rows } = await sql<EditRow>`
         select a.at, a.actor_id, a.api_key_id, a.intake_source_id
         from (
-          select n.created_at as at, n.author_id::text as actor_id,
-            n.author_api_key_id::text as api_key_id, null::text as intake_source_id
-          from note n
-          where ${sql.ref(`n.${column}`)} = ${id} and ${notCreatedBy('note', 'n')}
-          union all
-          select f.created_at, f.author_id::text, f.author_api_key_id::text, null
+          ${notes}
+          select f.created_at as at, f.author_id::text as actor_id,
+            f.author_api_key_id::text as api_key_id, null::text as intake_source_id
           from file f
           where ${sql.ref(`f.${column}`)} = ${id} and ${notCreatedBy('file', 'f')}
           ${registrations}
@@ -426,5 +443,5 @@ export const KEY_UNDO_PARTS: readonly UndoHandlerPart[] = [
   NOTE_UNDO_BASE,
   FILE_UNDO_BASE,
   DEAL_PRODUCT_UNDO_BASE,
-  ...ENTITY_TYPES.map(attachedEdits),
+  ...FILE_RECORD_TYPES.map(attachedEdits),
 ]
