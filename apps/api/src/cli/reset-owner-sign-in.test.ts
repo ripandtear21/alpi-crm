@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { sql } from 'kysely'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { MIN_PASSWORD_LENGTH } from '../auth/auth.ts'
 import { type ApiHarness, type SignedInUser, startApiHarness } from '../testing/api-harness.ts'
@@ -48,6 +49,12 @@ async function stateOf(userId: string) {
     twoFactor: await of('two_factor'),
     sessions: await of('session'),
     devices: await of('known_device'),
+    /** Входы, которые ждут код второго фактора. */
+    waiting: await h.owner
+      .selectFrom('verification')
+      .selectAll()
+      .where('value', '=', userId)
+      .execute(),
     journal: await h.owner
       .selectFrom('system_audit_log')
       .selectAll()
@@ -96,7 +103,11 @@ describe('reset-owner-sign-in', () => {
     const others = [await stateOf(second.id), await stateOf(manager.id)]
     const started = await signIn(owner.email, owner.password)
     expect(started.res.status).toBe(200)
-    const secrets = (await stateOf(owner.id)).twoFactor.map((row) => row.secret)
+    const before = await stateOf(owner.id)
+    // Есть что забывать: известный браузер, отметка начатого входа и сам этот вход, который ждёт код.
+    expect(before.devices.map((row) => row.account === 'pending').sort()).toEqual([false, true])
+    expect(before.waiting).toHaveLength(1)
+    const secrets = before.twoFactor.map((row) => row.secret)
 
     // Регистр email не важен.
     const { exit, asked, output, password } = await run([owner.email.toUpperCase(), '--confirm'])
@@ -109,7 +120,7 @@ describe('reset-owner-sign-in', () => {
       two_factor_enabled: false,
       must_change_password: true,
     })
-    expect(after).toMatchObject({ twoFactor: [], sessions: [], devices: [] })
+    expect(after).toMatchObject({ twoFactor: [], sessions: [], devices: [], waiting: [] })
     expect((await owner.api('GET', '/me')).status).toBe(401)
     const code = { body: { code: totp(owner.totpSecret) } }
     expect((await started.browser.api('POST', '/auth/two-factor/verify-totp', code)).status).toBe(
@@ -145,6 +156,32 @@ describe('reset-owner-sign-in', () => {
       expect(secret).toBeTruthy()
       expect(seen).not.toContain(secret)
     }
+  })
+
+  // Отметки, которые есть до сброса, стирает триггер базы на смену пароля (0064). Вход, который
+  // заканчивается одновременно со сбросом, добавляет свои позже — после пароля, до конца транзакции.
+  it('вход, успевший во время сброса: известный браузер, начатый вход и сессия тоже забыты', async () => {
+    const owner = await h.signIn('owner')
+    await sql`
+      create function late_sign_in() returns trigger language plpgsql as $$ begin
+        insert into known_device (id, user_id, account, seen_at)
+          values ('late-browser', old.user_id, 'browser', 1), ('late-start', old.user_id, 'pending', 1);
+        insert into session (id, token, user_id, expires_at)
+          values ('late-session', 'late-session', old.user_id, now() + interval '1 day');
+        return null;
+      end $$
+    `.execute(h.owner)
+    await sql`
+      create trigger late_sign_in after delete on two_factor
+        for each row execute function late_sign_in()
+    `.execute(h.owner)
+    try {
+      expect((await run([owner.email, '--confirm'])).exit).toBe(0)
+    } finally {
+      await sql`drop trigger late_sign_in on two_factor`.execute(h.owner)
+      await sql`drop function late_sign_in()`.execute(h.owner)
+    }
+    expect(await stateOf(owner.id)).toMatchObject({ sessions: [], devices: [], waiting: [] })
   })
 
   it('не владелец системы, незнакомый и заблокированный — код 1, ничего не меняется', async () => {

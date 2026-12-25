@@ -139,6 +139,48 @@ describe('страница «Особисті налаштування»', () =>
       expect(await screen.findByRole('button', { name: 'Змінити ім’я' })).toBeTruthy()
     })
 
+    it('у менеджера кнопки нет и когда права уже пришли', async () => {
+      const members = fakeMembersApi({ access: accessOf('manager') })
+      const access = vi.spyOn(members, 'access')
+      await renderProfile(undefined, { members })
+      await waitFor(() => expect(access).toHaveBeenCalled())
+      await act(async () => {
+        await Promise.all(access.mock.results.map((call) => call.value))
+      })
+      expect(within(screen.getByRole('main')).getByText('Власник')).toBeTruthy()
+      expect(screen.queryByRole('button', { name: 'Змінити ім’я' })).toBeNull()
+    })
+
+    it('имя из одних пробелов не сохранить', async () => {
+      const members = admin()
+      await renderProfile(undefined, { members })
+      const user = userEvent.setup()
+      await user.click(await screen.findByRole('button', { name: 'Змінити ім’я' }))
+      const dialog = within(screen.getByRole('dialog'))
+      const save = dialog.getByRole('button', { name: 'Зберегти' }) as HTMLButtonElement
+      const field = dialog.getByRole('textbox')
+      await user.clear(field)
+      await user.type(field, '   ')
+      expect(save.disabled).toBe(true)
+      await user.type(field, 'Ім’я')
+      expect(save.disabled).toBe(false)
+      expect(members.calls).toEqual([])
+    })
+
+    it('права администратора забрали, пока окно открыто, — отказ говорит об имени', async () => {
+      const members = admin()
+      members.failNextWith = 'ADMIN_ONLY'
+      await renderProfile(undefined, { members })
+      const user = userEvent.setup()
+      await user.click(await screen.findByRole('button', { name: 'Змінити ім’я' }))
+      const dialog = within(screen.getByRole('dialog'))
+      await user.type(dialog.getByRole('textbox'), ' 2')
+      await user.click(dialog.getByRole('button', { name: 'Зберегти' }))
+      expect((await dialog.findByRole('alert')).textContent).toBe(
+        'Змінити своє ім’я може лише адміністратор проєкту або власник системи.',
+      )
+    })
+
     it.each([
       [
         'uk',

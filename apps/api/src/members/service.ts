@@ -11,6 +11,7 @@ import {
   type RolesErrorCode,
 } from '@alpi/shared'
 import { APIError } from 'better-auth/api'
+import { hashPassword } from 'better-auth/crypto'
 import { type Kysely, sql } from 'kysely'
 import { type AuditEvent, audit } from '../audit/record.ts'
 import type { Auth } from '../auth/auth.ts'
@@ -679,21 +680,16 @@ async function deniedInOtherProjects(
   return denied
 }
 
-/** Новый временный пароль и его хэш — функцией Better Auth. */
-async function newTemporaryPassword(auth: Auth): Promise<{ value: string; hash: string }> {
-  const value = temporaryPassword()
-  return { value, hash: await (await auth.$context).password.hash(value) }
-}
-
 /**
- * Записывает учётной записи временный пароль (`password` — хэш) с must_change_password. Учётная
- * запись заблокирована вызывающим (lockAccount).
+ * Записывает учётной записи временный пароль с must_change_password; в базу идёт его хэш — функцией
+ * Better Auth, той же, что при входе. Учётная запись заблокирована вызывающим (lockAccount).
  */
 async function storeTemporaryPassword(
   db: Kysely<Database>,
   account: LockedAccount,
-  password: string,
+  temporary: string,
 ): Promise<void> {
+  const password = await hashPassword(temporary)
   if (account.hasPassword) {
     await db
       .updateTable('account')
@@ -733,7 +729,6 @@ async function storeTemporaryPassword(
  */
 export async function issueTemporaryPassword(
   ctx: MemberContext,
-  auth: Auth,
   userId: string,
 ): Promise<Outcome<{ member: MemberSummary; temporaryPassword: string }>> {
   // Сначала учётная запись: так две выдачи из разных проектов, блокировка синхронизацией и новое
@@ -754,8 +749,8 @@ export async function issueTemporaryPassword(
     return refuse(403, 'MEMBER_IN_OTHER_PROJECTS')
   }
 
-  const password = await newTemporaryPassword(auth)
-  await storeTemporaryPassword(ctx.db, account, password.hash)
+  const password = temporaryPassword()
+  await storeTemporaryPassword(ctx.db, account, password)
   // Пароля в журнале нет: только факт выдачи.
   await record(ctx, { action: 'member.password_issued', entity: { type: 'user', id: userId } })
   return ok({ member: await memberSummary(ctx.db, userId), temporaryPassword: password.value })
@@ -813,14 +808,16 @@ async function endSignIns(db: Kysely<Database>, userId: string): Promise<void> {
 
 /**
  * Прежние пароль, второй фактор, резервные коды, начатые входы и сессии учётной записи перестают
- * действовать; новый временный пароль (`password` — его хэш) она сменит при первом входе. Общая часть
- * сброса участнику и команды для владельца системы (cli/reset-owner-sign-in.ts). Учётная запись
- * заблокирована вызывающим (lockAccount).
+ * действовать; новый временный пароль `password` она сменит при первом входе. Общая часть сброса
+ * участнику и команды для владельца системы (cli/reset-owner-sign-in.ts). Учётная запись заблокирована
+ * вызывающим (lockAccount).
  *
  * Сессии удаляются дважды. Сначала — потому что смена пароля самим человеком держит их раньше строки
  * `account` (тот же порядок — без взаимной блокировки). В конце — потому что вход мог успеть создать
  * сессию по прежнему паролю. Вход и смену пароля, которые закончатся ещё позже, отклоняет
- * auth/sign-in-guard.ts.
+ * auth/sign-in-guard.ts. Так же с известными браузерами и начатыми входами: их отметки база стирает
+ * сама, когда меняется пароль (триггер forget_known_devices, миграция 0064), а появившиеся после этого —
+ * endSignIns.
  */
 export async function replaceSignIn(
   db: Kysely<Database>,
@@ -846,7 +843,6 @@ export async function replaceSignIn(
  */
 export async function resetSignIn(
   ctx: MemberContext,
-  auth: Auth,
   userId: string,
 ): Promise<Outcome<{ member: MemberSummary; temporaryPassword: string }>> {
   const locked = await lockForChange(ctx, userId, 'sign_in')
@@ -855,12 +851,12 @@ export async function resetSignIn(
   if (target.disabled) return refuse(409, 'MEMBER_DISABLED')
   if (account.banned) return refuse(409, 'MEMBER_BANNED')
 
-  const password = await newTemporaryPassword(auth)
-  await replaceSignIn(ctx.db, account, password.hash)
+  const password = temporaryPassword()
+  await replaceSignIn(ctx.db, account, password)
   // Пароля в журнале нет: только факт сброса.
   await record(ctx, { action: 'member.sign_in_reset', entity: { type: 'user', id: userId } })
   await notifyReset(ctx, userId)
-  return ok({ member: await memberSummary(ctx.db, userId), temporaryPassword: password.value })
+  return ok({ member: await memberSummary(ctx.db, userId), temporaryPassword: password })
 }
 
 /** Email учётной записи участника; null — такого участника в проекте нет. */

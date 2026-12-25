@@ -11,7 +11,6 @@ import { realpathSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { createDb, type Database } from '@alpi/db'
-import { hashPassword } from 'better-auth/crypto'
 import type { Kysely } from 'kysely'
 import { audit } from '../audit/record.ts'
 import { MIN_PASSWORD_LENGTH } from '../auth/auth.ts'
@@ -85,13 +84,12 @@ export async function runResetOwnerSignIn(args: string[], deps: ResetOwnerDeps):
     out.error(`Пароль короче ${MIN_PASSWORD_LENGTH} символов. Ничего не изменено.`)
     return 2
   }
-  const hash = await hashPassword(password)
   const failure = await db.transaction().execute(async (trx) => {
     const account = await lockAccount(trx, { email })
     // Пока вводили пароль, учётную запись могли изменить.
     const late = refusal(account, email)
     if (!account || late) return late
-    await replaceSignIn(trx, account, hash)
+    await replaceSignIn(trx, account, password)
     await audit.recordSystem(trx, {
       action: 'auth.owner_sign_in_reset',
       actorId: null,

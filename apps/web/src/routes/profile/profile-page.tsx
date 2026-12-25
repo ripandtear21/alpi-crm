@@ -25,6 +25,7 @@ import { Button } from '../../ui/button.tsx'
 import { Checkbox } from '../../ui/checkbox.tsx'
 import { Notice } from '../../ui/feedback.tsx'
 import { Field, Select } from '../../ui/field.tsx'
+import type { SessionUser } from '../auth/auth-api.ts'
 import { MemberProfileDialog } from '../settings/member-account.tsx'
 import type { MembersApi } from '../settings/members-api.ts'
 import { useApiErrorText } from '../settings/members-page.tsx'
@@ -40,12 +41,7 @@ import './profile.css'
 // ссылки на смену пароля и настройку 2FA. Изменение сохраняется сразу (`PUT /api/me/preferences`) и
 // применяется без перезагрузки; тема — в этом браузере (layout/theme.ts).
 
-export interface ProfileUser {
-  name: string
-  email: string
-  /** Роли вне проектов через запятую; `admin` — владелец системы. */
-  role?: string | null
-}
+export type ProfileUser = Pick<SessionUser, 'name' | 'email' | 'role'>
 
 /** Пример под форматами — дата, время и сумма из spec.md («Личные настройки: формат…»). */
 const EXAMPLE_DATE = '2026-12-04'
@@ -277,11 +273,12 @@ function OwnName({ user, members }: { user: ProfileUser; members: MembersApi }) 
         <MemberProfileDialog
           member={user}
           emailEditable={false}
-          errorText={(error) =>
-            error instanceof RolesApiError && error.code === 'MEMBER_IN_OTHER_PROJECTS'
-              ? t('account.otherProjects')
-              : errorText(error)
-          }
+          errorText={(error) => {
+            // Общие тексты этих отказов — о чужой учётной записи и о роли администратора.
+            const code = error instanceof RolesApiError ? error.code : ''
+            if (code === 'MEMBER_IN_OTHER_PROJECTS') return t('account.otherProjects')
+            return code === 'ADMIN_ONLY' ? t('account.adminOnly') : errorText(error)
+          }}
           onSave={async ({ name = '' }) => {
             await members.renameSelf(projectId, name)
             // Имя — в сессии (меню и эта страница) и в списках сотрудников всех экранов.

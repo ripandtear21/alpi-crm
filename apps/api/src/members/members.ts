@@ -221,7 +221,7 @@ export function membersRoutes({ auth }: MembersDeps) {
       // Временный пароль перенесённому из Pipedrive участнику без пароля (тикет
       // crm-pipedrive-sync/06) — только администратор, как и сброс входа (roles/guard.ts, (е)). Только сессия: без отметки apiKeyRoute ключ API получает 403.
       .post('/:userId/temporary-password', requirePermission('users_roles', 'edit'), async (c) => {
-        const outcome = await issueTemporaryPassword(memberContext(c), auth, c.req.param('userId'))
+        const outcome = await issueTemporaryPassword(memberContext(c), c.req.param('userId'))
         if (!outcome.ok) return fail(c, outcome.status, outcome.code)
         // Пароль — только в этом ответе; не кэшировать.
         c.header('cache-control', 'no-store')
@@ -232,7 +232,7 @@ export function membersRoutes({ auth }: MembersDeps) {
       .post('/:userId/reset-sign-in', requirePermission('users_roles', 'edit'), async (c) => {
         const refused = await refuseCode(c, auth, (await readBody(c))?.code)
         if (refused) return refused
-        const outcome = await resetSignIn(memberContext(c), auth, c.req.param('userId'))
+        const outcome = await resetSignIn(memberContext(c), c.req.param('userId'))
         if (!outcome.ok) return fail(c, outcome.status, outcome.code)
         c.header('cache-control', 'no-store')
         return c.json<CreatedMemberResponse>(outcome.value, 200)
