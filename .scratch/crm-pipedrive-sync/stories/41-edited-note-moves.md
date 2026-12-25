@@ -446,3 +446,24 @@ export async function restoreEdited(
 3. Почему удалённая в CRM строка товаров может появиться снова?
    - Ответ: её изменили в Pipedrive позже удаления, или прежнюю копию сделки с историей уже стёрла корзина.
    - Строки: `apps/api/src/pipedrive-sync/deal-products.ts:482-518`
+
+## 14. Что нашёл review и что осталось
+
+> VERIFIED
+>
+> Узкие перепроверки e5418f86 и 792a87b9: правленые записи и файлы переезжают со сделкой, удалённое человеком не возвращается, имена людей другого проекта скрыты; задача с результатом, которого нет в новом проекте, переезжает, и результат возвращается со сделкой.
+> Act on: none
+> CI: прогон 51666486323 на 792a87b9 — зелёный.
+>
+> Could not verify: удаление значения справочника одновременно с переездом задачи — проверено чтением
+> Consider: `apps/api/src/pipedrive-sync/tasks.ts:637` — результат, очищенный человеком в другом проекте, после возврата сделки может замениться прежним
+> Noted: при трёх и более проектах с Pipedrive код результата задачи может потеряться
+> Dismissed: none
+> Review depth: low — узкая перепроверка, scale 2026-12
+> Review tokens: not measured
+
+Code: `apps/api/src/pipedrive-sync/tasks.ts:637-637` · key lines: 637
+
+```ts
+  if (lost && !values.result && values.done_at && sameTime(new Date(values.done_at), lost.doneAt)) {
+```

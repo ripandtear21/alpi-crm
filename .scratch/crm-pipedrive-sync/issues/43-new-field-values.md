@@ -1,7 +1,8 @@
 # Значение нового поля Pipedrive не теряется между опросами
 
 Type: task
-Status: open 2026-12-24T21:20Z
+Status: done 2026-12-24T23:38Z
+PR: #523
 Blocked by: 41
 Source: находка при замере crm-pipedrive-sync/37 на полном объёме; решение управляющей сессии, не слова владельца
 
@@ -26,13 +27,18 @@ Source: находка при замере crm-pipedrive-sync/37 на полно
 
 - [ ] Тест: тайм-аут после чтения описаний, следующий проход пишет поле и значение; курсоры не сдвинуты, изменения не потеряны.
   - evidence: test-run pass · `pnpm vitest run late-fields.test.ts` exit 0, GitHub Actions 51670263557 · ci - · 593893a99154314f38df863b2f0356eedd36c38a
+  - evidence: review pass · PR #523 · - - · fc02eaafabb7bb1421aced7ea44eeea068759d3f
 - [ ] Тест: поле и вариант появились в Pipedrive между чтениями описаний, сделка с его значением получает его без новой правки; то же у контакта и организации.
   - evidence: test-run pass · `pnpm vitest run late-fields.test.ts` exit 0, GitHub Actions 51670263557 · ci - · 593893a99154314f38df863b2f0356eedd36c38a
+  - evidence: review pass · PR #523 · - - · fc02eaafabb7bb1421aced7ea44eeea068759d3f
 - [ ] Тест: намеренно не переносимое поле не добавляет запросов; повтор ничего не пишет.
   - evidence: test-run pass · `pnpm vitest run late-fields.test.ts` exit 0, GitHub Actions 51670263557 · ci - · 593893a99154314f38df863b2f0356eedd36c38a
+  - evidence: review pass · PR #523 · - - · fc02eaafabb7bb1421aced7ea44eeea068759d3f
 - [ ] Тест: более поздняя правка человека цела; результат задачи из пункта 5.
   - evidence: test-run pass · `pnpm vitest run late-fields.test.ts moved-back.test.ts` exit 0, GitHub Actions 51670263557 · ci - · 593893a99154314f38df863b2f0356eedd36c38a
+  - evidence: review pass · PR #523 · - - · fc02eaafabb7bb1421aced7ea44eeea068759d3f
 - [ ] `pnpm verify` зелёный (CI).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51671169642 · ci - · fc02eaafabb7bb1421aced7ea44eeea068759d3f
 
 Проверка: линза `correctness`.
 
