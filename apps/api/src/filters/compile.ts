@@ -136,9 +136,9 @@ const rowExists = (rows: RawBuilder<unknown>) => sql<SqlBool>`(exists (select 1 
 
 /**
  * Связанные записи сделки с условиями по своим полям: задачи и строки товаров (тикет 03),
- * регистрации и основной контакт (тикет crm-filters/16). Организация — набором (RECORD_EXISTS).
+ * регистрации (тикет crm-filters/16). Контакт и организация — в RECORD_EXISTS.
  */
-type Related = 'task' | 'product' | 'registration' | 'contact'
+type Related = 'task' | 'product' | 'registration'
 
 /** Строки связанной записи сделки строки `deal`: `from … where …` (дальше — `and …`). */
 const RELATED_ROWS: Record<Related, RawBuilder<unknown>> = {
@@ -152,20 +152,7 @@ const RELATED_ROWS: Record<Related, RawBuilder<unknown>> = {
   // Регистрации сделки — по индексу registration_deal_idx (project_id, deal_id); r — регистрация.
   registration: sql`from registration r
     where r.project_id = deal.project_id and r.deal_id = deal.id`,
-  // Основной контакт сделки не в корзине — под именем своей таблицы: условия по его полям — те же
-  // выражения, что у фильтра контактов (FIELD_SQL ниже).
-  contact: sql`from contact
-    where contact.project_id = deal.project_id and contact.id = deal.primary_contact_id
-      and contact.deleted_at is null`,
 }
-
-/**
- * Связанные записи, у которых «порожньо» — ни у одной записи нет значения, и сделка без записей
- * тоже (тикет crm-filters/16): «Форма — порожньо» у сделки без регистраций. Остальные операторы —
- * «есть запись, для которой верно». У задач и строк товаров «порожньо» — по-прежнему «есть запись
- * с пустым значением» (тикет 03); у организации сделки — relatedRecordCondition.
- */
-const EMPTY_WITHOUT_ROWS: ReadonlySet<Related> = new Set(['registration'])
 
 // ---- Задачи и товары контакта и организации (тикет crm-filters/22) ----------------------------
 //
@@ -243,11 +230,12 @@ function relatedExists(
 
 /**
  * «Порожньо» у поля связанной записи `via` — ни у одной записи нет значения (и записей нет): у
- * регистраций сделки (тикет 16) и у всех записей контакта и организации (тикет 22). У задач и строк
- * товаров сделки — «есть запись с пустым значением» (тикет 03).
+ * регистраций сделки (тикет 16: «Форма — порожньо» у сделки без регистраций) и у всех записей
+ * контакта и организации (тикет 22). У задач и строк товаров сделки — «есть запись с пустым
+ * значением» (тикет 03); у её контакта и организации — relatedRecordCondition.
  */
 function emptyWithoutRows(entity: ConditionEntity, via: Related): boolean {
-  return entity === 'contacts' || entity === 'organizations' || EMPTY_WITHOUT_ROWS.has(via)
+  return entity === 'contacts' || entity === 'organizations' || via === 'registration'
 }
 
 /**
@@ -864,7 +852,7 @@ const dealContactExists: RecordExists = (own, _scope, viewer) => sql<SqlBool>`(
   (deal.primary_contact_id in (
     select contact.id from contact
     where contact.deleted_at is null and contact.merged_into_id is null and ${own}) is true)
-  and (${dealShowsContactSql(viewer)} or ${dealContactInScopeSql(viewer)}))`
+  and ${dealContactInScopeSql(viewer)})`
 
 const RECORD_EXISTS: { [E in ConditionEntity]: Partial<Record<FieldEntity, RecordExists>> } = {
   deals: {
@@ -921,7 +909,9 @@ const RECORD_EXISTS: { [E in ConditionEntity]: Partial<Record<FieldEntity, Recor
  * строк которых база не знает, она может перебрать всеми парами.
  */
 const joinedDealContact: RecordExists = (own, scope) =>
-  sql<SqlBool>`exists (select 1 ${RELATED_ROWS.contact} and ${scope} and ${own})`
+  sql<SqlBool>`exists (select 1 from contact
+    where contact.project_id = deal.project_id and contact.id = deal.primary_contact_id
+      and contact.deleted_at is null and ${scope} and ${own})`
 
 /** Условие по контакту сделки, без которого строки в выдаче нет: в корне или во вложенных «і». */
 function firstRowsCondition(node: FilterNode): FilterCondition | undefined {
@@ -968,19 +958,16 @@ function contactScopeSql(viewer: FilterViewer): RawBuilder<SqlBool> {
 const contactsVisible = ({ tasks: role }: FilterViewer) =>
   role !== undefined && relatedRecordVisible(role.permissions, 'contact')
 
-/** Сделка сама открывает свой контакт тому, кто смотрит; без права смотреть контакты — нет. */
-function dealShowsContactSql(viewer: FilterViewer): RawBuilder<SqlBool> {
-  const role = viewer.tasks
-  if (!role || !contactsVisible(viewer)) return sql<SqlBool>`false`
-  return dealShowsPrimaryContact(role.permissions.scopes.contacts.read, role.viewer)
-}
-
-/** Основной контакт сделки, не в корзине и не слитый, — в охвате чтения контактов; права нет — нет. */
+/**
+ * Основной контакт сделки, не в корзине и не слитый, — в охвате чтения контактов: его открывает сама
+ * сделка или правила охвата. Без права смотреть контакты — нет.
+ */
 function dealContactInScopeSql(viewer: FilterViewer): RawBuilder<SqlBool> {
   const role = viewer.tasks
   if (!role || !contactsVisible(viewer)) return sql<SqlBool>`false`
-  const contact = sql.ref('deal.primary_contact_id')
-  return liveContactInScope(contact, role.permissions.scopes.contacts.read, role.viewer)
+  const { read } = role.permissions.scopes.contacts
+  return sql<SqlBool>`(${dealShowsPrimaryContact(read, role.viewer)}
+    or ${liveContactInScope(sql.ref('deal.primary_contact_id'), read, role.viewer)})`
 }
 
 /**

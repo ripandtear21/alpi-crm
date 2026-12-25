@@ -274,7 +274,7 @@ function lineRows(trx: Transaction<Database>, ids: readonly string[]) {
   return trx
     .selectFrom('deal_product')
     .select(['deal_product.id', 'deal_product.deal_id'])
-    .where('deal_product.id', 'in', [...ids])
+    .where(sql<boolean>`deal_product.id = any(${[...ids]}::uuid[])`)
 }
 
 /** Правка из запроса: время и автор — пользователь, ключ API или источник регистраций. */

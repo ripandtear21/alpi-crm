@@ -9,7 +9,7 @@ Kind: pr · Epic: crm-build · Ticket: 26 · PR: - · Language: ru
 
 ## 2. Охват контактов — одним набором
 
-Code: `apps/api/src/contacts/scope.ts:145-156` · key lines: 147, 152, 155
+Code: `apps/api/src/contacts/scope.ts:143-154` · key lines: 145, 150, 153
 ```ts
 function openContactIds(scope: Exclude<Scope, 'all'>, viewer: Viewer): RawBuilder<unknown> {
   const eb = expressionBuilder<Database, 'contact'>()
@@ -33,16 +33,16 @@ function openContactIds(scope: Exclude<Scope, 'all'>, viewer: Viewer): RawBuilde
 
 ## 3. Отбор сделок по контакту
 
-Code: `apps/api/src/filters/compile.ts:863-867` · key lines: 864, 867
+Code: `apps/api/src/filters/compile.ts:851-855` · key lines: 852, 855
 ```ts
 const dealContactExists: RecordExists = (own, _scope, viewer) => sql<SqlBool>`(
   (deal.primary_contact_id in (
     select contact.id from contact
     where contact.deleted_at is null and contact.merged_into_id is null and ${own}) is true)
-  and (${dealShowsContactSql(viewer)} or ${dealContactInScopeSql(viewer)}))`
+  and ${dealContactInScopeSql(viewer)})`
 ```
 
-- Что делает: контакт подходит по полям и виден. Чаще всего видимость решает сама сделка; остальные сверяются с набором.
+- Что делает: контакт подходит по полям и виден. Чаще всего видимость решает сама сделка, остальные контакты сверяются с набором: оба условия — в `dealContactInScopeSql`.
 - Почему здесь: через это условие идут все отборы сделок по имени, телефону и email — страница, счётчик, итог и выгрузка.
 - Без него: набор был бы готов, но отбор по-прежнему проверял бы контакт у каждой сделки.
 - Требование: [Что сделать, п. 7 и 10](../issues/26-speed-leftovers.md#что-сделать)
@@ -138,21 +138,23 @@ export function textCandidates(view: string, q: string, pattern: string, matches
 
 - Что делает: ищет подстроку и похожие слова двумя запросами и складывает найденное.
 - Почему здесь: через эту функцию кандидатов берут контакты, сделки и организации.
-- Без него: две цифры в шапке искались 0,44–0,51 с вместо 0,17–0,25: индекс две буквы не ищет, и похожесть считалась у каждой строки.
+- Без него: цифры «06» в шапке искались 0,84–0,88 с вместо 0,37–0,43 (95 %, EPYC 7763): индекс две буквы не ищет, и похожесть считалась у каждой строки.
 - Требование: [Что сделать, п. 13](../issues/26-speed-leftovers.md#что-сделать)
-- Риски и пробелы test-ов: две буквы в шапке не ускорились: у администратора 0,7 с при цели 0,5. Поиск всеми написаниями вместо ILIKE пробовали, выигрыша не было, код убран. `search/two-characters.test.ts` сверяет ответы API и проходит на прежнем коде тоже.
+- Риски и пробелы test-ов: две буквы в шапке и в окне сделки не ускорились, в main почти столько же: «ма» у администратора — 1,2 с в шапке при цели 0,5 и 1,3 с в окне сделки при цели 1. Поиск всеми написаниями вместо ILIKE пробовали, выигрыша не было, код убран. `search/two-characters.test.ts` сверяет ответы API и проходит на прежнем коде тоже.
 
 ## 8. День периода — готовой датой
 
-Code: `apps/api/src/tasks/list.ts:364-370` · key lines: 369, 370
+Code: `apps/api/src/tasks/list.ts:364-372` · key lines: 369, 372
 ```ts
     const start = query.period.endsWith('_week')
       ? sql`cast(date_trunc('week', ${today}) as date)`
       : today
     // День — готовой датой: внутри условия база его заранее не знает, ждёт треть всех задач и
     // выбирает долгий план (тикет crm-build/26). Считает его по-прежнему она, часами проекта.
-    const ready = await sql<{ day: string }>`select cast(${start} as text) as day`.execute(ctx.db)
-    const base = dateSql(ready.rows[0]?.day ?? '')
+    const { day } = await ctx.db
+      .selectNoFrom(sql<string>`cast(${start} as text)`.as('day'))
+      .executeTakeFirstOrThrow()
+    const base = dateSql(day)
 ```
 
 - Что делает: сначала спрашивает у базы понедельник или сегодняшний день, потом ставит его в запрос числом.
@@ -213,16 +215,18 @@ export async function lockDealChains(db: Kysely<Database>, ids: readonly string[
 - Почему здесь: блокировка сделок одна на слияние, откат и очистку; остальные запросы рядом тоже перешли на массив.
 - Без него: очистка больше 65 535 просроченных сделок упёрлась бы в предел параметров, а цепочки читались бы по одной.
 - Требование: [Что сделать, п. 20](../issues/26-speed-leftovers.md#что-сделать)
-- Риски и пробелы test-ов: названный в тикете запрос по контактам уже передавал массив с #488; тот же предел нашёлся рядом, у сделок и файлов. Тест берёт 66 000 записей каждого вида.
+- Риски и пробелы test-ов: названный в тикете запрос по контактам уже передавал массив с #488; тот же предел нашёлся рядом, у сделок, файлов и в отмене строк товаров. Тесты берут 66 000 записей каждого вида.
 
 ## 11. Тело без размера
 
-Code: `apps/api/src/app.ts:329-334` · key lines: 332, 333
+Code: `apps/api/src/app.ts:329-336` · key lines: 334, 335
 ```ts
         // Увеличенный предел — только телу с объявленным размером: размер сверяется по заголовку, и
         // без входа такое тело не читается. Тело без размера предел читает целиком, до проверки
         // входа, поэтому ему — обычный (тикет crm-build/26).
-        if (c.req.header('content-length') === undefined || c.req.header('transfer-encoding')) {
+        // `has`, как у самого bodyLimit: пустой заголовок — тоже заголовок.
+        const { headers } = c.req.raw
+        if (!headers.has('content-length') || headers.has('transfer-encoding')) {
           return usualBody(c, next)
         }
 ```

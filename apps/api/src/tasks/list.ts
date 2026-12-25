@@ -366,8 +366,10 @@ export async function listTasks(
       : today
     // День — готовой датой: внутри условия база его заранее не знает, ждёт треть всех задач и
     // выбирает долгий план (тикет crm-build/26). Считает его по-прежнему она, часами проекта.
-    const ready = await sql<{ day: string }>`select cast(${start} as text) as day`.execute(ctx.db)
-    const base = dateSql(ready.rows[0]?.day ?? '')
+    const { day } = await ctx.db
+      .selectNoFrom(sql<string>`cast(${start} as text)`.as('day'))
+      .executeTakeFirstOrThrow()
+    const base = dateSql(day)
     rows = rows
       .where(sql<boolean>`task.end_date >= ${base} + ${from}::int`)
       .where(sql<boolean>`task.start_date <= ${base} + ${to}::int`)

@@ -181,6 +181,27 @@ describe('список сделок и поиск: охват контактов
       )
       const found = await read<DealsPage>(`${LIST}&filter=${filter}`)
       expect(idsOf(found.data), op).toEqual(idsOf(expected))
+      // Вместе с сортировкой по контакту, по одной сделке на странице: курсор не теряет и не
+      // повторяет сделок, в том числе двух с одним контактом.
+      const byContact = [...expected].sort(byName).map((d) => d.id)
+      // Вторая страница есть у каждой роли человека; ключу открыта только общая очередь.
+      if (!key && op === 'not_contains') expect(byContact.length).toBeGreaterThan(1)
+      for (const [direction, order] of [
+        ['asc', byContact],
+        ['desc', [...byContact].reverse()],
+      ] as const) {
+        const seen: string[] = []
+        let cursor = ''
+        do {
+          const page = await read<DealsPage>(
+            `/v1/deals?status=any&archived=any&limit=1&filter=${filter}&sort=contact:${direction}${cursor}`,
+          )
+          seen.push(...page.data.map((d) => d.id))
+          cursor =
+            page.next_cursor === null ? '' : `&cursor=${encodeURIComponent(page.next_cursor)}`
+        } while (cursor !== '' && seen.length <= order.length)
+        expect(seen, `${op}, ${direction}`).toEqual(order)
+      }
       if (key) continue
       const { count } = await read<{ count: number }>(
         `/v1/deals/count?status=any&archived=any&filter=${filter}`,

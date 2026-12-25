@@ -169,7 +169,7 @@ describe('длинные заметки', () => {
       const size = 200 * 1024
       const chunk = new TextEncoder().encode('x'.repeat(10 * 1024))
       for (const path of ['/v1/deals', notes, '/v1/tasks', '/v1/bulk-jobs']) {
-        const send = async (declared: boolean) => {
+        const send = async (headers: Record<string, string>) => {
           let read = 0
           const body = new ReadableStream<Uint8Array>({
             pull(controller) {
@@ -180,21 +180,27 @@ describe('длинные заметки', () => {
           })
           const res = await h.app.request(path, {
             method: 'POST',
-            headers: {
-              'content-type': 'application/json',
-              ...(declared ? { 'content-length': String(size) } : {}),
-            },
+            headers: { 'content-type': 'application/json', ...headers },
             body,
             duplex: 'half',
           } as RequestInit)
           return { res, read }
         }
-        const unknown = await send(false)
-        expect(unknown.res.status, path).toBe(413)
-        expect(await problemOf(unknown.res), path).toEqual({ code: 'PAYLOAD_TOO_LARGE' })
-        expect(unknown.read, path).toBeLessThan(size)
+        const length = { 'content-length': String(size) }
+        // С Transfer-Encoding, и пустым тоже, размер из Content-Length не в счёт.
+        for (const headers of [
+          {},
+          { ...length, 'transfer-encoding': 'chunked' },
+          { ...length, 'transfer-encoding': '' },
+        ]) {
+          const unknown = await send(headers)
+          const label = `${path} ${JSON.stringify(headers)}`
+          expect(unknown.res.status, label).toBe(413)
+          expect(await problemOf(unknown.res), label).toEqual({ code: 'PAYLOAD_TOO_LARGE' })
+          expect(unknown.read, label).toBeLessThan(size)
+        }
         // Размер объявлен — отказ во входе, тело не читается (одна порция — буфер потока).
-        const declared = await send(true)
+        const declared = await send(length)
         expect(declared.res.status, path).toBe(401)
         expect(declared.read, path).toBeLessThanOrEqual(chunk.length)
       }
