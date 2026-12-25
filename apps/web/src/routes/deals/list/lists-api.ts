@@ -12,6 +12,10 @@ import type {
   ProjectAccess,
 } from '@alpi/shared'
 import { CUSTOM_FIELD_VIAS, readPage } from '@alpi/shared'
+import {
+  type SavedPhone,
+  savedPrimaryPhone,
+} from '../../../components/contact-form/contacts-api.ts'
 import type { DealFill } from '../../../components/custom-fields/system-fields-form.tsx'
 import {
   createFilterMenuApi,
@@ -334,13 +338,16 @@ export interface ListsApi {
     /** Один на открытую форму обязательных полей (components/custom-fields/fill-attempt.ts). */
     idempotencyKey?: string,
   ): Promise<DealWarnings>
-  /** Правка поля основного контакта или организации сделки из ячейки списка (тикет 17). */
+  /**
+   * Правка поля основного контакта или организации сделки из ячейки списка (тикет 17). Ответ —
+   * записанный телефон и у кого он ещё есть (тикет crm-deals/33); правили не телефон — null.
+   */
   updateRelated(
     projectId: string,
     record: 'contact' | 'organization',
     id: string,
     change: RelatedCellChange,
-  ): Promise<void>
+  ): Promise<SavedPhone | null>
   /** `idempotencyKey` — один на попытку: повтор с ним второй операции не запускает. */
   startBulk(projectId: string, input: BulkStart, idempotencyKey: string): Promise<BulkJob>
   bulkJob(projectId: string, id: string): Promise<BulkJob>
@@ -578,7 +585,8 @@ export function createListsApi(fetchImpl: typeof fetch = (...args) => fetch(...a
         if (change.phone !== undefined) body.phones = replaceFirst(contact.phones, change.phone)
         if (change.email !== undefined) body.emails = replaceFirst(contact.emails, change.email)
       }
-      await request(projectId, 'PUT', path, body)
+      const res = await request(projectId, 'PUT', path, body)
+      return body.phones === undefined ? null : savedPrimaryPhone(await res.json())
     },
     startBulk: (projectId, input, idempotencyKey) =>
       json(projectId, 'POST', '/bulk-jobs', input, undefined, idempotencyKey),
