@@ -2,7 +2,6 @@ import { isDeepStrictEqual } from 'node:util'
 import type { ContactTable, Database } from '@alpi/db'
 import {
   type CustomFieldErrorCode,
-  can,
   formatPhone,
   isCalendarDay,
   isListValueCode,
@@ -934,14 +933,13 @@ async function withStoredKeys(
 /**
  * Поля контакта `id` из формы обязательных полей сделки (тикеты crm-fields/11 и 12, deals/deals.ts):
  * `fields` — как в PATCH контакта, телефон и email дописываются к имеющимся. Право «контакты:
- * изменять» проверяется здесь: маршрут сделки его не требует.
+ * изменять» проверяет вызывающий — до чтения записей сделки; охват изменения — здесь.
  */
 export async function fillContactFields(
   ctx: ContactContext,
   id: string,
   fields: Record<string, unknown>,
 ): Promise<Result<null>> {
-  if (!can(ctx.permissions, 'contacts', 'edit')) return refuse(403, 'PERMISSION_DENIED')
   const input = parseInput(fields, false)
   if (!input.ok) return input
   const updated = await updateContact(ctx, id, input.value, { append: true })

@@ -691,17 +691,54 @@ describe('требования этапа к меткам, участникам,
         custom: [],
         hiddenStages: Array.from({ length: 5 }, () => at.stages[1]),
       })
-      // `fill` прав не прибавляет, и ответ не говорит, есть ли у сделки запись.
-      for (const fill of [
-        { contactJobTitle: 'Директорка' },
-        { organizationAddress: 'вул. Тестова, 4' },
-      ]) {
-        const forced = await toStage(id, at.stages[1], fill, user)
-        const nothing = await toStage(other, from.stages[1], fill, user)
-        expect(forced.status).toBe(403)
-        expect(nothing.status).toBe(403)
-      }
       expect(await stageOf(id)).toBe(at.stages[0])
+    })
+
+    it('`fill` прав не прибавляет, и отказ один: записи нет, она пуста или заполнена, значение годится или нет', async () => {
+      const blind = await member((permissions) => {
+        permissions.actions.contacts = []
+        permissions.actions.organizations = []
+      })
+      const reader = await member((permissions) => {
+        without(permissions.actions.contacts, 'edit')
+        without(permissions.actions.organizations, 'edit')
+      })
+      const at = await place()
+      const custom = (field: OwnField) => ({ custom: { [field.code]: 'так' } })
+      const deals = [
+        await deal(at),
+        await deal(at, {
+          primary_contact_id: await contact(),
+          organization_id: await organization(),
+        }),
+        await deal(at, {
+          primary_contact_id: await contact({ jobTitle: 'Директорка', ...custom(ofContact) }),
+          organization_id: await organization({
+            address: 'вул. Тестова, 4',
+            ...custom(ofOrganization),
+          }),
+        }),
+      ]
+      for (const who of [blind, reader]) {
+        for (const fill of [
+          { contactJobTitle: 'Директорка' },
+          { contactPhone: 'немає цифр' },
+          { contactBirthday: '2026-02-31' },
+          { contactCustom: { [ofContact.code]: 'так' } },
+          { contactCustom: { [ofContact.code]: 5 } },
+          { organizationAddress: 'вул. Тестова, 4' },
+          { organizationOwnerId: randomUUID() },
+          { organizationCustom: { [ofOrganization.code]: 'так' } },
+          { organizationCustom: { nemaie: 'так' } },
+        ]) {
+          for (const id of deals) {
+            const res = await toStage(id, at.stages[1], fill, who)
+            const body = problemFields(await json(res, 403), 403)
+            expect(body, JSON.stringify(fill)).toEqual({ code: 'PERMISSION_DENIED' })
+            expect(await stageOf(id)).toBe(at.stages[0])
+          }
+        }
+      }
     })
 
     it('контакт вне охвата чтения: его поля — числом, поля организации — с названием', async () => {
@@ -755,9 +792,15 @@ describe('требования этапа к меткам, участникам,
       )
       const unknown = await toStage(id, at.stages[1], { contactCustom: { nemaie: 'x' } }, hidden)
       expect(named.status).toBe(unknown.status)
-      expect((await named.json()) as Json).toMatchObject({
-        code: ((await unknown.json()) as Json).code,
+      const answer = await named.text()
+      expect(answer).toBe((await unknown.text()).replaceAll('nemaie', ofContact.code))
+      // И то же самое, когда у контакта в нём как раз это значение.
+      const known = await deal(at, {
+        primary_contact_id: await contact({ custom: { [ofContact.code]: 'x' } }),
       })
+      const guessed = { contactCustom: { [ofContact.code]: 'x' } }
+      const same = await toStage(known, at.stages[1], guessed, hidden)
+      expect([same.status, await same.text()]).toEqual([named.status, answer])
 
       const reader = await member((permissions) => {
         without(permissions.actions.contacts, 'edit')

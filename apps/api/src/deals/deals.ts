@@ -1589,6 +1589,14 @@ async function fillRecords(
   if (contact || organization) {
     const deal = UUID.test(id) ? await findDeal(ctx, id, scope) : undefined
     if (!deal || deal.deleted_at !== null) return ok({})
+    // Права — раньше записей сделки: иначе по коду отказа видно, есть ли у неё контакт и организация и
+    // что в них. Право изменять без права смотреть роли не дают (parseRolePermissions).
+    if (
+      (contact && !can(permissions, 'contacts', 'edit')) ||
+      (organization && !can(permissions, 'organizations', 'edit'))
+    ) {
+      return refuse(403, 'PERMISSION_DENIED')
+    }
     if (contact) {
       const contactId = fields.primaryContactId ?? deal.primary_contact_id
       if (contactId === null) return noRecord(contact, RECORD_FILL.contact)
@@ -1607,12 +1615,7 @@ async function fillRecords(
     }
     if (organization) {
       const organizationId = fields.organizationId ?? deal.organization_id
-      if (organizationId === null) {
-        // Есть ли у сделки организация, без права их смотреть ответ не говорит.
-        return can(permissions, 'organizations', 'view')
-          ? noRecord(organization, RECORD_FILL.organization)
-          : refuse(403, 'PERMISSION_DENIED')
-      }
+      if (organizationId === null) return noRecord(organization, RECORD_FILL.organization)
       const written = await fillOrganizationFields(
         { ...ctx, ip: null },
         organizationId,
