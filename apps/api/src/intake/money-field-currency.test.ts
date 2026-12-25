@@ -11,6 +11,7 @@ import {
   type RegistrationAccepted,
   type RolePermissions,
 } from '@alpi/shared'
+import { sql } from 'kysely'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import type { DealView } from '../deals/store.ts'
 import {
@@ -140,6 +141,19 @@ describe('валюта своего денежного поля источник
     const reasons = journal.data[0]?.fieldIssues.map((issue) => issue.reason)
     expect(answer.warnings).toEqual(reasons?.length === 0 ? [] : ['DEAL_FIELDS_SKIPPED'])
     return { custom: deal.custom, reasons }
+  }
+
+  /** Ждёт, пока запрос API не встанет на блокировку: иначе порядок блокировок не доказан. */
+  async function waitForLock(): Promise<void> {
+    for (let i = 0; i < 250; i++) {
+      const { rows } = await sql<{ n: number }>`
+        select count(*)::int as n from pg_stat_activity
+        where wait_event_type = 'Lock' and datname = current_database()
+      `.execute(h.owner)
+      if ((rows[0]?.n ?? 0) > 0) return
+      await new Promise((resolve) => setTimeout(resolve, 20))
+    }
+    throw new Error('запрос не встал на блокировку')
   }
 
   async function memberWith(change: (permissions: RolePermissions) => void) {
@@ -326,6 +340,43 @@ describe('валюта своего денежного поля источник
       const field = await createField()
       await createSource([{ key: 'fee', fieldId: field.id, currency: 'HUF' }])
       await refused(await call('DELETE', '/currencies/HUF'), 409, { code: 'CURRENCY_IN_USE' })
+    })
+
+    it('плохих валют несколько — отвечает первая по порядку строк, а не по коду', async () => {
+      const field = await createField()
+      const mapping = (currency: string) => ({ key: currency, fieldId: field.id, currency })
+      const { source } = await createSource()
+      await archive('CZK')
+      await refused(await setFields(source, [mapping('XXX'), mapping('CZK')]), 400, INVALID)
+      await refused(await setFields(source, [mapping('CZK'), mapping('AAA')]), 422, ARCHIVED)
+      await archive('CZK', false)
+    })
+
+    it('валюты блокируются по коду, как у архива и удаления, а не по порядку строк', async () => {
+      const [first, second] = [await createField(), await createField()]
+      const mappings = (key: string) => [
+        { key: `${key}1`, fieldId: first.id, currency: 'UAH' },
+        { key: `${key}2`, fieldId: second.id, currency: 'EUR' },
+      ]
+      const row = (code: string) =>
+        sql`select from project_currency where project_id = ${project}::uuid and code = ${code}`
+      let { source } = await createSource()
+      // Сначала валюты выбирают, потом правят ключи тех же полей: тогда их строки берёт внешний ключ.
+      for (const key of ['a', 'b']) {
+        const { answer } = await h.owner.transaction().execute(async (trx) => {
+          await sql`${row('EUR')} for update`.execute(trx)
+          const pending = { answer: setFields(source, mappings(key)) }
+          await waitForLock()
+          // Запрос ждёт EUR, а UAH ещё не взял. Взял бы — архив, который держит EUR, ждал бы его.
+          await sql`${row('UAH')} for update nowait`.execute(trx)
+          return pending
+        })
+        source = await json<IntakeSourceSummary>(await answer)
+      }
+      expect(source.fields).toMatchObject([
+        { key: 'b1', currency: 'UAH' },
+        { key: 'b2', currency: 'EUR' },
+      ])
     })
   })
 

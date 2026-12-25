@@ -240,7 +240,7 @@ function moneyOf(text: string, unnamed: string, currencies: ProjectCurrencies): 
 /** Деньги объектом: `{ "amount": 100 }` без валюты получает `unnamed`; та пуста — остаётся как есть. */
 function moneyObject(value: unknown, unnamed: string): unknown {
   if (unnamed === '' || typeof value !== 'object' || value === null) return value
-  if (Array.isArray(value) || !('amount' in value)) return value
+  if (!('amount' in value)) return value
   const { currency } = value as { currency?: unknown }
   return isBlank(currency) ? { ...value, currency: unnamed } : value
 }

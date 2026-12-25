@@ -17,6 +17,7 @@ import {
   MAX_INTAKE_SOURCE_FIELDS,
   MAX_INTAKE_SOURCE_NAME_LENGTH,
   mapsIntakeTarget,
+  type ProjectCurrencies,
   parseRegistration,
   type RolePermissions,
 } from '@alpi/shared'
@@ -34,7 +35,7 @@ import {
   requiredText,
   UUID,
 } from '../contacts/http.ts'
-import { checkCurrency } from '../currencies/store.ts'
+import { projectCurrencies } from '../currencies/store.ts'
 import { pipelineInAccess } from '../deals/scope.ts'
 import { groupVisible } from '../fields/access.ts'
 import { omitFromIdempotentReplay } from '../http/idempotency.ts'
@@ -414,17 +415,24 @@ async function checkFields(
   const replaced = before
     .filter((f) => !kept.includes(f.id))
     .map((f) => `${f.target ?? f.field?.id} ${f.currency}`)
+  // Список блокируется целиком и по коду, как у архива и удаления (currencies.ts): по одной валюте в
+  // порядке строк запрос и архив ждали бы друг друга. Прежние валюты — тоже: при записи строки внешний
+  // ключ возьмёт и их.
+  const currencies: ProjectCurrencies = input.some((item) => 'currency' in item && item.currency)
+    ? await projectCurrencies(db, { lock: true })
+    : new Map()
+  // Плохих валют несколько — отвечает первая по порядку строк.
   for (const item of input) {
-    if (!('currency' in item)) continue
+    if (!('currency' in item) || !item.currency) continue
     const to = 'target' in item ? item.target : item.fieldId
     const same = replaced.indexOf(`${to} ${item.currency}`)
     if (same !== -1) {
       replaced.splice(same, 1)
       continue
     }
-    const problem = await checkCurrency(db, item.currency)
-    if (problem === 'unknown') return invalid('fields')
-    if (problem === 'archived') return refuse(422, 'CURRENCY_ARCHIVED')
+    const listed = currencies.get(item.currency)
+    if (!listed) return invalid('fields')
+    if (listed.archived) return refuse(422, 'CURRENCY_ARCHIVED')
   }
   const fieldIds = input.flatMap((item) => ('fieldId' in item ? [item.fieldId] : []))
   const fields =
@@ -486,17 +494,8 @@ async function saveFields(
     }
     const field =
       'target' in item
-        ? {
-            field_id: null,
-            field_type: null,
-            target: item.target,
-            currency: item.target === 'amount' ? item.currency : null,
-          }
-        : {
-            field_id: item.fieldId,
-            field_type: types.get(item.fieldId) ?? '',
-            currency: item.currency ?? null,
-          }
+        ? { field_id: null, field_type: null, target: item.target }
+        : { field_id: item.fieldId, field_type: types.get(item.fieldId) ?? '' }
     await db
       .insertInto('intake_source_field')
       .values({
@@ -505,6 +504,7 @@ async function saveFields(
         position,
         key: item.key,
         ...field,
+        currency: 'currency' in item ? (item.currency ?? null) : null,
       })
       .execute()
   }
