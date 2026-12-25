@@ -29,6 +29,8 @@ import { fakeProjectsApi } from '../../components/project-switcher/fake-projects
 import { fakeTasksApi } from '../../components/task-form/fake-tasks-api.ts'
 import { TasksApiProvider } from '../../components/task-form/tasks-api-context.tsx'
 import { fakeTimelineApi } from '../../components/timeline/fake-timeline-api.ts'
+import { fakeValueListsApi } from '../../components/value-lists/fake-value-lists-api.ts'
+import { ValueListsApiProvider } from '../../components/value-lists/value-lists-api.tsx'
 import { createI18n, type Language } from '../../i18n/index.ts'
 import { createAppRouter } from '../../router.tsx'
 import { typeFast } from '../../test/typing.ts'
@@ -80,7 +82,9 @@ async function openDialog({
         <TasksApiProvider api={fakeTasksApi()}>
           <DealLabelsApiProvider api={labels}>
             <ContactsApiProvider api={contacts}>
-              <RouterProvider router={router} />
+              <ValueListsApiProvider api={fakeValueListsApi()}>
+                <RouterProvider router={router} />
+              </ValueListsApiProvider>
             </ContactsApiProvider>
           </DealLabelsApiProvider>
         </TasksApiProvider>
@@ -1387,5 +1391,288 @@ describe('«Показати всі поля» (тикет crm-deals/31)', { tim
     expect(await axeViolations(form)).toEqual([])
     fireEvent.click(within(form).getByRole('button', { name: 'Убрать Курс' }))
     expect(within(form).queryByRole('group', { name: 'Строка «Курс»' })).toBeNull()
+  })
+
+  // Тикет crm-deals/34.
+  describe('анкета нового контакта и участники', () => {
+    const SECOND = '00000000-0000-4000-9400-000000000003'
+    const MARKO = '00000000-0000-4000-9400-000000000002'
+
+    /** Кроме Марко — «Олена Приклад». */
+    function apiWithPeople(): FakeDealsApi {
+      const api = fakeDealsApi()
+      api.contacts.push({
+        id: SECOND,
+        firstName: 'Олена',
+        lastName: 'Приклад',
+        phones: [],
+        organizationId: null,
+      })
+      return api
+    }
+    const personSearch = (form: HTMLElement) =>
+      within(form).getByRole('combobox', { name: 'Знайти контакт' }) as HTMLInputElement
+    async function addPerson(form: HTMLElement, text: string, role?: string) {
+      set(personSearch(form), text)
+      fireEvent.mouseDown(await within(form).findByRole('option', { name: new RegExp(text) }))
+      const row = await within(form).findByRole('group', { name: new RegExp(`^Роль: ${text}`) })
+      const field = within(row).getByLabelText('Роль') as HTMLInputElement
+      if (role !== undefined) set(field, role)
+      return field
+    }
+    const newContact = (form: HTMLElement) => {
+      fireEvent.click(within(form).getByRole('button', { name: 'Новий контакт' }))
+      set(within(form).getByRole('textbox', { name: "Ім'я" }), 'Ірина')
+    }
+
+    it('должность, день рождения, язык и участники уходят одним запросом, в том числе свёрнутые', async () => {
+      const { api, form } = await openDialog({ api: apiWithPeople() })
+      await within(form).findByRole('button', { name: 'Показати всі поля' })
+      expect(within(form).queryByLabelText('Посада')).toBeNull()
+      expect(within(form).queryByRole('combobox', { name: 'Знайти контакт' })).toBeNull()
+      more(form)
+      // Контакт ещё не новый — анкеты нет, участники есть.
+      expect(within(form).queryByLabelText('Посада')).toBeNull()
+      newContact(form)
+      set(within(form).getByLabelText('Посада'), ' Директорка ')
+      set(within(form).getByLabelText('День народження'), '1990-05-17')
+      await within(form).findByRole('option', { name: 'Російська' })
+      set(within(form).getByLabelText('Мова спілкування'), 'ru')
+      await addPerson(form, 'Олена', ' Бухгалтер ')
+      expect(personSearch(form).value).toBe('')
+      await addPerson(form, 'Марко')
+      less(form)
+      submit()
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+      expect(api.calls.filter((call) => call.action === 'create')).toHaveLength(1)
+      expect(sent(api)).toMatchObject({
+        contact: {
+          firstName: 'Ірина',
+          jobTitle: 'Директорка',
+          birthday: '1990-05-17',
+          language: 'ru',
+        },
+      })
+      expect((sent(api) as { participants: unknown }).participants).toEqual([
+        { contactId: SECOND, role: 'Бухгалтер' },
+        { contactId: MARKO },
+      ])
+    })
+
+    it('пустая анкета и никого в участниках — этих полей в запросе нет', async () => {
+      const { api, form } = await openDialog()
+      await within(form).findByRole('button', { name: 'Показати всі поля' })
+      more(form)
+      newContact(form)
+      submit()
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+      expect(sent(api)).not.toHaveProperty('participants')
+      expect((sent(api) as { contact: object }).contact).toEqual({
+        firstName: 'Ірина',
+        lastName: null,
+        phones: [],
+      })
+    })
+
+    it('введена только должность — это новый контакт: без имени сделка молча его не теряет', async () => {
+      const { api, form } = await openDialog()
+      fireEvent.click(within(form).getByRole('button', { name: 'Новий контакт' }))
+      more(form)
+      set(within(form).getByLabelText('Назва'), 'Без імені')
+      for (const [label, value] of [
+        ['Посада', 'Директорка'],
+        ['День народження', '1990-05-17'],
+      ] as const) {
+        set(within(form).getByLabelText(label), value)
+        submit()
+        expect(within(form).getByRole('alert').textContent).toMatch(/ім.я/i)
+        expect(sent(api)).toBeUndefined()
+        set(within(form).getByLabelText(label), '')
+      }
+    })
+
+    it('неверный день рождения — ошибка у поля, введённое на месте, после правки сделка создаётся', async () => {
+      const { api, form } = await openDialog({ api: apiWithPeople() })
+      await within(form).findByRole('button', { name: 'Показати всі поля' })
+      more(form)
+      newContact(form)
+      set(within(form).getByLabelText('Посада'), 'Директорка')
+      set(within(form).getByLabelText('День народження'), '0026-05-17')
+      await addPerson(form, 'Олена', 'Платник')
+      less(form)
+      submit()
+      const birthday = (await within(form).findByLabelText('День народження')) as HTMLInputElement
+      expect(birthday.value).toBe('0026-05-17')
+      const note = () => document.getElementById(birthday.getAttribute('aria-describedby') ?? '')
+      expect(note()?.textContent).toBe('Рік має бути від 1800 до 2999.')
+      await waitFor(() => expect(document.activeElement).toBe(birthday))
+      expect((within(form).getByLabelText('Посада') as HTMLInputElement).value).toBe('Директорка')
+      expect((within(form).getByLabelText('Роль') as HTMLInputElement).value).toBe('Платник')
+      expect(sent(api)).toBeUndefined()
+
+      set(birthday, '1990-05-17')
+      expect(note()).toBeNull()
+      submit()
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+      expect(sent(api)).toMatchObject({ contact: { birthday: '1990-05-17' } })
+    })
+
+    it.each([
+      [
+        'День народження',
+        new DealsApiError(400, 'INVALID_CONTACT', { path: 'birthday' }),
+        'Перевірте поле «день народження».',
+      ],
+      [
+        'Посада',
+        new DealsApiError(400, 'INVALID_CONTACT', { path: 'jobTitle' }),
+        'Перевірте поле «посада».',
+      ],
+      [
+        'Мова спілкування',
+        new DealsApiError(422, 'CONTACT_LANGUAGE_ARCHIVED', { path: 'language' }),
+        'Ця мова в архіві — оберіть іншу.',
+      ],
+    ])('отказ API по полю «%s» — у него, блок раскрывается', async (label, failure, text) => {
+      const { api, form } = await openDialog()
+      newContact(form)
+      api.failNext = failure
+      submit()
+      const field = await within(form).findByLabelText(label)
+      await waitFor(() => expect(field.getAttribute('aria-invalid')).toBe('true'))
+      expect(
+        document.getElementById(field.getAttribute('aria-describedby') ?? '')?.textContent,
+      ).toBe(text)
+    })
+
+    it('основной контакт и уже выбранный не предлагаются; участника убирают до сохранения', async () => {
+      const { api, form } = await openDialog({ api: apiWithPeople() })
+      await chooseMarko(form)
+      more(form)
+      set(personSearch(form), 'Мар')
+      expect(await within(form).findByText('Нічого не знайдено.')).toBeTruthy()
+      await addPerson(form, 'Олена')
+      set(personSearch(form), 'Оле')
+      expect(await within(form).findByText('Нічого не знайдено.')).toBeTruthy()
+      set(personSearch(form), '')
+      fireEvent.click(within(form).getByRole('button', { name: 'Прибрати Олена Приклад' }))
+      expect(within(form).queryByRole('group', { name: /^Роль:/ })).toBeNull()
+      submit()
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+      expect(sent(api)).not.toHaveProperty('participants')
+    })
+
+    it('основным выбрали того, кто уже участник, — ошибка у него, запрос не уходит', async () => {
+      const { api, form } = await openDialog({ api: apiWithPeople() })
+      await within(form).findByRole('button', { name: 'Показати всі поля' })
+      more(form)
+      await addPerson(form, 'Олена')
+      const marko = await addPerson(form, 'Марко')
+      less(form)
+      await chooseMarko(form)
+      submit()
+      expect(marko.isConnected).toBe(false)
+      const row = await within(form).findByRole('group', { name: 'Роль: Марко Вигаданий' })
+      const field = within(row).getByLabelText('Роль')
+      expect(field.getAttribute('aria-invalid')).toBe('true')
+      expect(
+        document.getElementById(field.getAttribute('aria-describedby') ?? '')?.textContent,
+      ).toBe('Це основний контакт угоди.')
+      await waitFor(() => expect(document.activeElement).toBe(field))
+      expect(sent(api)).toBeUndefined()
+
+      fireEvent.click(within(form).getByRole('button', { name: 'Прибрати Марко Вигаданий' }))
+      submit()
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+      expect(sent(api)).toMatchObject({ contactId: MARKO, participants: [{ contactId: SECOND }] })
+    })
+
+    it('отказ API по участнику — у его строки; введённое остаётся', async () => {
+      const { api, form } = await openDialog({ api: apiWithPeople() })
+      await within(form).findByRole('button', { name: 'Показати всі поля' })
+      more(form)
+      set(within(form).getByLabelText('Назва'), 'З учасниками')
+      await addPerson(form, 'Олена')
+      await addPerson(form, 'Марко', 'Платник')
+      less(form)
+      api.failNext = new DealsApiError(404, 'CONTACT_NOT_FOUND', {
+        path: 'participants.1.contactId',
+      })
+      submit()
+      const row = await within(form).findByRole('group', { name: 'Роль: Марко Вигаданий' })
+      const field = within(row).getByLabelText('Роль') as HTMLInputElement
+      expect(field.value).toBe('Платник')
+      expect(
+        within(form)
+          .getAllByRole('alert')
+          .map((alert) => alert.textContent),
+      ).toEqual(['Контакт не знайдено.'])
+      expect(field.getAttribute('aria-invalid')).toBe('true')
+      expect((within(form).getByLabelText('Назва') as HTMLInputElement).value).toBe('З учасниками')
+      fireEvent.click(within(form).getByRole('button', { name: 'Прибрати Марко Вигаданий' }))
+      expect(within(form).queryByRole('alert')).toBeNull()
+      submit()
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    })
+
+    it.each([
+      ['uk', 'Показати всі поля', 'Показати менше полів', 'Знайти контакт', 'Назва', 'Оберіть'],
+      [
+        'ru',
+        'Показать все поля',
+        'Показать меньше полей',
+        'Найти контакт',
+        'Заголовок',
+        'Выберите',
+      ],
+    ] as const)(
+      'участник набран, но не выбран: сделка не создаётся, подсказка — у поля (%s)',
+      async (language, open, close, find, title, hint) => {
+        const { api, form } = await openDialog({ language })
+        fireEvent.click(await within(form).findByRole('button', { name: open }))
+        set(within(form).getByLabelText(title), 'З учасником')
+        set(within(form).getByRole('combobox', { name: find }), 'Мар')
+        fireEvent.click(within(form).getByRole('button', { name: close }))
+        fireEvent.submit(form)
+        const picker = (await within(form).findByRole('combobox', {
+          name: find,
+        })) as HTMLInputElement
+        expect(picker.value).toBe('Мар')
+        expect(picker.getAttribute('aria-invalid')).toBe('true')
+        const note = document.getElementById(picker.getAttribute('aria-describedby') ?? '')
+        expect(note?.textContent).toContain(hint)
+        expect(sent(api)).toBeUndefined()
+        set(picker, '')
+        expect(picker.getAttribute('aria-invalid')).toBeNull()
+        fireEvent.submit(form)
+        await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+        expect(sent(api)).not.toHaveProperty('participants')
+      },
+    )
+
+    it('без права менять сделки участников нет, анкета контакта есть', async () => {
+      const api = fakeDealsApi()
+      api.me.permissions.actions.deals = ['view', 'create']
+      const { form } = await openDialog({ api })
+      await within(form).findByRole('button', { name: /^Мітки / })
+      fireEvent.click(within(form).getByRole('button', { name: 'Новий контакт' }))
+      more(form)
+      expect(within(form).getByLabelText('Посада')).toBeTruthy()
+      expect(within(form).queryByRole('combobox', { name: 'Знайти контакт' })).toBeNull()
+    })
+
+    it('нарушений axe нет: анкета, участник, его ошибка', async () => {
+      const { api, form } = await openDialog({ api: apiWithPeople() })
+      newContact(form)
+      more(form)
+      await within(form).findByRole('option', { name: 'Українська' })
+      await addPerson(form, 'Олена')
+      api.failNext = new DealsApiError(403, 'PERMISSION_DENIED', {
+        path: 'participants.0.contactId',
+      })
+      submit()
+      expect((await within(form).findByRole('alert')).textContent).toBe('Немає права на цю дію.')
+      expect(await axeViolations(form)).toEqual([])
+    })
   })
 })
