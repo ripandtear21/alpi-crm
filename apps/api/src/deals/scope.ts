@@ -88,7 +88,8 @@ export async function closedDealIds(
   const rows = await db
     .selectFrom('deal')
     .select('id')
-    .where('id', 'in', asked)
+    // Массивом: параметров в запросе не больше 65 535, а у массовой операции сделок бывает больше.
+    .where(sql<SqlBool>`id = any(${asked}::uuid[])`)
     .where(sql<SqlBool>`not ${pipelineInAccess(sql.ref('pipeline_id'), access)}`)
     .execute()
   return new Set(rows.map((row) => row.id))

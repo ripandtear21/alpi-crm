@@ -2,11 +2,30 @@ import { type Database, withProject } from '@alpi/db'
 import { type Kysely, sql } from 'kysely'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import type { ContactSearchPage } from '../contacts/contacts.ts'
+import { likePattern } from '../contacts/http.ts'
 import { hiddenAmong, liveContacts, withPhoneKey, withPhoneTail } from '../contacts/phones.ts'
 import { contactScopePredicate } from '../contacts/scope.ts'
 import { type ApiHarness, type SignedInUser, startApiHarness } from '../testing/api-harness.ts'
-import { contactsQuery, parseMatch } from './match.ts'
-import { dealsOfContactsQuery, parseQuery, type SearchResponse } from './search.ts'
+import {
+  type ContactMatch,
+  candidates,
+  contactCandidates,
+  contactsQuery,
+  matchingAmong,
+  parseMatch,
+  rankedRows,
+  setSimilarityThreshold,
+  textCandidates,
+  textMatch,
+} from './match.ts'
+import {
+  dealsByNameQuery,
+  dealsOfContactsQuery,
+  nearestDealsByNameQuery,
+  parseQuery,
+  type SearchQuery,
+  type SearchResponse,
+} from './search.ts'
 
 // Поиск по телефону на 150 тысячах контактов (тикет crm-deals/18): быстрый поиск,
 // `GET /v1/contacts?phone=` и поиск клиента в окнах (тикет crm-deals/19) берут номера из индексов — и под row-level security роли приложения, и с
@@ -187,6 +206,112 @@ describe('поиск по телефону на 150 тыс. контактов',
     120_000,
   )
 
+  // Тикет crm-build/26: слово «Контакт» есть у каждого из 150 тысяч контактов.
+  it('слово, которое есть у всех: первые записи — те же, что у полного поиска, и без него', async () => {
+    const creator = { userId: admin.id, teamUserIds: [], pipelines: 'all' as const }
+    const match = parseMatch('Контакт') as ContactMatch & { kind: 'text' }
+    const query = parseQuery('Контакт') as SearchQuery & { kind: 'text' }
+    await withProject(h.appDb, project, async (trx) => {
+      for (const scope of ['all', 'own'] as const) {
+        const scopes = { deals: scope, contacts: scope }
+        await setSimilarityThreshold(trx, 1)
+        const people = () =>
+          contactsQuery(trx, match, scope, creator, 'similar', undefined, true).execute()
+        const deals = async () =>
+          (await nearestDealsByNameQuery(trx, 'Контакт', scopes, creator).execute(trx)).rows
+        const nearPeople = await people()
+        const nearDeals = await deals()
+        expect(nearPeople).toHaveLength(11)
+        expect(nearDeals).toHaveLength(11)
+        expect(await contactsQuery(trx, match, scope, creator, 'similar').execute()).toEqual(
+          nearPeople,
+        )
+        expect(await dealsByNameQuery(trx, query, scopes, creator, 'similar').execute()).toEqual(
+          nearDeals,
+        )
+        // Полный поиск не понадобился: он сравнивает имена всех контактов проекта.
+        const found = await rankedRows<{ id: string }>(
+          trx,
+          () => ({ execute: () => Promise.reject(new Error('полный поиск')) }),
+          undefined,
+          undefined,
+          { match, find: people },
+        )
+        expect(found).toEqual(nearPeople)
+      }
+      // Чужие контакты не находятся и здесь, даже если сделки видны все.
+      const scopes = { deals: 'all', contacts: 'own' } as const
+      const hidden = nearestDealsByNameQuery(trx, 'Контакт', scopes, viewer())
+      expect((await hidden.execute(trx)).rows).toEqual([])
+      expect(
+        await contactsQuery(trx, match, 'own', viewer(), 'similar', undefined, true).execute(),
+      ).toEqual([])
+    })
+  }, 120_000)
+
+  it('слово, которое есть у всех: «Дублі» сравнивают имена только у своих групп, итог тот же', async () => {
+    await withProject(h.appDb, project, async (trx) => {
+      const some = await trx.selectFrom('contact').select('id').orderBy('id').limit(300).execute()
+      const ids = some.map((row) => row.id)
+      for (const [q, all] of [
+        ['Контакт', true],
+        // Есть у контактов, чей номер начинается с единицы, — примерно у двух из пяти.
+        ['т 1', false],
+      ] as const) {
+        const match = parseMatch(q)
+        await setSimilarityThreshold(trx, 0.4)
+        const usual = await trx
+          .selectFrom('contact')
+          .select('id')
+          .where('id', 'in', ids)
+          .where('id', 'in', contactCandidates(match))
+          .execute()
+        expect([...(await matchingAmong(trx, match, ids))].sort()).toEqual(
+          usual.map((row) => row.id).sort(),
+        )
+        expect(usual.length).toBeGreaterThan(75)
+        expect(usual.length === ids.length).toBe(all)
+      }
+    })
+  }, 120_000)
+
+  // У запроса из двух знаков подстрока и похожие слова ищутся порознь (тикет crm-build/26).
+  it('два знака: кандидаты — те же, что по прежнему условию', async () => {
+    // \u212A — знак кельвина: строчная у него тоже «k». Подстроку из середины слова находит только
+    // первая половина запроса: начало слова нашли бы и похожие слова.
+    const odd = [
+      ...'ЇЖак|їжак|50% знижки|а_б|а\\б|Ґанок|ґАНОК|\u212Aim|Kim'.split('|'),
+      ..."ЗаЇзд|Соломія|СОЛОМІЯ|МАР’ЯНА|Мар’яна|Мар'яна|Erika|ERIKA|Eri\u212Aa".split('|'),
+    ]
+    await h.owner
+      .insertInto('contact')
+      .values(odd.map((first_name) => ({ project_id: project, first_name })))
+      .execute()
+    await withProject(h.appDb, project, async (trx) => {
+      await setSimilarityThreshold(trx, 0.4)
+      const ids = async (from: ReturnType<typeof candidates>) =>
+        (await sql<{ id: string }>`select id from ${from} found order by id`.execute(trx)).rows
+      const counts: Record<string, number> = {}
+      for (const q of 'їж|ЇЖ|ко|Ко|ґа|0%|% |а_|_б|а\\|99|ki|аї|АЇ|мІ|р’|’Я|ik|IK'.split('|')) {
+        const pattern = likePattern(q)
+        const usual = await ids(candidates('contact_search', textMatch(q, pattern, 'all')))
+        const found = await ids(textCandidates('contact_search', q, pattern, 'all'))
+        // Равенство — без вывода 150 тысяч строк.
+        const same = JSON.stringify(found) === JSON.stringify(usual)
+        expect(same, `«${q}»: ${found.length} и ${usual.length}`).toBe(true)
+        counts[q] = found.length
+      }
+      expect(counts).toMatchObject({ їж: 2, ЇЖ: 2, ґа: 2, '0%': 1 })
+      expect(counts).toMatchObject({ аї: 1, АЇ: 1, мІ: 2, 'р’': 2, ik: 3, IK: 3 })
+      expect(counts.ко).toBeGreaterThan(0)
+    })
+    await h.owner
+      .deleteFrom('contact')
+      .where('project_id', '=', project)
+      .where('first_name', 'in', odd)
+      .execute()
+  }, 120_000)
+
   it('частый запрос: свой клиент далеко в списке находится полным поиском, чужие — нет', async () => {
     const { id } = await h.owner
       .updateTable('contact')
@@ -203,6 +328,13 @@ describe('поиск по телефону на 150 тыс. контактов',
     expect(await res.json()).toMatchObject([{ id }])
     const deals = await manager.api('GET', '/v1/search?deals_by_contact=true&q=380', { project })
     expect(((await deals.json()) as SearchResponse).deals.items).toEqual([])
+    // Слово, которое есть у всех, — так же: полным поиском, и только свой.
+    const word = encodeURIComponent('Контакт')
+    const named = await manager.api('GET', `/v1/contacts?q=${word}`, { project })
+    expect(await named.json()).toMatchObject([{ id }])
+    const header = await manager.api('GET', `/v1/search?q=${word}`, { project })
+    const { contacts } = (await header.json()) as SearchResponse
+    expect(contacts).toEqual({ items: [expect.objectContaining({ id })], hasMore: false })
   }, 120_000)
 
   it('общий номер у тысяч контактов: ответ ограничен страницей, у чужих — только их наличие', async () => {

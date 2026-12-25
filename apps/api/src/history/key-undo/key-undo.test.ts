@@ -36,6 +36,7 @@ import {
   previewKeyUndo,
   startKeyUndo,
 } from './key-undo.ts'
+import { DEAL_PRODUCT_UNDO_BASE } from './parts.ts'
 
 // Откат изменений ключа API за период (тикет crm-history/05) через маршруты
 // `/v1/api-keys/:id/undo/preview` и `/v1/api-keys/:id/undo`, исполнитель массовых операций и
@@ -1935,6 +1936,17 @@ describe('откат изменений ключа API за период', () =>
         .executeTakeFirst()
       expect(row).toEqual({ id: line })
     }
+
+    it('строк товаров больше предела параметров запроса (65535) — запрос проходит, строка найдена', async () => {
+      const [dealId] = await seedDeals(1)
+      const refs = await keyAttachments(await newKey(), dealId ?? '')
+      const line = refs.find((ref) => ref.entityType === 'deal_product')?.entityId ?? ''
+      const ids = [line, ...Array.from({ length: 66_000 }, () => randomUUID())]
+      const found = await withProject(h.appDb, projectA, async (trx) =>
+        DEAL_PRODUCT_UNDO_BASE.states?.(trx, ids, { lock: false }),
+      )
+      expect([...(found ?? [])]).toEqual([[line, { kind: 'live' }]])
+    }, 60_000)
 
     it('вне права и охвата того, кто откатывает, — пропуск NO_PERMISSION; администратору — в корзину и удалить', async () => {
       const key = await newKey()
