@@ -26,6 +26,7 @@ import {
 import {
   DEAL_LABEL_LIMIT,
   DEAL_PRODUCT_ENTITY,
+  DEAL_REJECTED,
   DEAL_REJECTED_ISSUES,
   newIssues,
   PARTICIPANT_ENTITY,
@@ -114,7 +115,7 @@ export const NO_ROUTE = 'NO_ROUTE'
 /**
  * Проблемы сделки в проекте: закрываются, когда сделка записана, удалена или слита. Проблемы меток
  * (тикет 24) — тоже: запись меток после записи сделки (labels.ts) открывает их снова, если нужно.
- * Отказ триггера (этап удалён, причина проигрыша в архиве — тикет 21) — тоже.
+ * Отказ базы (этап удалён, причина проигрыша в архиве — тикет 21; остальное — тикет 48) — тоже.
  */
 const DEAL_ISSUE_CODES = [
   UNKNOWN_CURRENCY,
@@ -1006,20 +1007,24 @@ export async function upsertDeal(ctx: DealSyncContext, raw: unknown): Promise<De
   // Проблемы прохода — с версией этой записи (тикет 16): старая версия не закроет проблему более
   // новой, заблокированной здесь или в другом проекте.
   const issues = newIssues(pd.updatedAt)
-  // Отказ триггера (этап удалён, причина проигрыша в архиве) — проблема в проекте маршрута
-  // (тикет 21); записанная копия её закрывает (resolveRejected в writeDeal).
+  // Отказ базы (этап удалён, причина проигрыша в архиве — тикет 21; остальное — DEAL_REJECTED) —
+  // проблема в проекте маршрута; записанная копия её закрывает (resolveRejected в writeDeal).
   const rejectedKey = {
     entity: ENTITY,
     pipedriveId: pd.pipedriveId,
     projectId,
     version: pd.updatedAt,
   }
-  const { current, ...write } = await withRejectedIssue(ctx.db, rejectedKey, () =>
-    withSyncProject(ctx.db, projectId, (trx) =>
-      withIssues(trx, issues, () =>
-        writeDeal(trx, ctx, projectId, pd, raw, issues, leaving, movedMark),
+  const { current, ...write } = await withRejectedIssue(
+    ctx.db,
+    rejectedKey,
+    () =>
+      withSyncProject(ctx.db, projectId, (trx) =>
+        withIssues(trx, issues, () =>
+          writeDeal(trx, ctx, projectId, pd, raw, issues, leaving, movedMark),
+        ),
       ),
-    ),
+    DEAL_REJECTED,
   )
   const writes: DealWrite[] = [{ projectId, ...write }]
   if (!current) return writes

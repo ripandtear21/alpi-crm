@@ -146,8 +146,12 @@
       "STAGE_DELETED": "Відкрита угода на видаленому етапі",
       "LOST_REASON_ARCHIVED": "Причина програшу в архіві CRM",
       "PRODUCT_ARCHIVED": "Товар в архіві CRM",
+      "DEAL_REJECTED": "CRM не прийняла дані угоди",
       "FIELD_TYPE_CHANGED": "Тип поля змінено в Pipedrive",
       "FIELD_DELETED": "Поле видалено в Pipedrive",
+      "FIELD_RULE_CONFLICT": "Поле не оновлено: правило обов'язковості в CRM не дає змінити воронки, де його видно",
+      "FIELD_PURGED": "Поле остаточно видалено в CRM, а в Pipedrive залишилося",
+      "FIELD_REJECTED": "CRM не прийняла назву, варіанти або значення поля",
       "INCOMPLETE_LIST": "Pipedrive віддав не весь список",
       "NO_DISK_SPACE": "Нічній звірці не вистачило місця на диску",
       "CRM_RECORDS_LEFT": "Угода пішла в інший проєкт, а створене в CRM залишилося"

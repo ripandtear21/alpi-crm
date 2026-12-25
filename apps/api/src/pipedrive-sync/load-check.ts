@@ -22,9 +22,8 @@ import {
   recordId,
 } from './entities.ts'
 import { tableGroup } from './field-groups.ts'
-import { filledFieldKeys, isPurchaseField, UNMAPPED_FIELD } from './fields.ts'
-import { PARTICIPANT_ENTITY, PENDING_LINK, REJECTED_ISSUES } from './issues.ts'
-import { LABEL_FIELD_KEY } from './labels.ts'
+import { filledFieldKeys, isPurchaseField, LABEL_FIELD_KEY, UNMAPPED_FIELD } from './fields.ts'
+import { DEAL_REJECTED, PARTICIPANT_ENTITY, PENDING_LINK, REJECTED_ISSUES } from './issues.ts'
 import { leadCustomFields } from './leads.ts'
 import { PIPEDRIVE_SOURCE, type PipedriveEntityType } from './links.ts'
 import { NOTE_TEXT_INVALID } from './notes.ts'
@@ -150,6 +149,9 @@ export const REASONS: Record<string, Reason> = {
   [REJECTED_ISSUES.DL001]: rejected('этап удалён: перенесите сделку на живой этап'),
   [REJECTED_ISSUES.DL002]: rejected('верните причину проигрыша из архива CRM'),
   [REJECTED_ISSUES.DP001]: rejected('верните товар из архива CRM'),
+  [DEAL_REJECTED]: rejected(
+    'CRM не приняла данные сделки: код ошибки — в итоге той загрузки или в журнале `api`',
+  ),
   PIPELINE_CODE_TAKEN: rejected('код воронки в проекте занят: задайте другой (route set)'),
   [PIPELINE_MISSING]: rejected('сначала должна записаться её воронка'),
   [NO_PRODUCT_LINES]: reason(
@@ -832,7 +834,9 @@ export async function checkLists(
       if (found.ids.length < MAX_IDS) found.ids.push(id)
     }
     const result = state.results.get(entity)
-    const failed = new Set(result?.failed.map((f) => String(f.id)))
+    // Отказ справочнику меток сделок — под ключом `label`; такой же ключ у поля меток контактов не о нём.
+    const failures = list === 'person_labels' ? [] : (result?.failed ?? [])
+    const failed = new Set(failures.map((f) => String(f.id)))
     const verdictOf = await judge(list)
     const waits = (id: string) =>
       has(RECORDS, list) && issues.get(`${RECORDS[list].issue}:${id}`)?.has(PENDING_LINK) === true
@@ -850,8 +854,10 @@ export async function checkLists(
         continue
       }
       seen.add(key)
-      // Ошибка строки товара — под номером её сделки.
-      const failedId = list === 'deal_products' ? String(raw.deal_id) : id
+      // Ошибка строки товара — под номером её сделки; справочника меток — под одним ключом, а поле
+      // меток Pipedrive называет и `label`, и `label_ids` (LABEL_FIELD_CODES, labels.ts).
+      const recordKey = list === 'deal_labels' ? LABEL_FIELD_KEY : id
+      const failedId = list === 'deal_products' ? String(raw.deal_id) : recordKey
       const verdict = failed.has(failedId) ? 'failed' : await verdictOf(raw, id)
       if (typeof verdict === 'object') {
         out.skipped[verdict.skipped] = (out.skipped[verdict.skipped] ?? 0) + 1

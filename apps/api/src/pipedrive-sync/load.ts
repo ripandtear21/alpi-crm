@@ -39,6 +39,7 @@ import {
   emptyResult,
   entityDef,
   fetchParticipants,
+  fieldFailures,
   idField,
   isNotFound,
   LOAD_ENTITIES,
@@ -55,7 +56,7 @@ import {
   type WritePlace,
 } from './entities.ts'
 import { FIELD_ENTITY_NAMES, PIPEDRIVE_FIELD_GROUP } from './field-groups.ts'
-import { closeFilledFields, syncFieldPipelines } from './fields.ts'
+import { closeFilledFields, failedFieldKeys, syncFieldPipelines } from './fields.ts'
 import { DAILY_TOKENS } from './history.ts'
 import { PENDING_LINK } from './issues.ts'
 import { type LoadArchive, loadArchive } from './load-archive.ts'
@@ -1318,7 +1319,11 @@ async function relink(
     }
     if (fetched || interrupted) {
       for (const name of ['dictionary', 'field'] as const) {
-        if (entities.has(name)) await entityDef(name).write(ctx)
+        if (!entities.has(name)) continue
+        // Пишется всё заново, поэтому отказы этой записи заменяют прежние. В состояние они лягут с
+        // первой же записью ниже (writeAgain): оборвётся раньше — поля пишутся ещё раз.
+        const { failed } = await entityDef(name).write(ctx)
+        progress.results.set(name, { ...(progress.results.get(name) ?? emptyResult()), failed })
       }
     }
     const known: IdSets = new Map(fetched || interrupted ? redo : [])
@@ -1665,7 +1670,20 @@ export async function runLoad(options: LoadOptions): Promise<LoadResult> {
   // Есть ли у поля значения в проекте, видно только теперь: сделки и лиды записаны.
   if ((['field', 'deal', 'lead'] as const).some((name) => written.has(name))) {
     const dealFields = [...(await ctx.fields('deal')).values()]
-    for (const id of ids) await syncFieldPipelines(db, id, dealFields)
+    for (const id of ids) {
+      const refused = fieldFailures(await syncFieldPipelines(db, id, dealFields))
+      if (refused.length === 0) continue
+      const result = results.get('field') ?? emptyResult()
+      results.set('field', { ...result, failed: [...result.failed, ...refused] })
+    }
+  }
+  // Поле, которому база отказала до обрыва загрузки, с тех пор мог записать опрос: его проблема закрыта.
+  const fields = results.get('field')
+  if (fields && fields.failed.length > 0) {
+    const still = new Set<string>()
+    for (const id of ids) for (const key of await failedFieldKeys(db, id)) still.add(key)
+    const failed = fields.failed.filter((f) => still.has(String(f.id)))
+    results.set('field', { ...fields, failed })
   }
 
   // Итог — только из сохранённого: состояние читается из базы, списки сверяются с базой.
