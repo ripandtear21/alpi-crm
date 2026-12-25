@@ -2,7 +2,8 @@ import type { CreatedMemberResponse, MemberListEntry } from '@alpi/shared'
 import type { Context } from 'hono'
 import { Hono } from 'hono'
 import type { Auth } from '../auth/auth.ts'
-import { type PermissionsEnv, requirePermission } from '../middleware/permissions.ts'
+import { problem } from '../http/problem.ts'
+import { type PermissionsEnv, requestAccess, requirePermission } from '../middleware/permissions.ts'
 import { PROJECT_TEAMS, resolveViewer } from '../roles/scope.ts'
 import {
   addExistingMember,
@@ -21,6 +22,7 @@ import {
   normalizeEmail,
   normalizeName,
   type Outcome,
+  renameSelf,
   resetSignIn,
   setAcceptsNewDeals,
   setMemberTeam,
@@ -29,7 +31,8 @@ import {
 import { memberRecords, runningTransfers } from './transfer-records.ts'
 
 // Участники проекта (тикет crm-foundation/06): маршруты `/members`, все — в контексте проекта
-// (после projectContext) и под правом «пользователи и роли» на соответствующее действие.
+// (после projectContext) и под правом «пользователи и роли» на соответствующее действие; своё имя
+// (`/members/me`) — без этого права: его проверяет renameSelf.
 // Изменения делает service.ts; здесь — разбор запроса и ответ.
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -233,6 +236,16 @@ export function membersRoutes({ auth }: MembersDeps) {
         if (!outcome.ok) return fail(c, outcome.status, outcome.code)
         c.header('cache-control', 'no-store')
         return c.json<CreatedMemberResponse>(outcome.value, 200)
+      })
+      // Своё имя (тикет crm-build/37): { name }. Только сессия.
+      .patch('/me', async (c) => {
+        if (!(await requestAccess(c))) return problem(c, 403, 'PERMISSION_DENIED')
+        const body = await readBody(c)
+        // Свой email — это вход: его меняет другой администратор.
+        if (body?.email !== undefined) return fail(c, 403, 'OWN_ACCOUNT')
+        const name = normalizeName(body?.name)
+        if (!name) return invalid(c, 'name')
+        return respond(c, await renameSelf(memberContext(c), name))
       })
       // Имя и email (тикет crm-build/31): { name?, email?, code? }; код нужен для нового email.
       .patch('/:userId', requirePermission('users_roles', 'edit'), async (c) => {
