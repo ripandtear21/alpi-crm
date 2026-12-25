@@ -34,6 +34,11 @@
   white-space: pre-line;
 }
 
+/* «Показати повністю» на своей строке стоит вровень с текстом. */
+.unaccepted__row .ui-button--quiet {
+  padding-inline: 0;
+}
+
 .unaccepted__hint,
 .unaccepted__about,
 .unaccepted__reason {
