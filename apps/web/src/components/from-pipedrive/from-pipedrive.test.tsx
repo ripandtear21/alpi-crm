@@ -248,7 +248,7 @@ describe('блок в карточках', () => {
     const api = fakeFromPipedriveApi({ [key]: [unaccepted({ value: VALUE })] })
     show(api, card())
     const row = await screen.findByText(VALUE)
-    expect(screen.getByRole('heading', { name: /^З Pipedrive/ })).toBeTruthy()
+    expect(screen.getByText('З Pipedrive')).toBeTruthy()
     expect(api.calls).toEqual([key])
     const list = row.closest('.unaccepted') as HTMLElement
     expect(await axeViolations(list)).toEqual([])

@@ -11,6 +11,8 @@ import { computerDay } from '../../test/project-clock.ts'
 import { settle } from '../../test/settle.ts'
 import { typePart, typeWhole } from '../date-input/type-date.ts'
 import { axeViolations } from '../filter-menu/axe.ts'
+import { fakeFromPipedriveApi } from '../from-pipedrive/fake-from-pipedrive-api.ts'
+import { FromPipedriveApiProvider } from '../from-pipedrive/from-pipedrive-api.tsx'
 import {
   fakeValueListsApi,
   listValue,
@@ -644,13 +646,15 @@ describe('Окно задачи', () => {
       <I18nextProvider i18n={createI18n('uk')}>
         <QueryClientProvider client={client}>
           <TasksApiProvider api={api}>
-            <TaskDialog
-              open
-              onClose={() => closed.push(1)}
-              projectId="project-1"
-              currentUserId={ids.me}
-              taskId={taskId}
-            />
+            <FromPipedriveApiProvider api={fakeFromPipedriveApi()}>
+              <TaskDialog
+                open
+                onClose={() => closed.push(1)}
+                projectId="project-1"
+                currentUserId={ids.me}
+                taskId={taskId}
+              />
+            </FromPipedriveApiProvider>
           </TasksApiProvider>
         </QueryClientProvider>
       </I18nextProvider>,
