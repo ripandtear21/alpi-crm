@@ -22,6 +22,7 @@ import {
   MAX_QUERY_LENGTH,
   MIN_QUERY_LENGTH,
   NEAREST_ROWS,
+  type NearestSearch,
   nearestRows,
   parseMatch,
   rankedRows,
@@ -271,6 +272,34 @@ export function dealsByNameQuery(
     .limit(GROUP_SIZE + 1)
 }
 
+/**
+ * То же, что dealsByNameQuery при пороге похожести 1, но только среди первых NEAREST_ROWS сделок
+ * охвата в порядке выдачи: слово, которое есть почти у каждого контакта (rankedRows, match.ts;
+ * тикет crm-build/26). Номера Pipedrive здесь нет: такую сделку порядок ставит первой.
+ */
+export function nearestDealsByNameQuery(
+  db: Kysely<Database>,
+  q: string,
+  scopes: { deals: Scope; contacts: Scope },
+  viewer: Viewer,
+) {
+  const people = db
+    .selectFrom('contact')
+    .select('id')
+    .where('id', 'in', sql<string>`(select primary_contact_id from nearest)`)
+    .where('deleted_at', 'is', null)
+    .where((eb) => contactScopePredicate(eb, scopes.contacts, viewer))
+    .where(sql<boolean>`${q} <% (${CONTACT_NAME})`)
+  return sql<DealRow>`with nearest as materialized (
+      select ${sql.join(DEAL_COLUMNS.map((column) => sql.ref(column)))} from deal
+      where deleted_at is null and merged_into_id is null
+        and ${dealInScope(dealColumns(), scopes.deals, viewer)}
+      order by title, id limit ${NEAREST_ROWS}
+    )
+    select * from nearest where ${q} <% title or primary_contact_id in ${people}
+    order by title, id limit ${GROUP_SIZE + 1}`
+}
+
 /** Основные контакты сделок с номерами и email: только в охвате чтения `scope`. */
 async function contactsOfDeals(
   db: Kysely<Database>,
@@ -334,7 +363,10 @@ async function search(
 
   // Запросы идут по очереди: у транзакции проекта одно соединение.
   const dealScopes = { deals: deals.read, contacts: seesContacts ? contacts.read : null }
-  const rankedDeals = (build: (matches: TextMatches) => { execute(): Promise<DealRow[]> }) =>
+  const rankedDeals = (
+    build: (matches: TextMatches) => { execute(): Promise<DealRow[]> },
+    nearest?: NearestSearch<DealRow>,
+  ) =>
     rankedRows(
       db,
       build,
@@ -342,6 +374,7 @@ async function search(
       viewer.pipelines === 'all'
         ? undefined
         : () => visibleDeals(db, query, dealScopes, viewer, { byContact: dealsByContact }),
+      nearest,
     )
   const findDeals = () => {
     if (!dealsByContact) {
@@ -350,7 +383,19 @@ async function search(
         : []
     }
     return query.kind === 'text'
-      ? rankedDeals((matches) => dealsByNameQuery(db, query, dealScopes, viewer, matches))
+      ? rankedDeals(
+          (matches) => dealsByNameQuery(db, query, dealScopes, viewer, matches),
+          seesContacts && query.pipedriveId === null
+            ? {
+                match: query,
+                find: async () => {
+                  const scopes = { deals: deals.read, contacts: contacts.read }
+                  return (await nearestDealsByNameQuery(db, query.q, scopes, viewer).execute(db))
+                    .rows
+                },
+              }
+            : undefined,
+        )
       : nearestRows(db, query, (nearest) =>
           dealsOfContactsQuery(db, query, dealScopes, viewer, nearest),
         )
@@ -370,8 +415,24 @@ async function search(
     !seesContacts || dealsByContact
       ? []
       : query.kind === 'text'
-        ? await rankedRows(db, (matches) =>
-            contactsQuery(db, query, contacts.read, viewer, matches),
+        ? await rankedRows(
+            db,
+            (matches) => contactsQuery(db, query, contacts.read, viewer, matches),
+            undefined,
+            undefined,
+            {
+              match: query,
+              find: () =>
+                contactsQuery(
+                  db,
+                  query,
+                  contacts.read,
+                  viewer,
+                  'similar',
+                  undefined,
+                  true,
+                ).execute(),
+            },
           )
         : await nearestRows(db, query, (nearest) =>
             contactsQuery(db, query, contacts.read, viewer, 'all', undefined, nearest),

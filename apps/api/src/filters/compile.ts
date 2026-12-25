@@ -26,7 +26,11 @@ import {
   type StageEntryValue,
 } from '@alpi/shared'
 import { expressionBuilder, type RawBuilder, type SqlBool, sql } from 'kysely'
-import { contactScopePredicate, dealShowsPrimaryContact } from '../contacts/scope.ts'
+import {
+  contactScopePredicate,
+  dealShowsPrimaryContact,
+  liveContactInScope,
+} from '../contacts/scope.ts'
 import { nextTaskStateSql } from '../deals/next-task.ts'
 import { dealColumns, dealInClosedPipeline, dealInScope } from '../deals/scope.ts'
 import { type TaskScopeRole, taskReadPredicate } from '../tasks/scope.ts'
@@ -850,14 +854,16 @@ const foundIn =
  * Контакт сделки (crm-build/24): подходящие по имени и полям собираются в набор один раз. Проверка
  * контакта у каждой сделки читала в 12–17 раз больше страниц: у крупного менеджера сделок десятки
  * тысяч. Охват — вторым условием, и чаще всего его решает сама сделка (dealShowsPrimaryContact);
- * иначе контакт проверяется отдельно. Проект не сравнивается: контакт сделки — из её проекта
- * (внешний ключ deal_primary_contact_fkey), а без него набор занимает меньше памяти.
+ * иначе контакт проверяется отдельно, и тоже набором, если таких сделок много (crm-build/26):
+ * у роли «все сделки, только свои контакты» это почти каждая сделка проекта. Проект не
+ * сравнивается: контакт сделки — из её проекта (внешний ключ deal_primary_contact_fkey), а без
+ * него набор занимает меньше памяти.
  */
-const dealContactExists: RecordExists = (own, scope, viewer) => sql<SqlBool>`(
+const dealContactExists: RecordExists = (own, _scope, viewer) => sql<SqlBool>`(
   (deal.primary_contact_id in (
     select contact.id from contact
     where contact.deleted_at is null and contact.merged_into_id is null and ${own}) is true)
-  and (${dealShowsContactSql(viewer)} or ${rowExists(sql`${RELATED_ROWS.contact} and ${scope}`)}))`
+  and (${dealShowsContactSql(viewer)} or ${dealContactInScopeSql(viewer)}))`
 
 const RECORD_EXISTS: { [E in ConditionEntity]: Partial<Record<FieldEntity, RecordExists>> } = {
   deals: {
@@ -966,6 +972,14 @@ function dealShowsContactSql(viewer: FilterViewer): RawBuilder<SqlBool> {
   const role = viewer.tasks
   if (!role || !contactsVisible(viewer)) return sql<SqlBool>`false`
   return dealShowsPrimaryContact(role.permissions.scopes.contacts.read, role.viewer)
+}
+
+/** Основной контакт сделки, не в корзине и не слитый, — в охвате чтения контактов; права нет — нет. */
+function dealContactInScopeSql(viewer: FilterViewer): RawBuilder<SqlBool> {
+  const role = viewer.tasks
+  if (!role || !contactsVisible(viewer)) return sql<SqlBool>`false`
+  const contact = sql.ref('deal.primary_contact_id')
+  return liveContactInScope(contact, role.permissions.scopes.contacts.read, role.viewer)
 }
 
 /**

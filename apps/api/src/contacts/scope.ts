@@ -1,6 +1,13 @@
 import type { Database } from '@alpi/db'
 import type { Scope } from '@alpi/shared'
-import { type Expression, type ExpressionBuilder, type RawBuilder, type SqlBool, sql } from 'kysely'
+import {
+  type Expression,
+  type ExpressionBuilder,
+  expressionBuilder,
+  type RawBuilder,
+  type SqlBool,
+  sql,
+} from 'kysely'
 import { dealColumns, dealInScope } from '../deals/scope.ts'
 import { scopePredicate, type Viewer } from '../roles/scope.ts'
 
@@ -110,6 +117,31 @@ export function dealShowsPrimaryContact(scope: Scope, viewer: Viewer): RawBuilde
 export const CONTACT_SCOPE_RULES: readonly ContactScopeRule[] = [...OWN_CONTACT_RULES, DEAL_RULE]
 
 /**
+ * Контакт с id `id` — в охвате `scope` по тем же правилам, что CONTACT_SCOPE_RULES у контакта не в
+ * корзине; корзину и слитые записи отсекает вызывающий. Правила сложены в один набор id (тикет
+ * crm-build/26): когда проверяемых строк много — все сделки проекта, — база один раз собирает набор,
+ * а не читает сделки каждого контакта; когда их мало, ищет по индексам, как прежде.
+ */
+export function liveContactInScope(
+  id: RawBuilder<unknown>,
+  scope: Scope,
+  viewer: Viewer,
+): RawBuilder<SqlBool> {
+  if (scope === 'all') return sql<SqlBool>`true`
+  const eb = expressionBuilder<Database, 'contact'>()
+  const own = eb.or(OWN_CONTACT_RULES.map((rule) => rule(eb, scope, viewer)))
+  const deals = sql`d.deleted_at is null and d.merged_into_id is null
+    and ${dealInScope(dealColumns('d'), scope, viewer)}`
+  return sql<SqlBool>`(exists (select 1 from (
+    select contact.id from contact where ${own}
+    union all
+    select d.primary_contact_id from deal d where ${deals}
+    union all
+    select p.contact_id from deal_participant p join deal d on d.id = p.deal_id where ${deals}
+  ) seen(id) where seen.id = ${id}) is true)`
+}
+
+/**
  * Условие WHERE охвата контактов:
  *   .where((eb) => contactScopePredicate(eb, scope, viewer))
  *
@@ -127,4 +159,27 @@ export function contactScopePredicate(
   const inScope =
     scope === 'all' ? sql<SqlBool>`true` : eb.or(rules.map((rule) => rule(eb, scope, viewer)))
   return includeMerged ? inScope : eb.and([eb('contact.merged_into_id', 'is', null), inScope])
+}
+
+/**
+ * То же условие, что contactScopePredicate, для запроса, который проверяет почти все контакты
+ * проекта (сортировка всех сделок по имени контакта): контакты не в корзине — набором
+ * (liveContactInScope), контакты в корзине, их мало, — правилами по одному.
+ */
+export function contactSetPredicate(
+  eb: ExpressionBuilder<Database, 'contact'>,
+  scope: Scope,
+  viewer: Viewer,
+): Expression<SqlBool> {
+  if (scope === 'all') return contactScopePredicate(eb, scope, viewer)
+  return eb.and([
+    eb('contact.merged_into_id', 'is', null),
+    eb.or([
+      liveContactInScope(sql.ref('contact.id'), scope, viewer),
+      eb.and([
+        eb('contact.deleted_at', 'is not', null),
+        contactScopePredicate(eb, scope, viewer),
+      ]),
+    ]),
+  ])
 }

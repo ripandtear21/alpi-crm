@@ -25,7 +25,7 @@ import {
 import { type Ctx, type Outcome, ok, readLimit, refuse, UUID } from '../contacts/http.ts'
 import { type ContactKeyRows, keysOfContacts } from '../contacts/keys.ts'
 import { bothFilters, readFilterId, savedListFilter, withUnavailable } from '../contacts/list.ts'
-import { contactScopePredicate } from '../contacts/scope.ts'
+import { contactScopePredicate, contactSetPredicate } from '../contacts/scope.ts'
 import { shownName } from '../contacts/shown-name.ts'
 import { unknownColumnText } from '../export/csv.ts'
 import { type CustomValues, visibleCustom } from '../fields/values.ts'
@@ -515,11 +515,11 @@ interface DealSortKey extends SortKey {
   nullable: boolean
 }
 
-/** Колонка сортировки: тип значения в курсоре, бывает ли пустой, и ключ для запроса `ctx`. */
+/** Колонка сортировки: тип значения в курсоре, бывает ли пустой, и ключ для запроса. */
 interface DealSortSpec {
   cast: SortCast
   nullable: boolean
-  key: (ctx: DealContext) => Pick<SortKey, 'order' | 'text'>
+  key: () => Pick<SortKey, 'order' | 'text'>
 }
 
 const timeSpec = (column: string, nullable = false): DealSortSpec => ({
@@ -564,6 +564,22 @@ const sortableContactName = (name: RawBuilder<string>) => sql<string>`case
 end`
 
 /**
+ * Имена контактов для сортировки по контакту — соединением, `sort_contact` (listDealsPage): имя
+ * подзапросом у каждой сделки база искала сотни тысяч раз (тикет crm-build/26).
+ */
+const sortContact = (ctx: DealContext) =>
+  ctx.db
+    .selectFrom('contact')
+    .select([
+      'contact.id',
+      sortableContactName(sql`concat_ws(' ', contact.first_name, nullif(contact.last_name, ''))`).as(
+        'name',
+      ),
+    ])
+    .where((eb) => contactSetPredicate(eb, ctx.permissions.scopes.contacts.read, ctx.viewer))
+    .as('sort_contact')
+
+/**
  * Колонки сортировки сделок → выражения (белый список, имя из запроса в SQL не идёт). Имя
  * ответственного, организации, воронки, причины — по связанной строке; этап — по порядку
  * воронки, затем этапа в ней; статус — открыта, выиграна, проиграна; задачи — не в корзине,
@@ -582,23 +598,7 @@ const DEAL_SORT_SPECS: Record<Exclude<SortableColumn<'deals'>, 'nextTask'>, Deal
   owner: textSpec(sql`(select u.name from "user" u where u.id = deal.owner_id)`, true),
   // Имя основного контакта — только в охвате контактов смотрящего: иначе порядок выдал бы имя,
   // которого нет в ответе (contactName: null). Такие сделки — как пустые.
-  contact: {
-    cast: 'text',
-    nullable: true,
-    key: (ctx) => {
-      const name = ctx.db
-        .selectFrom('contact')
-        .select(
-          sortableContactName(
-            sql`concat_ws(' ', contact.first_name, nullif(contact.last_name, ''))`,
-          ).as('name'),
-        )
-        .where(sql<SqlBool>`contact.id = deal.primary_contact_id`)
-        .where((eb) => contactScopePredicate(eb, ctx.permissions.scopes.contacts.read, ctx.viewer))
-      const order = sql`(${name})`
-      return { order, text: sql<string>`${order}` }
-    },
-  },
+  contact: textSpec(sql.ref('sort_contact.name'), true),
   // Организация в корзине — без имени, как в ответе.
   organization: textSpec(
     sql`(select o.name from organization o
@@ -669,7 +669,6 @@ function dealSortShape(
 /** Ключ сортировки: системная колонка или пользовательское поле из каталога `custom`. */
 function dealSortKey(
   sort: DealSort,
-  ctx: DealContext,
   { custom = [], zones }: Pick<DealFilters, 'custom' | 'zones'>,
 ): DealSortKey {
   // Ключ «Наступна задача» зависит от направления: сделки без задач — в конце при обоих.
@@ -680,7 +679,7 @@ function dealSortKey(
     return customEmptyLast(listSortKey(sort.column, {}, 'deal', custom))
   }
   const spec = specOf(sort.column)
-  return { ...spec.key(ctx), cast: spec.cast, nullable: spec.nullable }
+  return { ...spec.key(), cast: spec.cast, nullable: spec.nullable }
 }
 
 /** Позиция в выдаче: значение колонки сортировки (null — пустое) и id сделки. */
@@ -858,11 +857,14 @@ export async function listDealsPage(
     includeContact?: boolean
   },
 ): Promise<DealsPage> {
-  const key = dealSortKey(sort, ctx, filters)
+  const key = dealSortKey(sort, filters)
   // Один момент запроса на отметку «застоялась» и метку следующей задачи.
   const now = new Date()
   let query = ctx.db
     .selectFrom('deal')
+    .$if(sort.column === 'contact', (qb) =>
+      qb.leftJoin(sortContact(ctx), 'sort_contact.id', 'deal.primary_contact_id'),
+    )
     .select([
       'deal.id',
       'deal.title',

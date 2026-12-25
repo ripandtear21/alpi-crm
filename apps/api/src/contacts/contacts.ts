@@ -1255,7 +1255,10 @@ async function matchingContacts(
   }
   const found =
     match.kind === 'text'
-      ? await rankedRows(ctx.db, (matches) => build(matches), limit)
+      ? await rankedRows(ctx.db, (matches) => build(matches), limit, undefined, {
+          match,
+          find: () => build('similar', true).execute(),
+        })
       : await nearestRows(ctx.db, match, (nearest) => build('all', nearest), limit)
   if (found.length === 0) return []
   const order = new Map(found.map((row, index) => [row.id, index]))
