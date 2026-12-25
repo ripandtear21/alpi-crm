@@ -618,6 +618,7 @@ async function runReconcileCommand(
       log: (message) => out.log(redact(message)),
       confirmDeletions: values['confirm-deletions'] === true,
       minFreeMb,
+      databaseUrl: url,
     })
     if (status !== 'done') {
       out.error(`Сверка не прошла: ${NOT_RECONCILED[status]}`)

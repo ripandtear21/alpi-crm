@@ -68,6 +68,12 @@ const dealSchema = z.object({
   participants_count: z.number().int().nonnegative().nullish(),
 })
 
+/** Поля сделки `raw`, по которым решает participantsAsk: целиком сделок сверка в памяти не держит. */
+export const askFields = (raw: unknown): unknown =>
+  Object.fromEntries(
+    Object.keys(dealSchema.shape).map((key) => [key, (raw as Record<string, unknown>)[key]]),
+  )
+
 const participantsSchema = z.object({
   id: pipedriveIdSchema,
   person_id: pipedriveIdSchema.nullable(),

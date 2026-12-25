@@ -1,9 +1,11 @@
+import { createHash } from 'node:crypto'
 import { rmSync } from 'node:fs'
 import { mkdtemp, readdir, rm, statfs } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import type { Database } from '@alpi/db'
 import { type Kysely, sql } from 'kysely'
+import { parse } from 'pg-connection-string'
 import { DEFAULT_PIPEDRIVE_MIN_FREE_MB } from '../config.ts'
 import {
   ArchiveError,
@@ -17,11 +19,13 @@ import {
   removeList,
 } from './archive.ts'
 import { defaultProjectId } from './contacts.ts'
+import { trySyncLock } from './context.ts'
 import { LONG_LISTS, recordId } from './entities.ts'
 import { CUSTOM_FIELDS_KEY } from './fields.ts'
 import { DISK_ENTITY, NO_DISK_SPACE } from './issues.ts'
 import { raiseIssue, resolveIssue } from './links.ts'
 import { type ArchiveOptions, type LoadArchive, loadArchive } from './load-archive.ts'
+import { projectIds } from './trash-links.ts'
 
 // Временные файлы ночной сверки (тикет crm-pipedrive-sync/40): длинные списки Pipedrive лежат в них, а не в
 // памяти, и читаются по записи — тем же архивом, что у загрузки (load-archive.ts).
@@ -31,8 +35,8 @@ import { type ArchiveOptions, type LoadArchive, loadArchive } from './load-archi
 // - Это данные клиентов: папка 0700, файлы 0600, содержимое в журнал не пишется. Папка своя у каждого
 //   запуска (mkdtemp), поэтому две сверки не читают одну.
 // - Папка удаляется после сверки, после ошибки и при остановке процесса сигналом. Процесс убили сразу — её
-//   удаляет следующий запуск: вызывают withReconcileFiles под блокировкой синхронизации, и другой живой
-//   сверки этой базы нет. Чья папка, говорит её имя (filesPrefix).
+//   удаляет следующая сверка или запуск api (removeReconcileLeftovers): и там и там — под блокировкой
+//   синхронизации, поэтому другой живой сверки этой базы нет. Чья папка, говорит её имя (filesPrefix).
 // - Файл пропал или стал другим не нами — ошибка до чтения: по обрезанному списку живые записи ушли бы в
 //   корзину.
 // - Места на диске остаётся не меньше предела — проверяется в начале и на каждой странице выгрузки. Не
@@ -47,6 +51,8 @@ export interface DiskOptions {
   minFreeMb?: number | undefined
   /** Свободное место на диске папки, байт; подменяется в тестах. */
   freeBytes?: (dir: string) => Promise<number>
+  /** Строка подключения к базе (DATABASE_URL): по ней различаются серверы в имени папки. */
+  databaseUrl?: string | undefined
 }
 
 /** Списки записей с `custom_fields`: у них есть и короткий файл. */
@@ -63,7 +69,7 @@ interface FilesOptions extends DiskOptions {
 
 export interface ReconcileFiles {
   /** Длинные списки Pipedrive. */
-  lists: LoadArchive
+  lists: ReconcileLists
   /** Запомнить запись, прочитанную по id; `raw` null — её в Pipedrive нет. */
   keepAnswer(entity: 'contact' | 'deal', id: number, raw: unknown): Promise<void>
   /** Прочитанное по id; не читали — undefined. */
@@ -71,6 +77,9 @@ export interface ReconcileFiles {
   /** Файлы остальных списков удалить: дальше эти списки пустые. */
   dropExcept(keep: ReadonlySet<ArchiveList>): Promise<void>
 }
+
+/** Архив без `append`: он дописал бы файл мимо проверки (checkedLists). */
+type ReconcileLists = Omit<LoadArchive, 'append'>
 
 class NoDiskSpace extends Error {
   override name = 'NoDiskSpace'
@@ -85,15 +94,23 @@ async function freeOnDisk(dir: string): Promise<number> {
 }
 
 /**
- * Начало имени папки сверки этой базы: id проекта по умолчанию и номер базы в PostgreSQL. Одного id мало: у
- * копии базы на том же сервере он тот же.
+ * Начало имени папки сверки проекта `projectId` в этой базе. Одного id мало: у копии базы он тот же. Копию на
+ * том же сервере отличает номер базы в PostgreSQL, на другом — хеш адреса, порта и имени базы: блокировка
+ * синхронизации там своя, и её живую папку трогать нельзя.
  */
-export async function filesPrefix(db: Kysely<Database>): Promise<string> {
+async function prefixOf(db: Kysely<Database>, databaseUrl?: string) {
   const { rows } = await sql<{ oid: string }>`
     select oid::text as oid from pg_database where datname = current_database()
   `.execute(db)
-  return `${FOLDER}${await defaultProjectId(db)}-${rows[0]?.oid}-`
+  const server = databaseUrl ? parse(databaseUrl) : null
+  const address = [server?.host, server?.port || '5432', server?.database]
+  const mark = createHash('sha256').update(JSON.stringify(address)).digest('hex').slice(0, 12)
+  return (projectId: string) => `${FOLDER}${projectId}-${rows[0]?.oid}-${mark}-`
 }
+
+/** Начало имени папки, которую заводит сверка: проект — по умолчанию. */
+export const filesPrefix = async (db: Kysely<Database>, databaseUrl?: string): Promise<string> =>
+  (await prefixOf(db, databaseUrl))(await defaultProjectId(db))
 
 /** Выполняет `fn` с пустой папкой временных файлов; потом папки нет, чем бы `fn` ни кончилась. */
 export async function withReconcileFiles<T>(
@@ -106,8 +123,8 @@ export async function withReconcileFiles<T>(
     projectId: null,
     code: NO_DISK_SPACE,
   }
-  const prefix = await filesPrefix(opts.db)
-  await removeLeftovers(prefix, opts.log)
+  const prefix = await filesPrefix(opts.db, opts.databaseUrl)
+  await removeLeftovers(opts)
   try {
     const root = await mkdtemp(join(tmpdir(), prefix))
     const forget = removeOnSignal(root)
@@ -116,7 +133,10 @@ export async function withReconcileFiles<T>(
       await resolveIssue(opts.db, issue)
       return result
     } finally {
-      await rm(root, { recursive: true, force: true, maxRetries: 3 }).finally(forget)
+      // Итог сверки или её ошибку уборка не подменяет.
+      await rm(root, { recursive: true, force: true, maxRetries: 3 })
+        .catch(() => opts.log(notRemoved(basename(root))))
+        .finally(forget)
     }
   } catch (error) {
     if (!diskFull(error)) throw error
@@ -128,15 +148,36 @@ export async function withReconcileFiles<T>(
   }
 }
 
-/** Папки прошлых сверок этой базы, которые убили раньше, чем они за собой убрали. */
-async function removeLeftovers(prefix: string, log: (message: string) => void): Promise<void> {
+const notRemoved = (name: string) =>
+  `Временная папка сверки не удалена: ${name} — удалите её вручную`
+
+type LeftoverOptions = Pick<FilesOptions, 'db' | 'databaseUrl' | 'log'>
+
+/**
+ * Остатки убитых сверок — при запуске api: проект могли отключить от зеркала или убрать токен, и следующей
+ * сверки не будет, а в файлах данные клиентов. Блокировка синхронизации занята — папка может быть живой, не
+ * трогаем. Сбой запуску не мешает.
+ */
+export async function removeReconcileLeftovers(opts: LeftoverOptions): Promise<void> {
+  try {
+    await trySyncLock(opts.db, () => removeLeftovers(opts))
+  } catch (error) {
+    // Без текста ошибки: в нём бывает адрес базы.
+    const { code, name } = error as { code?: unknown; name?: unknown }
+    opts.log(`Остатки прошлых сверок Pipedrive не проверены: ${code ?? name}`)
+  }
+}
+
+/** Папки прошлых сверок этой базы, которые убили раньше, чем они за собой убрали; проекты — все. */
+async function removeLeftovers({ db, databaseUrl, log }: LeftoverOptions): Promise<void> {
+  const prefixes = (await projectIds(db)).map(await prefixOf(db, databaseUrl))
   for (const name of await readdir(tmpdir())) {
-    if (!name.startsWith(prefix)) continue
+    if (!prefixes.some((prefix) => name.startsWith(prefix))) continue
     try {
       await rm(join(tmpdir(), name), { recursive: true, force: true })
       log('Удалены временные файлы прерванной сверки Pipedrive')
     } catch {
-      log(`Временная папка прошлой сверки не удалена: ${name} — удалите её вручную`)
+      log(notRemoved(name))
     }
   }
 }
@@ -235,7 +276,7 @@ function checkedLists(archive: LoadArchive, root: string, run: string) {
       `Временный файл списка ${list} пропал или изменился: сверка остановлена, по нему ничего не удаляется`,
     )
   }
-  const checked: LoadArchive = {
+  const checked: ReconcileLists = {
     ...archive,
     async *items(list, skip, only) {
       if (written.get(list) === null) return

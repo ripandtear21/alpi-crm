@@ -497,7 +497,7 @@ export async function startJobs(options: JobsOptions): Promise<Jobs> {
     await boss.send(QUEUES.fieldIndex, message, { singletonKey: message.fieldId })
   }
   if (options.pipedrive)
-    await startPipedriveJobs(boss, options.db, options.pipedrive, polling, schedule)
+    await startPipedriveJobs(boss, options, options.pipedrive, polling, schedule)
   if (schedule) {
     await boss.schedule(QUEUES.trashPurge, TRASH_PURGE_CRON, null, { tz: TIMEZONE })
     await boss.schedule(QUEUES.signInPurge, SIGN_IN_PURGE_CRON, null, { tz: TIMEZONE })
@@ -593,7 +593,7 @@ async function refuseInMirror(db: Kysely<Database>, projectId: string): Promise<
  */
 async function startPipedriveJobs(
   boss: PgBoss,
-  db: Kysely<Database>,
+  { db, connectionString }: Pick<JobsOptions, 'db' | 'connectionString'>,
   pd: PipedriveJobsOptions,
   polling: { pollingIntervalSeconds?: number },
   schedule: boolean,
@@ -626,7 +626,7 @@ async function startPipedriveJobs(
   await boss.work(PIPEDRIVE_QUEUES.reconcile, polling, async () => {
     await runSyncJob(
       'pipedrive-reconcile',
-      () => runReconcile({ ...sync(), minFreeMb: pd.minFreeMb }),
+      () => runReconcile({ ...sync(), minFreeMb: pd.minFreeMb, databaseUrl: connectionString }),
       pd.token,
       log,
     )

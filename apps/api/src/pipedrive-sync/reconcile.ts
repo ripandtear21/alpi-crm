@@ -11,6 +11,7 @@ import {
   waitingParties,
 } from './contacts.ts'
 import { trySyncLock } from './context.ts'
+import { askFields } from './deal-participants.ts'
 import { calendarDate } from './deals.ts'
 import {
   ENTITIES,
@@ -607,15 +608,6 @@ async function staleParticipants(opts: SyncOptions, ctx: LoadContext): Promise<u
   return stale
 }
 
-/** Поля сделки, по которым участников спрашивают (participantsAsk): целиком сделок в памяти не держим. */
-function askFields(raw: unknown): unknown {
-  const { id, is_deleted, status, person_id, pipeline_id, participants_count } = raw as Record<
-    string,
-    unknown
-  >
-  return { id, is_deleted, status, person_id, pipeline_id, participants_count }
-}
-
 /** Сколько участников у сделок `copies` в проектах `projects`: id сделки CRM → число; нет — нет и ключа. */
 async function participantCounts(
   db: Kysely<Database>,
@@ -740,13 +732,16 @@ async function compare(
   // записали или убрали в корзину): удалённую и слитую перечитывание узнаёт и закрывает её проблемы.
   const waiting = new Set(entity === 'deal' ? await dealIssueIds(opts.db, issues) : [])
   for (const id of gone) waiting.delete(id)
-  for (const id of waiting) if (!listed.has(id)) await refresh(id)
+  for (const id of waiting) if (listed.has(id)) waiting.delete(id)
+  for (const id of waiting) await refresh(id)
   // Перечитывание заменило список сущности одной записью (у сделки — и списки товаров и участников):
   // следующим шагам нужен полный.
-  ctx.restoreList(list)
-  if (entity === 'deal') {
-    ctx.restoreList('deal_products')
-    ctx.restoreList('deal_participants')
+  if (gone.length + waiting.size > 0) {
+    ctx.restoreList(list)
+    if (entity === 'deal') {
+      ctx.restoreList('deal_products')
+      ctx.restoreList('deal_participants')
+    }
   }
   return entry
 }

@@ -1,6 +1,8 @@
 import { sql } from 'kysely'
 import { describe, expect, it } from 'vitest'
 import { HISTORY_STATE_ENTITY } from './history-state.ts'
+import { PENDING_LINK } from './issues.ts'
+import { raiseIssue } from './links.ts'
 import { runReconcile } from './reconcile.ts'
 import { type Base, load, loadBench, openBase, syncOptions } from './testing/load-bench.ts'
 
@@ -63,21 +65,34 @@ describe('какую версию записи пишет ночная свер�
     ])
   })
 
-  it('одну сделку перечитали по id: товары, участники и итог остальных той же ночью — по полным спискам', async () => {
-    const base = await openBase('lists_whole', (state) => {
+  it.each([
+    ['её убрали в корзину', 'lists_whole', 1005],
+    ['в CRM её не было, но была проблема', 'lists_whole_issue', 1999],
+  ])('сделку перечитали по id (%s): остальные — по полным спискам', async (_, name, pd) => {
+    const base = await openBase(name, (state) => {
       state.participants.set(PD, [903, 901, 904])
     })
     await load(base)
     const { deals, byId, dealProducts, participants } = base.fake.state
-    const gone = { ...deals.get(1005), is_deleted: true, status: 'deleted', update_time: LATER }
-    base.fake.remove('deals', 1005)
-    byId.set('deals/1005', gone)
+    const record = { ...deals.get(1005), id: pd }
+    if (deals.has(pd)) base.fake.remove('deals', pd)
+    else {
+      const projectId = base.projects.find((p) => p.code === 'alpi')?.id ?? ''
+      const issue = { entity: 'deal', pipedriveId: pd, projectId, code: PENDING_LINK }
+      await raiseIssue(base.app, { ...issue, blocking: true })
+    }
+    byId.set(`deals/${pd}`, {
+      ...record,
+      is_deleted: true,
+      status: 'deleted',
+      update_time: LATER,
+    })
     // Версии этих сделок прежние.
     dealProducts.delete(7001)
     participants.set(PD, [903, 901, 904, 905])
 
     const night = await reconcile(base)
-    expect(await copies(base, 1005)).toMatchObject([{ trashed: true }])
+    expect(await copies(base, pd)).toMatchObject(pd === 1005 ? [{ trashed: true }] : [])
     expect(await copies(base, 1001)).toMatchObject([{ trashed: false, lines: 0 }])
     expect(await copies(base, 1002)).toMatchObject([{ trashed: false, lines: 1 }])
     expect(await copies(base, PD)).toMatchObject([{ trashed: false, lines: 1, people: 3 }])

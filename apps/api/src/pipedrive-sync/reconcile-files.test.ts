@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -12,13 +13,14 @@ import {
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { createDb } from '@alpi/db'
 import { sql } from 'kysely'
 import { describe, expect, it } from 'vitest'
 import { createPipedriveClient } from '../pipedrive-filters/client.ts'
 import { NO_DISK_SPACE } from './issues.ts'
 import { LOAD_TOKEN } from './load-fake.ts'
 import { type ReconcileOptions, runReconcile } from './reconcile.ts'
-import { filesPrefix } from './reconcile-files.ts'
+import { filesPrefix, removeReconcileLeftovers } from './reconcile-files.ts'
 import { type Base, load, loadBench, NOW, openBase, syncOptions } from './testing/load-bench.ts'
 
 // Временные файлы ночной сверки (тикет crm-pipedrive-sync/40): права, уборка, нехватка места, пропавший и
@@ -28,11 +30,17 @@ loadBench()
 
 const GB = 1024 ** 3
 const reconcile = (base: Base, extra: Partial<ReconcileOptions> = {}) =>
-  runReconcile({ ...syncOptions(base), ...extra })
+  runReconcile({ ...syncOptions(base), databaseUrl: base.appUrl, ...extra })
+/** Уборка при запуске api; журнал — ответом. */
+async function start({ app: db, appUrl: databaseUrl }: Base): Promise<string[]> {
+  const lines: string[] = []
+  await removeReconcileLeftovers({ db, databaseUrl, log: (line) => lines.push(line) })
+  return lines
+}
 
 /** Папки временных файлов базы. */
 async function folders(base: Base): Promise<string[]> {
-  const prefix = await filesPrefix(base.app)
+  const prefix = await filesPrefix(base.app, base.appUrl)
   return readdirSync(tmpdir())
     .filter((name) => name.startsWith(prefix))
     .map((name) => join(tmpdir(), name))
@@ -176,22 +184,95 @@ describe('временные файлы ночной сверки', () => {
     expect(await folders(base)).toEqual([])
   })
 
-  it('остатки убитой сверки этой базы убраны, папка другой базы цела', async () => {
-    const base = await openBase('files_left', () => {})
+  it.each([
+    ['следующая сверка', 'files_left', async (base: Base) => void (await reconcile(base))],
+    ['запуск api', 'files_left_start', async (base: Base) => void (await start(base))],
+  ])('остатки убитой сверки этой базы убирает %s, чужие папки целы', async (_, name, clean) => {
+    const base = await openBase(name, () => {})
     await load(base)
-    const left = mkdtempSync(join(tmpdir(), await filesPrefix(base.app)))
-    mkdirSync(join(left, '2026-12-13'))
-    writeFileSync(join(left, '2026-12-13', 'deals.jsonl'), '{"id":1}\n')
-    const other = await openBase('files_left_other', () => {})
-    const foreign = mkdtempSync(join(tmpdir(), await filesPrefix(other.app)))
+    const prefix = await filesPrefix(base.app, base.appUrl)
+    const [alpi = '', franch = ''] = ['alpi', 'franch'].map(
+      (code) => base.projects.find((p) => p.code === code)?.id,
+    )
+    expect(prefix).toContain(alpi)
+    // Проект по умолчанию мог смениться: остаток — с id любого проекта базы.
+    const folder = (name: string) => mkdtempSync(join(tmpdir(), name))
+    const left = [folder(prefix), folder(prefix.replace(alpi, franch))]
+    for (const dir of left) {
+      mkdirSync(join(dir, '2026-12-13'))
+      writeFileSync(join(dir, '2026-12-13', 'deals.jsonl'), '{"id":1}\n')
+    }
+    // Другая база того же сервера и копия этой — с тем же id проекта и номером базы — на другом.
+    const other = await openBase(`${name}_other`, () => {})
+    const copy = new URL(base.appUrl)
+    copy.hostname = 'db-copy.example.com'
+    const foreign = [
+      folder(await filesPrefix(other.app, other.appUrl)),
+      folder(await filesPrefix(base.app, copy.href)),
+    ]
     try {
-      expect((await reconcile(base)).status).toBe('done')
-      expect(existsSync(left)).toBe(false)
-      expect(existsSync(foreign)).toBe(true)
+      await clean(base)
+      expect(left.filter(existsSync)).toEqual([])
+      expect(foreign.filter(existsSync)).toEqual(foreign)
+      expect(foreign.join()).not.toContain('example.com')
     } finally {
-      rmSync(foreign, { recursive: true })
+      for (const dir of foreign) rmSync(dir, { recursive: true })
     }
   })
+
+  it('запуск api посреди сверки её папку не трогает', async () => {
+    const base = await changedBase('files_start_busy')
+    const before = await deals(base)
+    const client = beforeNotes(base, async () => {
+      expect(await start(base)).toEqual([])
+      expect(await folders(base)).toHaveLength(1)
+    })
+    expect((await reconcile(base, { client })).status).toBe('done')
+    expect((await deals(base))?.live).toBe((before?.live ?? 0) - 1)
+  })
+
+  it('уборка при запуске api не удалась — запись в журнале без адреса базы, не ошибка', async () => {
+    const databaseUrl = 'postgres://crm:secret@127.0.0.1:1/crm'
+    const db = createDb(databaseUrl)
+    const lines: string[] = []
+    await removeReconcileLeftovers({ db, databaseUrl, log: (line) => lines.push(line) })
+    await db.destroy()
+    expect(lines).toEqual(['Остатки прошлых сверок Pipedrive не проверены: ECONNREFUSED'])
+  })
+
+  // Корневой пользователь удаляет и закрытую папку, а на Windows прав 0500 нет.
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+    'папка не удалилась — запись в журнале; итог сверки и её ошибка прежние',
+    async () => {
+      const base = await changedBase('files_stuck')
+      const stuck: string[] = []
+      const run = async (act: () => Promise<void>) => {
+        const lines: string[] = []
+        const client = beforeNotes(base, async () => {
+          const [dir = ''] = await folders(base)
+          stuck.push(join(dir, 'closed'))
+          mkdirSync(join(dir, 'closed'))
+          writeFileSync(join(dir, 'closed', 'deals.jsonl'), '{"id":1}\n')
+          chmodSync(join(dir, 'closed'), 0o500)
+          await act()
+        })
+        try {
+          return await reconcile(base, { client, log: (line) => lines.push(line) })
+        } finally {
+          chmodSync(stuck.at(-1) ?? '', 0o700)
+          expect(lines).toContainEqual(expect.stringContaining('Временная папка сверки не удалена'))
+        }
+      }
+      await expect(
+        run(async () => {
+          throw new TypeError('мережі немає')
+        }),
+      ).rejects.toThrow('Pipedrive недоступен')
+      expect((await run(async () => {})).status).toBe('done')
+      await start(base)
+      expect(await folders(base)).toEqual([])
+    },
+  )
 })
 
 /** Процесс, который завёл папку временных файлов и ждёт; `own` — у него есть и свой обработчик сигнала. */
