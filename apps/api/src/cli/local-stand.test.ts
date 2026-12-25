@@ -516,15 +516,26 @@ onPosix('up со сборкой страниц', () => {
     const env = process.env
     process.exitCode = await runLocalStand(['up'], { env, webRoot: env.TEST_WEB_ROOT })
   `
-  let building: ChildProcess | undefined
+  let started: { root: string; child: ChildProcess; code: Promise<number | null> } | undefined
 
+  // И после упавшего теста: внутри папки — база, а уборка брошенных баз тестов её не узнаёт.
   afterEach(async () => {
-    building?.kill('SIGINT')
-    if (building) await exited(building)
+    if (!started) return
+    const { root, child, code } = started
+    started = undefined
+    child.kill('SIGINT')
+    // Вывод закрыт — завершились и сборка, и стенд: они пишут в те же каналы.
+    await code
+    const database = join(root, 'stand', 'data', 'postmaster.pid')
+    if (existsSync(database)) throw new Error(`база не остановлена, папка оставлена: ${root}`)
+    rmSync(root, { recursive: true, force: true })
   })
 
-  /** Стенд со страницей, у которой такой скрипт; `code` — код выхода, когда весь вывод получен. */
-  function upWithPage(script: string) {
+  /**
+   * Стенд со страницей, у которой такой скрипт; `onBuild` выполняет сама сборка. `code` — код
+   * выхода, когда весь вывод получен.
+   */
+  function upWithPage(script: string, onBuild = '') {
     const root = realpathSync(mkdtempSync(join(tmpdir(), 'stand-build-')))
     const web = join(root, 'web')
     const bin = join(root, 'bin')
@@ -537,6 +548,7 @@ onPosix('up со сборкой страниц', () => {
       join(web, 'vite.config.mjs'),
       `import { writeFileSync } from 'node:fs'
 writeFileSync('env.json', JSON.stringify(process.env))
+${onBuild}
 export default {}
 `,
     )
@@ -554,9 +566,9 @@ export default {}
       },
       stdio: ['ignore', 'pipe', 'pipe'],
     })
-    building = child
-    const screen = { out: '', err: '' }
     const code = new Promise<number | null>((resolve) => child.once('close', resolve))
+    started = { root, child, code }
+    const screen = { out: '', err: '' }
     const opened = new Promise<'открыта'>((resolve) => {
       child.stdout.on('data', (chunk: Buffer) => {
         screen.out += chunk
@@ -579,6 +591,14 @@ export default {}
     expect(existsSync(join(root, 'stand', 'run.json'))).toBe(false)
     expect(existsSync(join(root, 'stand', 'data', 'PG_VERSION'))).toBe(false)
     expect(existsSync(join(root, 'pnpm-called'))).toBe(false)
+  })
+
+  it('сборку убил сигнал — он назван, стенд не запущен', async () => {
+    const { root, screen, code } = upWithPage('', "process.kill(process.pid, 'SIGKILL')")
+    expect(await code).toBe(1)
+    expect(screen.err).toBe('Страницы CRM не собрались: сборку остановил сигнал SIGKILL\n')
+    expect(screen.out).toBe('Собираю страницы CRM…\n')
+    expect(existsSync(join(root, 'stand', 'data', 'PG_VERSION'))).toBe(false)
   })
 
   it('собрались — без лишнего вывода, без pnpm и без переменных терминала', async () => {

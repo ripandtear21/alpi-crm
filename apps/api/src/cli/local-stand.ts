@@ -130,13 +130,16 @@ async function up(deps: LocalStandDeps, build: boolean, out: Out): Promise<numbe
     // Vite напрямую, а не `pnpm build`: pnpm перед скриптом сверяет зависимости и в урезанном
     // окружении может сам начать установку, а без PNPM_HOME хранилище у него другое — тогда он
     // хочет удалить node_modules и поставить всё заново.
-    const code = await exitCode(
-      spawn(process.execPath, [VITE_ENTRY, 'build', '--logLevel', 'error'], {
-        cwd: deps.webRoot ?? WEB_ROOT,
-        env,
-        stdio: ['ignore', 'inherit', 'inherit'],
-      }),
-    )
+    const vite = spawn(process.execPath, [VITE_ENTRY, 'build', '--logLevel', 'error'], {
+      cwd: deps.webRoot ?? WEB_ROOT,
+      env,
+      stdio: ['ignore', 'inherit', 'inherit'],
+    })
+    const code = await exitCode(vite)
+    // Убитая сигналом сборка сама ничего не напишет: например, системе не хватило памяти.
+    if (vite.signalCode) {
+      throw new StandError(`Страницы CRM не собрались: сборку остановил сигнал ${vite.signalCode}`)
+    }
     if (code !== 0) throw new StandError('Страницы CRM не собрались: ошибка выше')
   }
   // detached — своя группа процессов: Ctrl+C терминала не доходит до базы и API напрямую, их по
