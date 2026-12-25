@@ -80,7 +80,10 @@ export interface IntakeSourceField {
   field: IntakeFieldRef | null
   /** Поле самой сделки; у соответствия с пользовательским полем и у скрытого его нет. */
   target?: IntakeDealTarget
-  /** Валюта суммы, в значении которой валюта не названа; только у `target: 'amount'`. */
+  /**
+   * Валюта числа, в котором она не названа: у `target: 'amount'` — всегда, у своего денежного поля —
+   * если её выбрали.
+   */
   currency?: CurrencyCode
   hidden: boolean
   /** null — работает; у скрытого поля — всегда null. */
@@ -89,12 +92,12 @@ export interface IntakeSourceField {
 
 /**
  * Соответствие в теле `PATCH /api/v1/intake-sources/:id`: `id` — оставить прежнее как есть (так
- * сохраняются и скрытые от роли), `key` и `fieldId` или `target` — новое. `currency` — у суммы, и
- * только у неё.
+ * сохраняются и скрытые от роли), `key` и `fieldId` или `target` — новое. `currency` у суммы
+ * обязательна, у своего денежного поля — по желанию; остальные поля её не принимают.
  */
 export type IntakeSourceFieldInput =
   | { id: string }
-  | { key: string; fieldId: string }
+  | { key: string; fieldId: string; currency?: CurrencyCode }
   | { key: string; target: 'amount'; currency: CurrencyCode }
   | { key: string; target: Exclude<IntakeDealTarget, 'amount'> }
 

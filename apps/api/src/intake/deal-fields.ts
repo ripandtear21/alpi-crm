@@ -30,6 +30,8 @@ import type { IntakeSource } from './auth.ts'
 //   id варианта по названию. Годится ли оно, решает та же проверка, что у создания сделки
 //   (fields/values.ts, checkCustom); новых вариантов приём не создаёт.
 // - Не подошло — поле остаётся пустым, причина уходит в журнал входящих. Отказа заявке отсюда нет.
+// - Число без валюты в денежном поле получает валюту соответствия (тикет crm-build/42); её не выбрали или
+//   убрали в архив — причина в журнал. Валюта в самом значении важнее, неузнанная — отказ.
 // - Заполненное поле (`current`) не трогается. Два соответствия на одно поле — первое по порядку,
 //   чьё значение подошло. Ключа в заявке нет или он пуст — ничего, и предупреждения тоже.
 // - Права: пишет источник, а не человек, поэтому группы полей не проверяются; кому поле не видно,
@@ -235,6 +237,14 @@ function moneyOf(text: string, unnamed: string, currencies: ProjectCurrencies): 
   return { amount, currency: sign === '' ? unnamed : namedCurrency(sign, currencies) }
 }
 
+/** Деньги объектом: `{ "amount": 100 }` без валюты получает `unnamed`; та пуста — остаётся как есть. */
+function moneyObject(value: unknown, unnamed: string): unknown {
+  if (unnamed === '' || typeof value !== 'object' || value === null) return value
+  if (!('amount' in value)) return value
+  const { currency } = value as { currency?: unknown }
+  return isBlank(currency) ? { ...value, currency: unnamed } : value
+}
+
 const YES = ['true', '1', 'yes', 'on', 'так', 'да', '+']
 const NO = ['false', '0', 'no', 'off', 'ні', 'нет', '-']
 
@@ -338,7 +348,7 @@ export function fieldInput(
   if (type === 'multi_option') return optionsOf(options, value)
   const text = asText(value)
   // Объект (деньги, интервал дат в виде API) проверка поля примет сама; остальное — «не тот тип».
-  if (text === undefined) return value
+  if (text === undefined) return type === 'money' ? moneyObject(value, currency) : value
   if (type === 'single_option') return optionOf(options, text)
   if (text.length > MAX_PARSED_LENGTH) return text
   switch (type) {
@@ -418,7 +428,7 @@ export async function prepareDealFields(
 
   const candidates: { key: string; fieldId: string | null; code: string; input: CustomValues }[] =
     []
-  for (const { key, field_id: fieldId, code, type, value, ...field } of sent) {
+  for (const { key, field_id: fieldId, code, type, value, currency, ...field } of sent) {
     const problem = mappingProblem({ code, type, ...field })
     if (problem !== null || code === null) {
       issues.push({ key, fieldId, reason: problem ?? 'field_deleted' })
@@ -432,6 +442,7 @@ export async function prepareDealFields(
         : fieldInput(type as FieldType, value, {
             options: optionIds.get(fieldId ?? '') ?? new Map(),
             timezone,
+            currency: currency ?? '',
             currencies,
           })
     candidates.push({ key, fieldId, code, input: { [code]: input } })

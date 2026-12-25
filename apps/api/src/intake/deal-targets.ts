@@ -64,14 +64,6 @@ function checked(
   return result.value === null ? { ok: false, reason: 'type' } : { ok: true, value: result.value }
 }
 
-/** Сумма; у `{ "amount": 100 }` без валюты она тоже — выбранная в соответствии. */
-function moneyInput(value: unknown, currency: string): unknown {
-  const whole = typeof value === 'object' && value !== null && !Array.isArray(value)
-  return whole && 'amount' in value && isBlank((value as { currency?: unknown }).currency)
-    ? { ...value, currency }
-    : value
-}
-
 /** Название организации: одна строка или число, и списком из одного тоже. null — пусто. */
 function organizationName(value: unknown): Read<string | null> {
   const items = (Array.isArray(value) ? value : [value]).filter((item) => !isBlank(item))
@@ -158,11 +150,7 @@ export async function prepareDealTargets(
       case 'amount': {
         if (amountTaken || fill.amount !== undefined) break
         const currency = mapping.currency ?? ''
-        const input = fieldInput('money', moneyInput(value, currency), {
-          timezone,
-          currency,
-          currencies,
-        })
+        const input = fieldInput('money', value, { timezone, currency, currencies })
         const money = checked('money', input, currencies)
         if (money.ok) fill.amount = money.value as FieldMoney
         else refuse(mapping, money.reason)

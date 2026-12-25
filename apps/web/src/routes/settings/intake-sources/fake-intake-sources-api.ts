@@ -198,6 +198,7 @@ export function fakeIntakeSourcesApi({
     fakeField({ id: fakeUuid('9702'), nameUk: 'Місто', nameRu: 'Город' }),
     fakeField({ id: fakeUuid('9702'), nameUk: 'Бюджет', type: 'number', pipelines: [events.id] }),
     fakeField({ id: fakeUuid('9702'), nameUk: 'Старе поле', archivedAt: ago(DAY_MS) }),
+    fakeField({ id: fakeUuid('9702'), nameUk: 'Внесок', nameRu: 'Взнос', type: 'money' }),
   ]
   const keyNames = ['course', 'utm_source']
   const journal = new Map<string, InboundRequestView[]>([
@@ -274,9 +275,10 @@ export function fakeIntakeSourcesApi({
           if ('target' in item) {
             return [{ ...item, id: fakeUuid('9703'), field: null, hidden: false, problem: null }]
           }
-          const field = fields.find((candidate) => candidate.id === item.fieldId)
+          const { fieldId, ...mapping } = item
+          const field = fields.find((candidate) => candidate.id === fieldId)
           return field
-            ? [{ id: fakeUuid('9703'), key: item.key, field, hidden: false, problem: null }]
+            ? [{ ...mapping, id: fakeUuid('9703'), field, hidden: false, problem: null }]
             : []
         })
       }
