@@ -11,6 +11,7 @@
 // Запускает их stand.ts. Папка — ALPI_STAND_DIR или ~/alpi-crm-stand (local-stand-dir.ts). Секреты стенда — только в
 // его файле 0600 и в окружении его процессов; токен Pipedrive — только в памяти процесса probe и load.
 import { spawn } from 'node:child_process'
+import { join } from 'node:path'
 import { createInterface } from 'node:readline/promises'
 import { fileURLToPath } from 'node:url'
 import { createDb } from '@alpi/db'
@@ -35,6 +36,8 @@ import { type PipedriveSyncCliDeps, runPipedriveSyncCli } from './pipedrive-sync
 const REPO_ROOT = fileURLToPath(new URL('../../../../', import.meta.url))
 const SERVER_ENTRY = fileURLToPath(new URL('./local-stand-server.ts', import.meta.url))
 const CREATE_OWNER_ENTRY = fileURLToPath(new URL('./create-owner.ts', import.meta.url))
+const WEB_ROOT = fileURLToPath(new URL('../../../web/', import.meta.url))
+const VITE_ENTRY = join(WEB_ROOT, 'node_modules/vite/bin/vite.js')
 
 const USAGE = `Локальный стенд CRM. Команды:
   pnpm stand up                          поднять стенд (Ctrl+C — остановить)
@@ -62,6 +65,8 @@ export interface LocalStandDeps {
   ask?: (question: string) => Promise<string>
   /** Поддельный Pipedrive тестов и замеров; по умолчанию — настоящий. */
   pipedrive?: Pick<PipedriveSyncCliDeps, 'fetch' | 'sleep' | 'now'>
+  /** Папка, в которой собираются страницы, — для тестов; по умолчанию — apps/web. */
+  webRoot?: string
 }
 
 /** Код выхода: 0 — готово; 1 — отказ или ошибка; 2 — неверные аргументы. */
@@ -122,13 +127,19 @@ async function up(deps: LocalStandDeps, build: boolean, out: Out): Promise<numbe
   const env = cleanEnv(deps.env)
   if (build) {
     out.log('Собираю страницы CRM…')
-    const code = await exitCode(
-      spawn('pnpm', ['--silent', '--filter', '@alpi/web', 'build', '--logLevel', 'error'], {
-        cwd: REPO_ROOT,
-        env,
-        stdio: ['ignore', 'inherit', 'inherit'],
-      }),
-    )
+    // Vite напрямую, а не `pnpm build`: pnpm перед скриптом сверяет зависимости и в урезанном
+    // окружении может сам начать установку, а без PNPM_HOME хранилище у него другое — тогда он
+    // хочет удалить node_modules и поставить всё заново.
+    const vite = spawn(process.execPath, [VITE_ENTRY, 'build', '--logLevel', 'error'], {
+      cwd: deps.webRoot ?? WEB_ROOT,
+      env,
+      stdio: ['ignore', 'inherit', 'inherit'],
+    })
+    const code = await exitCode(vite)
+    // Убитая сигналом сборка сама ничего не напишет: например, системе не хватило памяти.
+    if (vite.signalCode) {
+      throw new StandError(`Страницы CRM не собрались: сборку остановил сигнал ${vite.signalCode}`)
+    }
     if (code !== 0) throw new StandError('Страницы CRM не собрались: ошибка выше')
   }
   // detached — своя группа процессов: Ctrl+C терминала не доходит до базы и API напрямую, их по
