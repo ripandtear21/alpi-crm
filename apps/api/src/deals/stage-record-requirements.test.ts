@@ -986,7 +986,11 @@ describe('требования этапа к меткам, участникам,
         await new Promise((resolve) => setTimeout(resolve, 20))
       }
     })
-    expect(await json(pending as Promise<Response>)).toEqual({ rules, custom: [], hiddenStages: [] })
+    expect(await json(pending as Promise<Response>)).toEqual({
+      rules,
+      custom: [],
+      hiddenStages: [],
+    })
   })
 
   it('взял сделку из очереди в карточке: отмена этой правки вернёт её и без «передачи сделок»', async () => {
