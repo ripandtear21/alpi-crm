@@ -2,6 +2,7 @@ import { withProject } from '@alpi/db'
 import { sql } from 'kysely'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { createPipedriveClient } from '../pipedrive-filters/client.ts'
+import { storedPrices } from '../testing/products.ts'
 import type { ArchiveList } from './archive.ts'
 import { syncDictionaries } from './dictionaries.ts'
 import { createLoadContext, type EntityResult, entityDef, type LoadEntity } from './entities.ts'
@@ -243,7 +244,7 @@ async function lines(pipedriveId: number, projectId = alpi) {
 async function products(name: string, projectId = alpi) {
   return sync.owner
     .selectFrom('product')
-    .select(['id', 'price_eur', 'price_uah', 'price_usd'])
+    .select('id')
     .where('project_id', '=', projectId)
     .where('name', '=', name)
     .execute()
@@ -317,13 +318,12 @@ describe('бронь и пакеты из полей Pipedrive', () => {
         link: `1001:${PACKAGE}:${PRO}`,
       },
     ])
-    expect(catalogPro).toMatchObject({ price_uah: '5000.00' })
+    expect(await storedPrices(sync.owner, catalogPro?.id ?? '')).toEqual({ UAH: '5000.00' })
 
     // «Франч»: каталога нет — товар заведён без цены со ссылкой варианта, строка с ценой 0.
     const franchPro = await products('pro', franch)
-    expect(franchPro).toEqual([
-      { id: expect.any(String), price_eur: null, price_uah: null, price_usd: null },
-    ])
+    expect(franchPro).toHaveLength(1)
+    expect(await storedPrices(sync.owner, franchPro[0]?.id ?? '')).toEqual({})
     expect(await linked('product', `field_option:${PACKAGE}:${PRO}`, franch)).toBe(franchPro[0]?.id)
     expect(await lines(2001, franch)).toMatchObject([
       { product: 'pro', quantity: 1, price: '0.00', link: `2001:${PACKAGE}:${PRO}` },

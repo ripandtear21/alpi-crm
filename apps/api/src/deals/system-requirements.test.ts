@@ -20,6 +20,7 @@ import {
 import { createApiKey, createRole, type KeyClient } from '../testing/api-key.ts'
 import { bulkOperations } from '../testing/bulk.ts'
 import { problemFields } from '../testing/problem.ts'
+import { insertProduct } from '../testing/products.ts'
 import { DEAL_BULK_REGISTRY } from './bulk.ts'
 import { DEAL_CHANGE_REGISTRY } from './bulk-change.ts'
 import type { DealView } from './store.ts'
@@ -57,13 +58,11 @@ describe('обязательные системные поля сделки', ()
     admin = await h.signIn('owner')
     project = (await h.createProject(admin, 'Системні поля')).id
     ops = bulkOperations(h, [...DEAL_BULK_REGISTRY, ...DEAL_CHANGE_REGISTRY], project)
-    product = (
-      await h.owner
-        .insertInto('product')
-        .values({ project_id: project, name: 'Курс вигаданий', price_eur: 50 })
-        .returning('id')
-        .executeTakeFirstOrThrow()
-    ).id
+    product = await insertProduct(
+      h.owner,
+      { project_id: project, name: 'Курс вигаданий' },
+      { EUR: 50 },
+    )
     organization = (
       await h.owner
         .insertInto('organization')

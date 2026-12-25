@@ -320,11 +320,21 @@ export async function writeProject(
             id,
             project_id: pid,
             name: item.name,
-            price_eur: item.prices.EUR,
-            price_uah: item.prices.UAH,
-            price_usd: item.prices.USD,
             created_by: adminId,
           })),
+        )
+        .execute()
+      await db
+        .insertInto('product_price')
+        .values(
+          rows.flatMap(({ id, item }) =>
+            Object.entries(item.prices).map(([currency, price]) => ({
+              project_id: pid,
+              product_id: id,
+              currency,
+              price,
+            })),
+          ),
         )
         .execute()
       return rows.map((r) => r.id)
@@ -585,6 +595,7 @@ const ANALYZED_TABLES = [
   'project_member',
   'team_member',
   'product',
+  'product_price',
   'organization',
   'contact',
   'contact_phone',

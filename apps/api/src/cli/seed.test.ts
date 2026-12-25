@@ -35,6 +35,7 @@ import { buildSeedPlan, FRANCH_PRICED_FROM_STAGE } from '../seed/plan.ts'
 import { SEED_SOURCE } from '../seed/store.ts'
 import { readApiKeySecrets, readCredentials, readSourceKeys } from '../seed/users.ts'
 import { type ApiHarness, ORIGIN, startApiHarness } from '../testing/api-harness.ts'
+import { insertProduct, storedPrices } from '../testing/products.ts'
 import { totp } from '../testing/totp.ts'
 import { refusal, runSeed, type SeedDeps } from './seed.ts'
 
@@ -108,6 +109,7 @@ describe('pnpm seed', () => {
     'project_member',
     'team',
     'product',
+    'product_price',
     'organization',
     'contact',
     'contact_phone',
@@ -448,11 +450,13 @@ describe('pnpm seed', () => {
 
       const products = await h.owner
         .selectFrom('product')
-        .selectAll()
+        .select('id')
         .where('project_id', '=', alpi)
         .execute()
       expect(products.length).toBeGreaterThanOrEqual(3)
-      expect(products.every((p) => p.price_eur && p.price_uah && p.price_usd)).toBe(true)
+      for (const { id } of products) {
+        expect(Object.keys(await storedPrices(h.owner, id))).toEqual(['EUR', 'UAH', 'USD'])
+      }
       const lines = await h.owner
         .selectFrom('deal_product')
         .select(['deal_id', 'quantity', 'discount_type', 'tax_method', 'comment'])
@@ -1615,15 +1619,18 @@ describe('pnpm seed', () => {
         .values({ project_id: alpi, name: 'Ручна організація' })
         .returning('id')
         .executeTakeFirstOrThrow()
-      const [handProduct, lonelyProduct] = await h.owner
-        .insertInto('product')
-        .values([
-          { project_id: alpi, name: 'Ручний товар', price_eur: 10 },
-          { project_id: alpi, name: 'Ручний товар без рядків', price_eur: 20 },
-        ])
-        .returning('id')
-        .execute()
-      if (!handProduct || !lonelyProduct) throw new Error('товары не созданы')
+      const [handProduct, lonelyProduct] = [
+        {
+          id: await insertProduct(h.owner, { project_id: alpi, name: 'Ручний товар' }, { EUR: 10 }),
+        },
+        {
+          id: await insertProduct(
+            h.owner,
+            { project_id: alpi, name: 'Ручний товар без рядків' },
+            { EUR: 20 },
+          ),
+        },
+      ]
       const handLine = await h.owner
         .insertInto('deal_product')
         .values({

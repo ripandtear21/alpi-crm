@@ -1,8 +1,10 @@
 import { type Database, withProject } from '@alpi/db'
-import { TASK_TYPE_ICONS } from '@alpi/shared'
+import { roundDecimal, TASK_TYPE_ICONS } from '@alpi/shared'
 import { type Kysely, sql, type Transaction } from 'kysely'
 import { z } from 'zod'
+import { projectCurrencies } from '../currencies/store.ts'
 import type { PipedriveSyncClient } from '../pipedrive-filters/client.ts'
+import { type PriceEntry, writePrices } from '../products/prices.ts'
 import { withSyncProject } from './context.ts'
 import {
   currentProject,
@@ -35,7 +37,9 @@ import { listRoutes, type PipedriveRoute } from './routes.ts'
 //   причина — по префиксам (`splitLostReason`), ссылка — по тексту. Проигрыш без причины так и
 //   остаётся без неё (решение владельца 2026-12-24, crm-mvp/spec.md, 13.0.5; тикет 35).
 // - Тип задачи — в каждый проект маршрута; отключённый в Pipedrive — архивный.
-// - Товар — в каждый проект маршрута (или в выбранные); удалённый в Pipedrive — архивный.
+// - Товар — в каждый проект маршрута (или в выбранные); удалённый в Pipedrive — архивный. Цены — в
+//   валютах списка проекта, как в Pipedrive: чего там нет, то стирается (тикет crm-build/39). Архивная
+//   валюта годится: это прежние данные, а не выбор. Валюта не из списка не переносится.
 
 /** Группа причин без иерархии. */
 export const PIPEDRIVE_LOST_REASON_GROUP = 'Pipedrive'
@@ -554,23 +558,35 @@ async function syncTaskTypes(pass: ProjectPass, types: PdActivityType[]) {
  */
 const archivedChanged = (archived: boolean) => sql<boolean>`(archived_at is null) = ${archived}`
 
-/** Цены товара Pipedrive в столбцы CRM: EUR, UAH, USD; другие валюты не переносятся. */
-function productPrices(product: PdProduct) {
-  const price = (currency: string) => {
+/**
+ * Цены товара Pipedrive в валютах проекта `currencies`, до копеек, как их хранит база: иначе 9.999 при
+ * 10.00 в базе считалась бы новой каждую загрузку. null — в Pipedrive цены нет.
+ */
+const productPrices = (product: PdProduct, currencies: readonly string[]) =>
+  currencies.map((currency): PriceEntry => {
     const found = product.prices?.find((p) => p.currency.toUpperCase() === currency)?.price
-    return found === null || found === undefined || found < 0 ? null : found
-  }
-  return { price_eur: price('EUR'), price_uah: price('UAH'), price_usd: price('USD') }
+    const empty = found === null || found === undefined || found < 0
+    return { currency, price: empty ? null : roundDecimal(found, 2) }
+  })
+
+/** Цены товара в CRM — не `prices`. Сравнивает база, числами: 9.5 и «9.50» — одна цена. */
+function pricesChanged(prices: readonly PriceEntry[]) {
+  const wanted = Object.fromEntries(
+    prices.flatMap(({ currency, price }) => (price === null ? [] : [[currency, price]])),
+  )
+  return sql<boolean>`(
+    select coalesce(jsonb_object_agg(pp.currency, pp.price), '{}') from product_price pp
+    where pp.project_id = product.project_id and pp.product_id = product.id
+  ) is distinct from ${JSON.stringify(wanted)}::jsonb`
 }
 
 /** Каталог товаров в проекте транзакции; удалённые в Pipedrive — архивные. Возвращает число. */
 async function syncProducts(trx: Transaction<Database>, products: PdProduct[]) {
   const linked = await linkedIds(trx, 'product')
+  const currencies = [...(await projectCurrencies(trx, { lock: true })).keys()]
   for (const product of products) {
-    const values = {
-      name: fitName(product.name, PRODUCT_NAME_MAX, `Pipedrive ${product.id}`),
-      ...productPrices(product),
-    }
+    const name = fitName(product.name, PRODUCT_NAME_MAX, `Pipedrive ${product.id}`)
+    const prices = productPrices(product, currencies)
     const archived = product.is_deleted === true
     const id = linked.get(String(product.id))
     if (id === undefined) {
@@ -578,31 +594,32 @@ async function syncProducts(trx: Transaction<Database>, products: PdProduct[]) {
         .insertInto('product')
         .values({
           project_id: currentProject,
-          ...values,
+          name,
           archived_at: archived ? sql`now()` : null,
         })
         .returning('id')
         .executeTakeFirstOrThrow()
+      await writePrices(trx, row.id, prices)
       await link(trx, 'product', row.id, product.id)
     } else {
-      await trx
+      // Товар, у которого ничего не изменилось, не запирается и цен не пишет.
+      const { numUpdatedRows } = await trx
         .updateTable('product')
         .set({
-          ...values,
+          name,
           archived_at: archived ? sql`coalesce(archived_at, now())` : null,
           updated_at: sql`now()`,
         })
         .where('id', '=', id)
         .where((eb) =>
           eb.or([
-            eb('name', 'is distinct from', values.name),
-            sql<boolean>`(price_eur, price_uah, price_usd) is distinct from
-              (${values.price_eur}::numeric, ${values.price_uah}::numeric,
-                ${values.price_usd}::numeric)`,
+            eb('name', 'is distinct from', name),
+            pricesChanged(prices),
             archivedChanged(archived),
           ]),
         )
-        .execute()
+        .executeTakeFirst()
+      if (numUpdatedRows > 0n) await writePrices(trx, id, prices)
     }
   }
   return products.length

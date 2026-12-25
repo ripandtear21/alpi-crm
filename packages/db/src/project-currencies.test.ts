@@ -165,10 +165,9 @@ describe('список валют проекта (0096_project_currencies)', () 
     await contact('c', { budget: { amount: 10, currency: 'USD' }, note: 'текст', tags: ['x'] })
     await history('c', 'contact', 'custom.budget', { amount: 5, currency: 'EUR' }, null)
     // В `d` — цена товара (ноль — тоже цена) и цена, которую уже стёрли.
-    await owner
-      .insertInto('product')
-      .values({ project_id: at('d').id, name: 'Пакет', price_uah: 0 })
-      .execute()
+    await sql`
+      insert into product (project_id, name, price_uah) values (${at('d').id}, 'Пакет', 0)
+    `.execute(owner)
     await history('d', 'product', 'priceUsd', 40, null)
 
     const kept = await deals()
@@ -249,9 +248,14 @@ describe('список валют проекта (0096_project_currencies)', () 
     )
     expect(await usedCodes('h')).toEqual(['EUR', 'UAH'])
 
-    await owner
+    const product = await owner
       .insertInto('product')
-      .values({ project_id: at('i').id, name: 'Пакет', price_usd: 5 })
+      .values({ project_id: at('i').id, name: 'Пакет' })
+      .returning('id')
+      .executeTakeFirstOrThrow()
+    await owner
+      .insertInto('product_price')
+      .values({ project_id: at('i').id, product_id: product.id, currency: 'USD', price: 5 })
       .execute()
     expect(await usedCodes('i')).toEqual(['USD'])
   })

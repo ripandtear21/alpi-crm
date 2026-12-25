@@ -21,6 +21,7 @@ import {
 } from '../testing/api-harness.ts'
 import { createApiKey, createRole, type KeyClient } from '../testing/api-key.ts'
 import { problemOf } from '../testing/problem.ts'
+import { insertProduct } from '../testing/products.ts'
 import type { DealView } from './store.ts'
 
 // Строка товара сдвигает «Час оновлення» сделки (тикет crm-integrations-api/20): добавление,
@@ -124,17 +125,15 @@ describe('строка товара и «Час оновлення» сделк�
       .returning('id')
       .executeTakeFirstOrThrow()
     stage = { pipeline_id: pipeline.id, stage_id: first.id }
-    const product = async (values: { price_uah?: number; archived_at?: Date }) =>
-      (
-        await h.owner
-          .insertInto('product')
-          .values({ project_id: project, name: `Товар ${++counter}`, ...values })
-          .returning('id')
-          .executeTakeFirstOrThrow()
-      ).id
-    course = await product({ price_uah: 100 })
+    const product = (prices: Record<string, number>, archived_at: Date | null = null) =>
+      insertProduct(
+        h.owner,
+        { project_id: project, name: `Товар ${++counter}`, archived_at },
+        prices,
+      )
+    course = await product({ UAH: 100 })
     noPrice = await product({})
-    archived = await product({ price_uah: 100, archived_at: new Date() })
+    archived = await product({ UAH: 100 }, new Date())
     key = await createApiKey(h, admin, project, await createRole(h, project, fullPermissions()))
   })
 

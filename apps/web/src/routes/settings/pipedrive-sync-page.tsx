@@ -1,4 +1,4 @@
-import { PRODUCT_CURRENCIES } from '@alpi/shared'
+import { STARTER_CURRENCIES } from '@alpi/shared'
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useId, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -459,7 +459,7 @@ function ReportTable({
   // Валюта строки отчёта — как в Pipedrive: бывает пустой (сделки без суммы) или не из валют CRM
   // (UNKNOWN_CURRENCY); Intl на таком коде бросает RangeError — сумма тогда просто числом.
   const money = (cents: number, currency: string) =>
-    PRODUCT_CURRENCIES.some((known) => known === currency)
+    STARTER_CURRENCIES.some((known) => known === currency)
       ? format.formatMoney(cents / 100, currency)
       : format.formatNumber(cents / 100, { maximumFractionDigits: 2 })
   const totals = (count: number, cents: number, currency: string) =>

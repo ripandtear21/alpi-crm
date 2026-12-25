@@ -18,6 +18,7 @@ import {
   startApiHarness,
 } from '../../testing/api-harness.ts'
 import { createApiKey, createRole, type KeyClient } from '../../testing/api-key.ts'
+import { insertProduct } from '../../testing/products.ts'
 import { UNDO_REGISTRY } from '../bulk-undo/registry.ts'
 import type { UndoProgress } from '../routes.ts'
 import { HISTORY_UNDO_ACTION, undoBulkAction } from '../undo/action.ts'
@@ -161,14 +162,8 @@ describe('отмена новых действий ключа', () => {
     return { amount: Number(amount), lines: lines.length }
   }
 
-  async function product(): Promise<string> {
-    const { id } = await h.owner
-      .insertInto('product')
-      .values({ project_id: project, name: `Товар ${++counter}`, price_eur: '50' })
-      .returning('id')
-      .executeTakeFirstOrThrow()
-    return id
-  }
+  const product = () =>
+    insertProduct(h.owner, { project_id: project, name: `Товар ${++counter}` }, { EUR: 50 })
 
   /** Номера (или email) живых контактов `ids`. */
   async function liveKeys(field: 'phones' | 'emails', ids: string[]): Promise<string[][]> {

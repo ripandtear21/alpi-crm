@@ -9,7 +9,6 @@ import {
 import { type Selectable, sql } from 'kysely'
 import type { ChangeAuthor } from '../change-log/record.ts'
 import { dealLabelIds } from '../deals/store.ts'
-import { priceIn } from '../products/products.ts'
 import {
   attachedRow,
   canonical,
@@ -276,14 +275,20 @@ const PRODUCTS: MergeRegistryRow = {
     const target = currencyAfter(survivor, merged)
     const lines = await actor.db
       .selectFrom('deal_product as l')
-      .innerJoin('product as p', 'p.id', 'l.product_id')
+      // Цена каталога в валюте оставшейся; цены в ней нет — null.
+      .leftJoin('product_price as p', (join) =>
+        join
+          .onRef('p.project_id', '=', 'l.project_id')
+          .onRef('p.product_id', '=', 'l.product_id')
+          .on('p.currency', '=', target),
+      )
       .select(['l.id', 'l.quantity', 'l.unit_price', 'l.discount', 'l.discount_type'])
-      .select(['p.price_eur', 'p.price_uah', 'p.price_usd'])
+      .select('p.price as catalog_price')
       .where('l.deal_id', '=', pair.mergedId)
       .orderBy('l.id')
       .execute()
     return lines.map((line) => {
-      const price = merged.currency === target ? null : priceIn(line, target)
+      const price = merged.currency === target ? null : line.catalog_price
       return moved('deal_product', {
         itemId: line.id,
         value: {

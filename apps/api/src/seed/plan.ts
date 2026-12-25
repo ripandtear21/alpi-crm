@@ -1,5 +1,5 @@
 import { type FieldPreset, PROJECT_PRESETS, type PresetKey } from '@alpi/db'
-import type { DiscountType, ProductCurrency, TaxMethod } from '@alpi/shared'
+import type { DiscountType, STARTER_CURRENCIES, TaxMethod } from '@alpi/shared'
 import { addFilters, emptyFilters, type FiltersPlan } from './filters-plan.ts'
 import {
   addHistory,
@@ -87,10 +87,13 @@ export interface PlannedTeam {
   memberKeys: string[]
 }
 
+/** Валюты выдуманных сделок и цен: начальный список проекта. */
+type PlannedCurrency = (typeof STARTER_CURRENCIES)[number]
+
 export interface PlannedProduct {
   key: string
   name: string
-  prices: Record<ProductCurrency, number>
+  prices: Record<PlannedCurrency, number>
 }
 
 export interface PlannedOrganization {
@@ -143,7 +146,7 @@ export interface PlannedDeal {
    */
   lostReasonIndex: number | null
   amount: number
-  currency: ProductCurrency
+  currency: PlannedCurrency
   /** Ключ пользователя; null — общая очередь. */
   ownerKey: string | null
   /** null — сделка без контакта (тикет crm-deals/20). */
@@ -387,7 +390,7 @@ function person(random: Random) {
 }
 
 /** Сумма в валюте сделки: в основном евро, иногда гривна или доллар. */
-function pickCurrency(random: Random): ProductCurrency {
+function pickCurrency(random: Random): PlannedCurrency {
   return (['EUR', 'UAH', 'USD'] as const)[random.weighted([85, 10, 5])] ?? 'EUR'
 }
 
@@ -428,7 +431,7 @@ function priced(
   random: Random,
   products: PlannedProduct[],
   productKey: string,
-  currency: ProductCurrency,
+  currency: PlannedCurrency,
   linesChance: number,
 ): Pick<PlannedDeal, 'amount' | 'lines'> {
   const product = products.find((p) => p.key === productKey)

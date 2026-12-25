@@ -21,7 +21,8 @@ import type { InsertObject, UpdateObject } from 'kysely'
 import { sql } from 'kysely'
 import { diffFields, recordChanges } from '../change-log/record.ts'
 import { type Ctx, ok, optionalText, readBody, refuse, UUID } from '../contacts/http.ts'
-import { priceIn, readPrice } from '../products/products.ts'
+import { pricesIn } from '../products/prices.ts'
+import { readPrice } from '../products/products.ts'
 import {
   type DealContext,
   type DealRow,
@@ -289,19 +290,26 @@ async function insertLines(
   // deal_product_active в migrations/0011_products.ts).
   const found = await ctx.db
     .selectFrom('product')
-    .select(['id', 'archived_at', 'price_eur', 'price_uah', 'price_usd'])
+    .select(['id', 'archived_at'])
     .where('id', 'in', [...new Set(lines.map((line) => line.productId))])
     .orderBy('id')
     .forShare()
     .execute()
   const products = new Map(found.map((product) => [product.id, product]))
+  // Цены — одним запросом на все строки и после блокировки товаров (products/prices.ts).
+  const priceless = lines.filter((line) => line.unitPrice === undefined)
+  const prices = await pricesIn(
+    ctx.db,
+    [...new Set(priceless.map((line) => line.productId))],
+    deal.currency,
+  )
   const rows: InsertObject<Database, 'deal_product'>[] = []
   for (const [index, line] of lines.entries()) {
     const product = products.get(line.productId)
     if (!product) return { index, refusal: refuse(404, 'PRODUCT_NOT_FOUND') }
     if (product.archived_at !== null) return { index, refusal: refuse(422, 'PRODUCT_ARCHIVED') }
-    const price = line.unitPrice ?? priceIn(product, deal.currency)
-    if (price === null) return { index, refusal: refuse(422, 'PRICE_REQUIRED') }
+    const price = line.unitPrice ?? prices.get(product.id)
+    if (price === undefined) return { index, refusal: refuse(422, 'PRICE_REQUIRED') }
     const checked = line.stored
       ? ok(null)
       : checkDiscount({
