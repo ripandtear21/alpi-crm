@@ -165,6 +165,47 @@ describe('длинные заметки', () => {
       }
     })
 
+    it('без Content-Length увеличенного предела нет: 200 КБ без входа — 413, дальше обычного предела тело не читается', async () => {
+      const size = 200 * 1024
+      const chunk = new TextEncoder().encode('x'.repeat(10 * 1024))
+      for (const path of ['/v1/deals', notes, '/v1/tasks', '/v1/bulk-jobs']) {
+        const send = async (headers: Record<string, string>) => {
+          let read = 0
+          const body = new ReadableStream<Uint8Array>({
+            pull(controller) {
+              if (read >= size) return controller.close()
+              read += chunk.length
+              controller.enqueue(chunk)
+            },
+          })
+          const res = await h.app.request(path, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', ...headers },
+            body,
+            duplex: 'half',
+          } as RequestInit)
+          return { res, read }
+        }
+        const length = { 'content-length': String(size) }
+        // С Transfer-Encoding, и пустым тоже, размер из Content-Length не в счёт.
+        for (const headers of [
+          {},
+          { ...length, 'transfer-encoding': 'chunked' },
+          { ...length, 'transfer-encoding': '' },
+        ]) {
+          const unknown = await send(headers)
+          const label = `${path} ${JSON.stringify(headers)}`
+          expect(unknown.res.status, label).toBe(413)
+          expect(await problemOf(unknown.res), label).toEqual({ code: 'PAYLOAD_TOO_LARGE' })
+          expect(unknown.read, label).toBeLessThan(size)
+        }
+        // Размер объявлен — отказ во входе, тело не читается (одна порция — буфер потока).
+        const declared = await send(length)
+        expect(declared.res.status, path).toBe(401)
+        expect(declared.read, path).toBeLessThanOrEqual(chunk.length)
+      }
+    })
+
     it('isNoteWrite: только запись текста заметки', () => {
       for (const record of ['deals', 'contacts', 'organizations']) {
         expect(isNoteWrite('POST', `/v1/${record}/x/notes`)).toBe(true)

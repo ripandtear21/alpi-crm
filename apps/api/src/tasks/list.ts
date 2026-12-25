@@ -361,9 +361,15 @@ export async function listTasks(
     const [from, to] = PERIOD_DAYS[query.period]
     const today = sql`(${localNow})::date`
     // Неделя — с понедельника: date_trunc('week') в PostgreSQL — понедельник (ISO 8601).
-    const base = query.period.endsWith('_week')
+    const start = query.period.endsWith('_week')
       ? sql`cast(date_trunc('week', ${today}) as date)`
       : today
+    // День — готовой датой: внутри условия база его заранее не знает, ждёт треть всех задач и
+    // выбирает долгий план (тикет crm-build/26). Считает его по-прежнему она, часами проекта.
+    const { day } = await ctx.db
+      .selectNoFrom(sql<string>`cast(${start} as text)`.as('day'))
+      .executeTakeFirstOrThrow()
+    const base = dateSql(day)
     rows = rows
       .where(sql<boolean>`task.end_date >= ${base} + ${from}::int`)
       .where(sql<boolean>`task.start_date <= ${base} + ${to}::int`)

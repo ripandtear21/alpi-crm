@@ -108,12 +108,17 @@ export async function startApiHarness(appUser: string): Promise<ApiHarness> {
         headers.set('cookie', [...jar].map(([name, value]) => `${name}=${value}`).join('; '))
       }
       if (options.project !== undefined) headers.set(PROJECT_HEADER, options.project)
-      if (options.body !== undefined) headers.set('content-type', 'application/json')
+      const body = options.body === undefined ? undefined : JSON.stringify(options.body)
+      if (body !== undefined) {
+        headers.set('content-type', 'application/json')
+        // Размер тела браузер шлёт сам, а `Request` в тестах — нет.
+        headers.set('content-length', String(Buffer.byteLength(body)))
+      }
       for (const [name, value] of Object.entries(options.headers ?? {})) headers.set(name, value)
       const res = await target.request(`${ORIGIN}${path}`, {
         method,
         headers,
-        ...(options.body === undefined ? {} : { body: JSON.stringify(options.body) }),
+        ...(body === undefined ? {} : { body }),
       })
       for (const cookie of res.headers.getSetCookie()) {
         const [pair = ''] = cookie.split(';')

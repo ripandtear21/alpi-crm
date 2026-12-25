@@ -321,6 +321,12 @@ export function findDeal(ctx: DealContext, id: string, scope: Scope, lock = fals
 }
 
 /**
+ * Строка с одним из id `ids` — массивом, одним параметром: в запросе их не больше 65 535, а
+ * просроченных сделок у ночной очистки корзины бывает больше (тикет crm-build/26).
+ */
+const anyId = (ids: readonly string[]) => sql<boolean>`id = any(${[...ids]}::uuid[])`
+
+/**
  * Сделки `ids` под блокировкой до конца транзакции, в одном порядке (по id): одновременные
  * слияния и откаты не сцепятся. Без охвата, в том числе слитые и в корзине: проверяет вызывающий.
  *
@@ -331,12 +337,8 @@ export function findDeal(ctx: DealContext, id: string, scope: Scope, lock = fals
  */
 export async function lockDeals(db: Kysely<Database>, ids: readonly string[]): Promise<DealRow[]> {
   if (ids.length === 0) return []
-  const shared = await lockDealContacts(db, ids)
-  const rows = await selectDeals(db)
-    .where('id', 'in', [...ids])
-    .orderBy('id')
-    .forUpdate()
-    .execute()
+  const shared = new Set(await lockDealContacts(db, ids))
+  const rows = await selectDeals(db).where(anyId(ids)).orderBy('id').forUpdate().execute()
   // Основной контакт сменился, пока ждали контакты (сделки перенесло слияние контактов): его
   // блокировка — уже после сделки. shortcut: порядок здесь не соблюдён. Взаимоблокировку с ещё
   // одним слиянием этого контакта слияние и откат превращают в 409 MERGE_RETRY
@@ -345,7 +347,7 @@ export async function lockDeals(db: Kysely<Database>, ids: readonly string[]): P
   // Переделать, если такие отказы станут заметны в журнале.
   await shareContacts(
     db,
-    rows.flatMap((row) => row.primary_contact_id ?? []).filter((id) => !shared.includes(id)),
+    rows.flatMap((row) => row.primary_contact_id ?? []).filter((id) => !shared.has(id)),
   )
   return rows
 }
@@ -356,9 +358,18 @@ export async function lockDeals(db: Kysely<Database>, ids: readonly string[]): P
  * же порядке, что у слияния и отката, не сцепятся с ними (тикет crm-intake/12).
  */
 export async function lockDealChains(db: Kysely<Database>, ids: readonly string[]) {
-  const chain = [...ids]
-  for (const id of ids) chain.push(...(await mergedDealIds(db, id, 'all')))
-  return lockDeals(db, chain)
+  const { rows } = await sql<{ id: string }>`
+    with recursive chain(id) as (
+      select d.id from deal d where d.id = any(${[...ids]}::uuid[])
+      union
+      select d.id from deal d join chain on d.merged_into_id = chain.id
+    )
+    select id from chain
+  `.execute(db)
+  return lockDeals(
+    db,
+    rows.map((row) => row.id),
+  )
 }
 
 /**
@@ -372,7 +383,7 @@ export async function shareContacts(db: Kysely<Database>, ids: readonly string[]
   await db
     .selectFrom('contact')
     .select('id')
-    .where('id', 'in', unique)
+    .where(anyId(unique))
     .orderBy('id')
     .forShare()
     .execute()
@@ -388,11 +399,7 @@ export async function lockDealContacts(
   ids: readonly string[],
 ): Promise<string[]> {
   if (ids.length === 0) return []
-  const rows = await db
-    .selectFrom('deal')
-    .select('primary_contact_id')
-    .where('id', 'in', [...ids])
-    .execute()
+  const rows = await db.selectFrom('deal').select('primary_contact_id').where(anyId(ids)).execute()
   const contactIds = [...new Set(rows.flatMap((row) => row.primary_contact_id ?? []))]
   await shareContacts(db, contactIds)
   return contactIds

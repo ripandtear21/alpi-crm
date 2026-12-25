@@ -1,4 +1,5 @@
 import { withProject } from '@alpi/db'
+import { fullPermissions } from '@alpi/shared'
 import {
   CompiledQuery,
   type KyselyPlugin,
@@ -9,6 +10,7 @@ import {
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { createApp } from '../app.ts'
 import { type ApiHarness, type SignedInUser, startApiHarness } from '../testing/api-harness.ts'
+import { createRole } from '../testing/api-key.ts'
 
 // Защита от возврата медленных запросов менеджера (тикет crm-build/24) на настоящем PostgreSQL.
 //
@@ -58,6 +60,8 @@ describe('запросы менеджера не растут как «конт�
   let manager: SignedInUser
   /** Тимлид: в его команде — менеджер. */
   let lead: SignedInUser
+  /** Все сделки, но только свои контакты: у почти каждой сделки контакт проверяется отдельно. */
+  let mixed: SignedInUser
   let projectId: string
   let pipelineId: string
   let stageId: string
@@ -76,6 +80,16 @@ describe('запросы менеджера не растут как «конт�
     await h.addMember(projectId, other.id, 'manager')
     lead = await h.signIn()
     await h.addMember(projectId, lead.id, 'teamlead')
+    mixed = await h.signIn()
+    await h.addMember(projectId, mixed.id)
+    const permissions = fullPermissions()
+    permissions.scopes.contacts.read = 'own'
+    await h.owner
+      .updateTable('project_member')
+      .set({ role_id: await createRole(h, projectId, permissions) })
+      .where('project_id', '=', projectId)
+      .where('user_id', '=', mixed.id)
+      .execute()
     await h.owner.transaction().execute(async (trx) => {
       const team = await trx
         .insertInto('team')
@@ -417,6 +431,37 @@ describe('запросы менеджера не растут как «конт�
     },
     120_000,
   )
+
+  // Тикет crm-build/26: у этой роли охват контакта сделка сама не решает, и он читался по индексам
+  // для каждой сделки проекта — отборы и сортировка по контакту шли больше двух секунд.
+  it('все сделки, только свои контакты: охват контактов собирается один раз, а не у каждой сделки', async () => {
+    const { rows: sizes } = await sql<{ pages: number }>`
+      select sum(pg_relation_size(oid) / 8192)::int as pages from pg_class
+      where relname in ('contact', 'deal', 'deal_participant') and relkind = 'r'
+    `.execute(h.owner)
+    const tables = sizes[0]?.pages as number
+    const over: string[] = []
+    const check = async (path: string, plain: string, person = mixed, who = 'все сделки') => {
+      const limit = (await heaviest(plain, person)).pages + 3 * tables
+      const { pages } = await heaviest(path, person)
+      if (pages > limit) over.push(`${who}: ${path} — ${pages} страниц, предел ${limit}`)
+    }
+    // Сортировка берёт контакты всех сделок и у тех, кто видит не все сделки.
+    const byContact = `${deals}&sort=contact:asc`
+    await check(byContact, deals)
+    await check(byContact, deals, manager, 'менеджер')
+    await check(byContact, deals, lead, 'тимлид')
+    for (const path of ['/v1/deals/count', '/v1/deals/totals']) {
+      const plain = `${path}?status=any&archived=any`
+      for (const tree of [
+        LINKED['имя контакта не содержит'],
+        LINKED['имя контакта або выиграна'],
+      ]) {
+        await check(`${plain}&filter=${encodeURIComponent(JSON.stringify(tree))}`, plain)
+      }
+    }
+    expect(over).toEqual([])
+  }, 120_000)
 
   it('выгрузка CSV с набором контактов: памяти на набор столько же, сколько у экранов', async () => {
     // Набор, который не поместился в обычные 8 МБ, база перебирала бы заново для каждой сделки.

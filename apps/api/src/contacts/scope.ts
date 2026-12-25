@@ -1,6 +1,13 @@
 import type { Database } from '@alpi/db'
-import type { Scope } from '@alpi/shared'
-import { type Expression, type ExpressionBuilder, type RawBuilder, type SqlBool, sql } from 'kysely'
+import { SCOPES, type Scope } from '@alpi/shared'
+import {
+  type Expression,
+  type ExpressionBuilder,
+  expressionBuilder,
+  type RawBuilder,
+  type SqlBool,
+  sql,
+} from 'kysely'
 import { dealColumns, dealInScope } from '../deals/scope.ts'
 import { scopePredicate, type Viewer } from '../roles/scope.ts'
 
@@ -106,8 +113,63 @@ export function dealShowsPrimaryContact(scope: Scope, viewer: Viewer): RawBuilde
     and ${dealInScope(dealColumns(), scope, viewer)})`
 }
 
+/**
+ * Охват контактов `contacts` не уже охвата сделок `deals`: тогда каждая видимая сделка сама
+ * открывает свой основной контакт (dealShowsPrimaryContact), и проверять его отдельно не нужно.
+ */
+export const dealsShowTheirContacts = (deals: Scope, contacts: Scope): boolean =>
+  SCOPES.indexOf(contacts) >= SCOPES.indexOf(deals)
+
 /** Правила охвата контактов: контакт виден, если подходит хотя бы одно. */
 export const CONTACT_SCOPE_RULES: readonly ContactScopeRule[] = [...OWN_CONTACT_RULES, DEAL_RULE]
+
+/**
+ * Контакт с id `id` — в охвате `scope` по тем же правилам, что CONTACT_SCOPE_RULES у контакта не в
+ * корзине; корзину и слитые записи отсекает вызывающий. Правила сложены в один набор id (тикет
+ * crm-build/26): когда проверяемых строк много — все сделки проекта, — база один раз собирает набор,
+ * а не читает сделки каждого контакта; когда их мало, ищет по индексам, как прежде.
+ */
+export function liveContactInScope(
+  id: RawBuilder<unknown>,
+  scope: Scope,
+  viewer: Viewer,
+): RawBuilder<SqlBool> {
+  if (scope === 'all') return sql<SqlBool>`true`
+  return sql<SqlBool>`(exists (select 1 from (${openContactIds(scope, viewer)}) seen(id)
+    where seen.id = ${id}) is true)`
+}
+
+/** Id контактов, которые открывают их владелец, создатель и сделки не в корзине; с повторами. */
+function openContactIds(scope: Exclude<Scope, 'all'>, viewer: Viewer): RawBuilder<unknown> {
+  const eb = expressionBuilder<Database, 'contact'>()
+  const own = eb.or(OWN_CONTACT_RULES.map((rule) => rule(eb, scope, viewer)))
+  const deals = sql`d.deleted_at is null and d.merged_into_id is null
+    and ${dealInScope(dealColumns('d'), scope, viewer)}`
+  return sql`
+    select contact.id from contact where ${own}
+    union all
+    select d.primary_contact_id from deal d where ${deals}
+    union all
+    select p.contact_id from deal_participant p join deal d on d.id = p.deal_id where ${deals}`
+}
+
+/**
+ * То же условие на строку `contact`, что contactScopePredicate, для запроса, который берёт контакты
+ * всех сделок сразу (сортировка по контакту, deals/board.ts; тикет crm-build/26). `id in (набор)`
+ * база превращает в соединение и собирает набор один раз. Правила с EXISTS она в таком запросе
+ * проверяла по индексам у каждого контакта: сколько раз он понадобится, из них не видно.
+ * Правила корзины сравнивают отметку самого контакта, поэтому контакты в корзине проверяются ими.
+ */
+export function contactSetPredicate(scope: Scope, viewer: Viewer): RawBuilder<SqlBool> {
+  if (scope === 'all') return sql<SqlBool>`contact.merged_into_id is null`
+  const eb = expressionBuilder<Database, 'contact'>()
+  const rules = eb.or(CONTACT_SCOPE_RULES.map((rule) => rule(eb, scope, viewer)))
+  return sql<SqlBool>`(contact.merged_into_id is null and contact.id in (
+    ${openContactIds(scope, viewer)}
+    union all
+    select contact.id from contact where contact.deleted_at is not null and ${rules}
+  ))`
+}
 
 /**
  * Условие WHERE охвата контактов:
