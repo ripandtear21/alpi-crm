@@ -240,17 +240,27 @@ async function recordAttempt(
     .executeTakeFirst()
   // Адрес удалили, пока шёл запрос: его доставки и попытки удалены вместе с ним.
   if (!endpointLocked) return 'done'
-  await trx
-    .insertInto('webhook_delivery_attempt')
-    .values({
-      project_id: projectId,
-      delivery_id: deliveryId,
-      status_code: result.statusCode,
-      error: result.error,
-      duration_ms: result.durationMs,
-      response_body: result.responseBody,
-    })
-    .execute()
+  // Доставку вместе с событием удалила ночная очистка (jobs/webhook-purge.ts), пока шёл запрос.
+  // Попытку записать не к чему, а ответ адреса всё равно меняет его состояние. Дальше доставка не
+  // исчезнет: очистка сначала берёт адрес.
+  const kept = await trx
+    .selectFrom('webhook_delivery')
+    .select('id')
+    .where('id', '=', deliveryId)
+    .executeTakeFirst()
+  if (kept) {
+    await trx
+      .insertInto('webhook_delivery_attempt')
+      .values({
+        project_id: projectId,
+        delivery_id: deliveryId,
+        status_code: result.statusCode,
+        error: result.error,
+        duration_ms: result.durationMs,
+        response_body: result.responseBody,
+      })
+      .execute()
+  }
   const status = result.statusCode
   const bump = { attempts: sql<number>`attempts + 1`, updated_at: sql<Date>`now()` }
   const delivery = trx.updateTable('webhook_delivery').where('id', '=', deliveryId)
@@ -269,7 +279,7 @@ async function recordAttempt(
   }
   const after = await delivery.set(bump).returning('state').executeTakeFirst()
   // Пока шёл запрос, адрес отключили (и доставку отменили) — повторять нечего.
-  if (after?.state !== 'pending') return 'done'
+  if (after && after.state !== 'pending') return 'done'
   if (status === 410) {
     await disableEndpoint(trx, projectId, row.endpoint_id, 'gone_410')
     return 'done'
@@ -305,6 +315,7 @@ async function recordAttempt(
     await disableEndpoint(trx, projectId, row.endpoint_id, 'failing_5_days')
     return 'done'
   }
+  if (!kept) return 'done'
   if (job.retryCount >= job.retryLimit) {
     await delivery.set({ state: 'failed', next_attempt_at: null }).execute()
     return 'done'

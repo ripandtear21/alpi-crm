@@ -39,8 +39,8 @@ const STEP = 10
 const T3 = '2025-05-03T10:45:00Z'
 const T4 = '2026-01-10T10:00:00Z'
 
-/** Код PostgreSQL «недопустимый символ»: нулевой байт в тексте — ошибка одной записи. */
-const BAD_TEXT = 'зламаний\u0000текст'
+/** Текст, который база этих тестов не принимает (test_text, 23514): ошибка одной записи. */
+const BAD_TEXT = 'зламаний текст'
 
 interface Base {
   owner: Kysely<Database>
@@ -71,7 +71,7 @@ function dataset(): FakePipedrive {
     [62, { ...closed, person_id: 999 }],
     [63, { ...closed, person_id: null }],
     [64, { ...closed, currency: 'PLN' }],
-    // Удалённая, архивная, с нулевым байтом (22021), без времени версии (FORMAT).
+    // Удалённая, архивная, с текстом, которого база не примет (23514), без времени версии (FORMAT).
     [65, { ...closed, is_deleted: true }],
     [66, { ...closed, is_archived: true, archive_time: T3 }],
     [67, { ...closed, title: BAD_TEXT }],
@@ -157,6 +157,16 @@ async function openBase(database: string): Promise<Base> {
   const ownerUrl = url.href
   const owner = createDb(ownerUrl)
   await migrateToLatest(owner)
+  for (const [table, column] of [
+    ['contact', 'first_name'],
+    ['deal', 'title'],
+    ['task', 'subject'],
+  ] as const) {
+    await sql`
+      alter table ${sql.table(table)}
+        add constraint test_text check (${sql.ref(column)} <> ${sql.lit(BAD_TEXT)})
+    `.execute(owner)
+  }
   const password = randomBytes(16).toString('hex')
   const role = `resume_${database}`
   await sql`create role ${sql.id(role)} login password ${sql.lit(password)} in role alpi_app`.execute(
@@ -396,15 +406,15 @@ describe('загрузка с обрывами пишет то же, что ро
       expect(summary(resumed, entity)).toEqual(summary(whole, entity))
     }
     expect(summary(resumed, 'contact').failed).toEqual([
-      { id: 934, code: '22021' },
+      { id: 934, code: '23514' },
       { id: 936, code: 'FORMAT' },
     ])
     expect(summary(resumed, 'deal').failed).toEqual([
-      { id: 1067, code: '22021' },
+      { id: 1067, code: '23514' },
       { id: 1068, code: 'FORMAT' },
     ])
     expect(summary(resumed, 'task').failed).toEqual([
-      { id: 3102, code: '22021' },
+      { id: 3102, code: '23514' },
       { id: 3103, code: 'FORMAT' },
     ])
     expect(await isLinked(torn, 'contact', 934)).toBe(false)
@@ -568,7 +578,7 @@ describe('итог прерванной загрузки называет все
     const base = await openBase('report_torn')
     const expected = await command(whole)
     expect(expected.exit).toBe(1)
-    expect(errorTable(expected.report)).toContain('| contact | 934 | 22021 |')
+    expect(errorTable(expected.report)).toContain('| contact | 934 | 23514 |')
     expect(errorTable(expected.report)).toContain('| deal | 1068 | FORMAT |')
 
     await stopAt(base, 'task', 3018)
@@ -820,7 +830,7 @@ describe('итог прерванной загрузки называет все
     const resumed = await load(base)
     const { relink } = resumed.result ?? {}
     expect(relink?.fetched).toBe(2)
-    expect(summary(resumed, 'contact').failed).toContainEqual({ id: 999, code: '22021' })
+    expect(summary(resumed, 'contact').failed).toContainEqual({ id: 999, code: '23514' })
     expect(await isLinked(base, 'contact', 998)).toBe(true)
     expect(await openIssues(base, 'deal')).not.toContain('1076 PENDING_LINK')
   })
@@ -866,7 +876,7 @@ describe('итог прерванной загрузки называет все
       'deal',
       'note',
     ])
-    expect(failedRecords(result)).toContainEqual({ entity: 'contact', id: 934, code: '22021' })
+    expect(failedRecords(result)).toContainEqual({ entity: 'contact', id: 934, code: '23514' })
     expect(entityRow(renderLoadReport(result), 'deal')).toContain('не дописано: пройдено 30 из')
   })
 
