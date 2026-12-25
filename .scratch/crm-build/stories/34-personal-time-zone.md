@@ -183,7 +183,7 @@ export async function pageZones(
 
 ## 10. Утреннее напоминание один раз
 
-Code: `apps/api/src/notifications/reminders.ts:126-153` · key lines: 136, 142, 151
+Code: `apps/api/src/notifications/reminders.ts:127-154` · key lines: 137, 143, 152
 ```ts
       with due as (
         select m.user_id, l.at::date as day
@@ -265,7 +265,7 @@ function ownMove(
    - Строки: `apps/api/src/time-zone/zones.ts:35-38`
 2. Человек перелетел из Токио в Нью-Йорк сразу после утреннего списка. Почему второй не придёт и придёт ли завтрашний?
    - Ответ: отмеченный день идёт только вперёд. В Нью-Йорке ещё вчера, потом тот же день — оба не позже отмеченного. Следующий день позже, и список придёт.
-   - Строки: `apps/api/src/notifications/reminders.ts:126-153`
+   - Строки: `apps/api/src/notifications/reminders.ts:127-154`
 3. Настройку сменили между первой и второй страницей. В каком поясе вторая и что будет, если пояс в курсоре выдуман?
    - Ответ: в поясе первой страницы, он записан в курсоре. Выдуманный пояс не знают Node или база — ответ 400.
    - Строки: `apps/api/src/time-zone/zones.ts:75-85`
