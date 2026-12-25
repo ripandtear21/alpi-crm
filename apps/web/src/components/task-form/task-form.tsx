@@ -1,13 +1,18 @@
 import {
+  dayStart,
+  instantOf,
   MAX_TASK_LOCATION_LENGTH,
   MAX_TASK_NOTE_LENGTH,
   MAX_TASK_SUBJECT_LENGTH,
   TASK_PRIORITIES,
+  todayIn,
 } from '@alpi/shared'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { type FormEvent, useId, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { useFormat } from '../../format/format-provider.tsx'
+import { useFormat, useZones } from '../../format/format-provider.tsx'
+import { ZoneMark } from '../../format/zone-mark.tsx'
+import { ownClock, toViewer, type Zones } from '../../format/zones.ts'
 import { useHeld } from '../../held-data.ts'
 import { Button } from '../../ui/button.tsx'
 import { Checkbox } from '../../ui/checkbox.tsx'
@@ -30,9 +35,8 @@ import {
   endsBeforeStart,
   inputOf,
   newDraft,
+  requestOf,
   type TaskDraft,
-  todayIso,
-  toInput,
   withDuration,
   withStartDate,
   withStartTime,
@@ -54,6 +58,8 @@ import './task-form.css'
 // одним рядом.
 // Дата необязательна (тикет crm-tasks/16): «Без дати» снимает её вместе со временем, снятая отметка
 // возвращает прежние дату и время; до сохранения они остаются в черновике.
+// Дата и время — часами того, кто вводит (тикет crm-build/35). Пояса форма запоминает при открытии:
+// сменили пояс в другой вкладке — введённое остаётся и понимается по-прежнему, пояс — в подписи.
 
 /** Начальные значения новой задачи (окно «следующая задача», клик по сетке календаря). */
 export interface TaskDefaults {
@@ -164,12 +170,16 @@ function TaskFormBody({
   const complete = useCompleteTask(projectId)
   const errorText = useTaskErrorText()
   const formId = useId()
+  const [zones] = useState(useZones())
+  // Сохранённая задача, как её видит этот человек.
+  const [shown] = useState(() => task && toViewer(task, zones))
   // Архивный тип не предлагается; у старой задачи её тип остаётся кнопкой.
   const offered = types.filter((type) => type.archivedAt === null || type.id === task?.typeId)
   const [draft, setDraft] = useState<TaskDraft>(() =>
-    task
-      ? draftOf(task, links)
+    shown
+      ? draftOf(shown, links)
       : newDraft({
+          today: todayIn(zones.viewer),
           typeId:
             (
               offered.find((type) => type.id === defaults?.typeId) ??
@@ -194,7 +204,7 @@ function TaskFormBody({
 
   const save = useMutation({
     mutationFn: async (value: TaskDraft) => {
-      const input = toInput(value)
+      const input = requestOf(value, stored, zones)
       let saved: Task
       if (stored) {
         const change = changedFields(inputOf(stored), input)
@@ -264,7 +274,7 @@ function TaskFormBody({
     if (draft.typeId === '') return setInvalid(t('errors.typeRequired'))
     for (const field of undated ? [] : DATE_FIELDS) {
       const type = field === 'startDate' || field === 'endDate' ? 'date' : 'time'
-      const problem = dateProblem(type, draft[field], task?.[field])
+      const problem = dateProblem(type, draft[field], shown?.[field])
       if (problem !== null) {
         setBadDate(field)
         return setInvalid(t('errors.dateField', { field: t(`form.${field}`), problem }))
@@ -365,6 +375,7 @@ function TaskFormBody({
               />
             </div>
           </div>
+          {!undated && <FormZoneMark draft={draft} zones={zones} />}
           <Checkbox
             className="task-form__undated"
             label={t('form.undated')}
@@ -372,7 +383,9 @@ function TaskFormBody({
             onChange={(event) =>
               setStart(
                 'startDate',
-                event.target.checked ? '' : wholeStart.current.startDate || todayIso(),
+                event.target.checked
+                  ? ''
+                  : wholeStart.current.startDate || todayIn(zones.viewer),
               )
             }
           />
@@ -542,6 +555,7 @@ function TaskFormBody({
             endTime: finishedOnly(draft.endTime),
           }}
           draftId={task?.id ?? 'draft'}
+          zones={zones}
           subject={draft.subject.trim() || typeName || t('day.untitled')}
           ownerName={ownerOptions.find((owner) => owner.id === draft.ownerId)?.name ?? ''}
         />
@@ -550,17 +564,39 @@ function TaskFormBody({
   )
 }
 
+/**
+ * Чьими часами понимается введённое время. Человеку, у которого часы те же, что у проекта, подписи
+ * нет; пояс сменили, пока форма открыта, — есть.
+ */
+function FormZoneMark({ draft, zones }: { draft: TaskDraft; zones: Zones }) {
+  const current = useZones()
+  if (!ownClock(zones) && zones.viewer === current.viewer) return null
+  const date = finishedOnly(draft.startDate)
+  const time = finishedOnly(draft.startTime)
+  const at = time === '' ? dayStart(date, zones.viewer) : instantOf({ date, time }, zones.viewer)
+  // Дату дописывают — подпись по сегодняшнему дню.
+  const known = Number.isNaN(at.getTime()) ? new Date() : at
+  return (
+    <p className="task-form__zone">
+      <ZoneMark whose="viewer" at={known} zones={zones} />
+    </p>
+  )
+}
+
 /** Календарь дня ответственного справа: его задачи на дату начала и сама задача формы. */
 function OwnerDay({
   projectId,
   draft,
   draftId,
+  zones,
   subject,
   ownerName,
 }: {
   projectId: string
   draft: TaskDraft
   draftId: string
+  /** Пояса формы: день и задачи — её часами. */
+  zones: Zones
   subject: string
   ownerName: string
 }) {
@@ -585,7 +621,8 @@ function OwnerDay({
     doneAt: null,
   }
   // Сохранённая копия этой задачи заменяется черновиком — его и подсвечиваем.
-  const tasks = [...(day.data ?? []).filter((task) => task.id !== draftId), own]
+  const others = (day.data ?? []).filter((task) => task.id !== draftId)
+  const tasks = [...others.map((task) => toViewer(task, zones)), own]
   // Дата — модулем формата (тикет crm-pipedrive-look/39): «10 груд.» / «Dec 10». Недописанная
   // дата из поля — как есть.
   const dateText = isDay ? format.formatDayMonth(date) : date

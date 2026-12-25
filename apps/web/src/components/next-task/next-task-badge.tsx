@@ -200,11 +200,13 @@ function NearestTask({
       </p>
     )
   }
-  const date = nextTask.startDate === undefined ? task.data.startDate : nextTask.startDate
-  const time = nextTask.startDate === undefined ? task.data.startTime : nextTask.startTime
-  // Дата — календарный день проекта, время — на часах: модуль формата (тикет
-  // crm-pipedrive-look/39) не сдвигает их поясом браузера. «01.12.2026, 09:30» / «Dec 1, 2026,
-  // 9:30 AM».
+  const start =
+    nextTask.startDate === undefined
+      ? task.data
+      : { startDate: nextTask.startDate, startTime: nextTask.startTime ?? null }
+  // Часами смотрящего (тикет crm-build/35). «01.12.2026, 09:30» / «Dec 1, 2026, 9:30 AM».
+  const seen = startForViewer(start, zones)
+  const { startDate: date, startTime: time } = seen
   const when =
     date === null
       ? t('nextTask.undated')
@@ -212,7 +214,10 @@ function NearestTask({
   return (
     <div className="next-task-dialog__task">
       <p className="next-task-dialog__subject">{task.data.subject}</p>
-      <p className="next-task-dialog__when">{when}</p>
+      <p className="next-task-dialog__when">
+        {when}
+        <TaskZoneMark task={seen} />
+      </p>
       <Checkbox
         label={t('nextTask.done')}
         checked={task.data.doneAt !== null}

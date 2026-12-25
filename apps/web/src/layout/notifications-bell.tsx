@@ -163,12 +163,26 @@ export const notificationsQueryKey = (projectId: string) =>
 
 const HOURS = Array.from({ length: 24 }, (_, hour) => hour)
 
+type BellTask = NonNullable<NotificationItem['task']>
+
 /** Дата задачи YYYY-MM-DD как ДД.ММ.РРРР и время, если оно есть; без даты — null. */
-function taskStart(task: NonNullable<NotificationItem['task']>): string | null {
+function taskStart(task: Pick<BellTask, 'startDate' | 'startTime'>): string | null {
   if (task.startDate === null) return null
   const [year, month, day] = task.startDate.split('-')
   const date = `${day}.${month}.${year}`
   return task.startTime ? `${date} ${task.startTime}` : date
+}
+
+/** Когда задача — часами смотрящего (тикет crm-build/35), с подписью его пояса. */
+function TaskStart({ task }: { task: BellTask }) {
+  const { t } = useTranslation('layout')
+  const seen = startForViewer(task, useZones())
+  return (
+    <>
+      {taskStart(seen) ?? t('notifications.undated')}
+      <TaskZoneMark task={seen} />
+    </>
+  )
 }
 
 /** Колокольчик текущего проекта; `currentUserId` нужен окну задачи. */
@@ -429,7 +443,7 @@ export function NotificationsBell({
                       className="notifications__task"
                       onClick={() => openTask(item)}
                     >
-                      {item.task.subject} · {taskStart(item.task) ?? t('notifications.undated')}
+                      {item.task.subject} · <TaskStart task={item.task} />
                     </button>
                   ) : (
                     item.count === 1 &&

@@ -24,7 +24,7 @@ const shown = (root: HTMLElement) => [
 function inList(field: FieldDefinitionSummary, value: unknown) {
   const format = {
     language: 'uk',
-    formatter: createFormat(DEFAULT_FORMAT_SETTINGS),
+    formatter: createFormat({ ...DEFAULT_FORMAT_SETTINGS, timeZone: 'UTC' }),
     users: new Map<string, string>(),
     yes: 'Так',
     no: 'Ні',

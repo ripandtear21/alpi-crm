@@ -27,6 +27,7 @@ import { useTranslation } from 'react-i18next'
 import { applyServerLanguage, DEFAULT_LANGUAGE, isLanguage } from '../i18n/index.ts'
 import { createFormat, type Format } from './format.ts'
 import type { PreferencesApi } from './preferences-api.ts'
+import { type Zones, zonesOf } from './zones.ts'
 
 // Поставщик личных настроек в каркасе (тикет crm-pipedrive-look/04): `GET /api/me/preferences`
 // при входе в каркас (AppShell в router.tsx), формат дат и денег — хук `useFormat()`, язык
@@ -41,6 +42,10 @@ import type { PreferencesApi } from './preferences-api.ts'
 // Окно «Запланувати наступну задачу» и срок в нём (тикет crm-tasks/20) — ещё и общие для всех
 // устройств: их спрашивают у сервера заново, когда они нужны (latestNextTask), а выбор в этом окне
 // главнее ответа, только пока сервер его не сохранил.
+//
+// Часовые пояса экрана — отсюда же (тикет crm-build/35, хук `useZones()`): пояс проекта и личный. Все
+// моменты `useFormat()` — в поясе смотрящего; день проекта (дата продажи, окно отката) —
+// `useProjectFormat()`.
 
 const NEXT_TASK_FIELDS = ['nextTaskPrompt', 'nextTaskDays'] as const
 
@@ -100,8 +105,8 @@ interface PreferencesContextValue {
    * пользователя. Не отклоняется.
    */
   latestNextTask(): Promise<NextTaskPreferences>
-  /** Часовой пояс текущего проекта; нет — пояс браузера. */
-  timeZone: string | undefined
+  /** Пояс проекта и пояс смотрящего. */
+  zones: Zones
 }
 
 /** Выбор пользователя в этом окне: поля, которые он менял сам. `language: null` — снять выбор. */
@@ -175,8 +180,8 @@ export interface FormatProviderProps {
   /** Текущий проект: его язык — язык того, кто свой не выбирал. */
   projectId: string | undefined
   /**
-   * Часовой пояс текущего проекта (IANA, тикет crm-pipedrive-look/48): моменты времени экранов —
-   * в нём. Нет (адрес без проекта, тесты экранов) — пояс браузера.
+   * Часовой пояс текущего проекта (IANA, тикет crm-pipedrive-look/48). Нет (адрес без проекта,
+   * тесты экранов) — пояс компьютера.
    */
   timeZone?: string | undefined
   children: ReactNode
@@ -287,23 +292,44 @@ export function FormatProvider({
     }
   }, [api, userId, projectId, queryClient, queryKey])
 
+  const personal = preferences.timeZone
+  const zones = useMemo(() => zonesOf(timeZone, personal), [timeZone, personal])
   const value = useMemo(
-    () => ({ preferences, save, latestNextTask, timeZone }),
-    [preferences, save, latestNextTask, timeZone],
+    () => ({ preferences, save, latestNextTask, zones }),
+    [preferences, save, latestNextTask, zones],
   )
   return <PreferencesContext.Provider value={value}>{children}</PreferencesContext.Provider>
 }
 
 /**
+ * Пояса экрана: проекта и смотрящего. Личный не выбран — это один пояс. Вне FormatProvider (экраны
+ * входа, тесты) — пояс компьютера.
+ */
+export function useZones(): Zones {
+  const zones = useContext(PreferencesContext)?.zones
+  return useMemo(() => zones ?? zonesOf(undefined, null), [zones])
+}
+
+/**
  * Формат дат, времени, чисел и денег по личным настройкам и языку интерфейса. Вне FormatProvider
- * и до ответа сервера — dmy и 24h. Моменты времени — в часовом поясе проекта (тикет
- * crm-pipedrive-look/48); вне FormatProvider и без проекта — в поясе браузера.
+ * и до ответа сервера — dmy и 24h. Моменты времени — в поясе смотрящего: личном, а без него —
+ * проекта (тикеты crm-pipedrive-look/48, crm-build/35).
  */
 export function useFormat(): Format {
+  return useFormatIn(useZones().viewer)
+}
+
+/**
+ * Тот же формат в поясе проекта: дата продажи, выигрыша, проигрыша и товара — день проекта для всех,
+ * окно отката — тоже (решения 2 и 5 тикета crm-build/34). Рядом — подпись пояса (zone-mark.tsx).
+ */
+export function useProjectFormat(): Format {
+  return useFormatIn(useZones().project)
+}
+
+function useFormatIn(timeZone: string): Format {
   const { i18n } = useTranslation()
-  const context = useContext(PreferencesContext)
-  const preferences = context?.preferences
-  const timeZone = context?.timeZone
+  const preferences = useContext(PreferencesContext)?.preferences
   const language = isLanguage(i18n.language) ? i18n.language : DEFAULT_LANGUAGE
   const dateFormat = preferences?.dateFormat ?? DEFAULT_DATE_FORMAT
   const timeFormat = preferences?.timeFormat ?? DEFAULT_TIME_FORMAT
