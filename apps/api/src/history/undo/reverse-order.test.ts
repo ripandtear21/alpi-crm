@@ -246,6 +246,13 @@ describe('отмена нескольких операций', () => {
     return rows.map((row) => row.phone)
   }
 
+  /** Ещё один телефон контакта мимо истории, как у синхронизации Pipedrive. */
+  const addPhone = (contactId: string, phone: string) =>
+    h.owner
+      .insertInto('contact_phone')
+      .values({ project_id: project, contact_id: contactId, ...phoneRow(phone) })
+      .execute()
+
   // ---- Операции -------------------------------------------------------------------------------
 
   const newKey = () => createApiKey(h, admin, project, role)
@@ -776,8 +783,7 @@ describe('отмена нескольких операций', () => {
   })
 
   it('телефон ключ перенёс к другому контакту, у того его убирала отменённая Б — возвращается прежнему', async () => {
-    // Первым отмена доходит до нового хозяина: без прежнего рядом номер ей не отдать.
-    const [taker = '', giver = ''] = [await insertContact(), await insertContact()].sort()
+    const [giver, taker] = [await insertContact(), await insertContact()]
     const [own, moved, extra] = ['+380670000181', '+380670000182', '+380670000183']
     await send(admin, 'PATCH', `/contacts/${giver}`, { phones: [own, moved] })
     const [a, b] = [await newKey(), await newKey()]
@@ -793,6 +799,26 @@ describe('отмена нескольких операций', () => {
     expect([await phonesOf(giver), await phonesOf(taker)]).toEqual([[own, moved], []])
   })
 
+  // Прежнему номер не вернётся, поэтому и у нового его не забрать: решать надо по обоим сразу.
+  it('телефон: прежнему хозяину его не вернуть, у нового его убирала отменённая Б — остаётся у нового', async () => {
+    const [giver, taker] = [await insertContact(), await insertContact()]
+    const [own, moved] = ['+380670000211', '+380670000212']
+    const [extra, imported] = ['+380670000213', '+380670000214']
+    await send(admin, 'PATCH', `/contacts/${giver}`, { phones: [own, moved] })
+    const [a, b] = [await newKey(), await newKey()]
+    await send(a, 'PATCH', `/contacts/${giver}`, { phones: [own] })
+    await send(a, 'PATCH', `/contacts/${taker}`, { phones: [moved] })
+    await send(b, 'PATCH', `/contacts/${taker}`, { phones: [extra] })
+    await undo(b)
+    await addPhone(giver, imported)
+
+    const report = await undo(a)
+
+    expect(outcomes(report, giver)).toMatchObject({ phones: 'CHANGED_AFTER' })
+    expect(outcomes(report, taker)).toEqual({ phones: 'CONTACT_KEY_NOT_RETURNED' })
+    expect([await phonesOf(giver), await phonesOf(taker)]).toEqual([[own, imported], [moved]])
+  })
+
   it('телефон: у прежнего хозяина строки Б мешают, у нового нет — номер не пропадает', async () => {
     const [giver, taker] = [await insertContact(), await insertContact()]
     const [own, moved] = ['+380670000191', '+380670000192']
@@ -806,11 +832,8 @@ describe('отмена нескольких операций', () => {
     await send(a, 'PATCH', `/contacts/${taker}`, { phones: [moved] })
     await send(last, 'PATCH', `/contacts/${taker}`, { phones: [extra] })
     await undo(last)
-    // Номер мимо истории: у прежнего хозяина значение уже не то, что оставила А, и строки Б мешают.
-    await h.owner
-      .insertInto('contact_phone')
-      .values({ project_id: project, contact_id: giver, ...phoneRow(imported) })
-      .execute()
+    // У прежнего хозяина значение уже не то, что оставила А, — и строки Б мешают.
+    await addPhone(giver, imported)
 
     const report = await undo(a)
 

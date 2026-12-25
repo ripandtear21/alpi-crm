@@ -22,6 +22,9 @@ import type { UndoContext, UndoEntityHandler, UndoInspectRecord, UndoRegistry } 
 //   отменяемые операции не меняли (валюта, когда они меняли сумму), при них было таким, каким его
 //   оставила последняя строка истории до них, а нет её — каким его застала первая после.
 //
+// Пара, которая целиком записана до начала отменяемых операций, им и так не мешает: её отчёт не
+// читается. У сделки, которую много раз меняли и отменяли, иначе читались бы все прежние отчёты.
+//
 // Поле, значение которого прочитать нечем, считается разошедшимся. Отчёт отмены — без индекса по
 // записи, поэтому читается один раз на порцию записей, а не на каждую (action.ts, engine.ts). Ошибка
 // базы при этом отмену не останавливает ни в предпросмотре, ни в работе: ничего не найдено — всё чужое
@@ -69,6 +72,8 @@ interface HistoryRow {
   own: boolean
   /** Строка уже идущей отмены этих операций. */
   self: boolean
+  /** Записана не раньше, чем началась первая из отменяемых операций. */
+  late: boolean
 }
 
 /** Поле записи, чужие строки которого не мешают, если значение сейчас — одно из `expected`. */
@@ -116,7 +121,8 @@ async function findUndone(db: Kysely<Database>, query: UndoneQuery): Promise<Set
       o.id = any(array(
         select s.undone_by from history_operation s
         where s.id = any(${ops}) and s.undone_by is not null
-      )) as self
+      )) as self,
+      ${AT} >= (select min(s.started_at) from history_operation s where s.id = any(${ops})) as late
     from change_log c
     join history_operation o on o.project_id = c.project_id and o.id = c.operation_id
     where c.entity_type = ${type} and c.entity_id = any(${[...ids]}::uuid[]) and c.source is null
@@ -125,10 +131,12 @@ async function findUndone(db: Kysely<Database>, query: UndoneQuery): Promise<Set
     order by ${AT}, c.id
   `.execute(db)
 
+  const pairOf = (row: HistoryRow) => placeOf(row.undo_id, row.entity_id, row.field)
+  const late = new Set(rows.flatMap((row) => (row.late && !row.own ? [pairOf(row)] : [])))
   const reverted = await revertedPlaces(
     db,
     type,
-    rows.filter((row) => row.undone && !row.own),
+    rows.filter((row) => row.undone && !row.own && late.has(pairOf(row))),
   )
   if (reverted.size === 0) return new Set()
 
