@@ -1,7 +1,8 @@
 # Загрузка Pipedrive: файлы, прикреплённые только к задаче
 
 Type: task
-Status: open 2026-12-25T05:30Z
+Status: done 2026-12-25T08:33Z
+PR: #541
 Blocked by: None
 Risk: high
 Source: пункт 8 списка, который владелец одобрил целиком 2026-12-24 (`.scratch/crm-mvp/spec.md`, 13.0.5); остаток нашла сверка с кодом 2026-12-25. Способ — решение управляющей сессии, не слова владельца
@@ -28,15 +29,21 @@ Source: пункт 8 списка, который владелец одобри�
 
 - [ ] Одна миграция вперёд и назад.
   - evidence: test-run pass · packages/db/src/file-task.test.ts и project-isolation.test.ts: 0094_file_task вперёд и назад, отказ отката с файлами задач; GitHub run 51748131392, job «тесты» success · linux - · 7bd7b1ce37c136d7f692903e24252664e25efaf2
+  - evidence: review pass · PR #541 · - - · 59f337bfb65b8abc52184378135aa103add8368b
 - [ ] Тест на поддельном Pipedrive: база загружена кодом 6de299d2 с такими файлами, затем обновлена — файлы появились, прежние скачаны один раз.
   - evidence: test-run pass · pipedrive-sync/task-files.test.ts, «база, которую загрузил код 6de299d2»; в ветке bench то же с настоящим модулем files.ts из 6de299d2 (old-code-46.test.ts); GitHub run 51748131392, job «тесты» success · linux - · 7bd7b1ce37c136d7f692903e24252664e25efaf2
+  - evidence: review pass · PR #541 · - - · 59f337bfb65b8abc52184378135aa103add8368b
 - [ ] Тест: права на задачу, чужой проект, ключ API, корзина и окончательное удаление, ночная сверка.
   - evidence: test-run pass · files/task-files.test.ts: права, чужой проект, ключ API, корзина, окончательное удаление; pipedrive-sync/task-files.test.ts: ночная сверка; GitHub run 51748131392, job «тесты» success · linux - · 7bd7b1ce37c136d7f692903e24252664e25efaf2
+  - evidence: review pass · PR #541 · - - · 59f337bfb65b8abc52184378135aa103add8368b
 - [ ] Тест: обрыв на середине и повтор второй копии не создают.
   - evidence: test-run pass · pipedrive-sync/task-files.test.ts, «процесс оборвался на любой записи…», «обрыв посередине переезда…»; GitHub run 51748131392, job «тесты» success · linux - · 7bd7b1ce37c136d7f692903e24252664e25efaf2
+  - evidence: review pass · PR #541 · - - · 59f337bfb65b8abc52184378135aa103add8368b
 - [ ] Снимки формы задачи: 390 и 1440 px, обе темы. Данные выдуманные.
   - evidence: screenshot pass · 4 снимка .scratch/crm-pipedrive-sync/evidence/46-files-*.png, 390 и 1440 px, обе темы; данные выдуманные; GitHub run 51742771166, job «снимки» success · linux dev · 53c8e9fcce2934566d493b7b7fc8a21dbc024e39 · scrub: 2026-12-25
+  - evidence: review pass · PR #541 · - - · 59f337bfb65b8abc52184378135aa103add8368b
 - [ ] `pnpm verify` зелёный (CI).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51749781010 · ci - · 59f337bfb65b8abc52184378135aa103add8368b
 
 ## Результат
 
