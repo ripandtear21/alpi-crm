@@ -741,8 +741,8 @@ async function writeDeal(
   }
 
   const blocked = { id: row?.id ?? null, outcome: 'blocked', current: false } as const
-  // Сделка, которая переехала, может нести валюту, которой здесь нет: сумма — свою, деньги своих полей —
-  // свои. Другая валюта, сменённая вместе с переездом, проверяется по списку, как у новой сделки.
+  // Сделка, которая переехала, может нести валюту, которой здесь нет: сумма — только свою прежнюю. Другая
+  // валюта, сменённая вместе с переездом, проверяется по списку, как у новой сделки.
   const listed = await projectCurrencies(trx, { lock: true, archivedUsable: true })
   const withMoved = (codes: readonly string[]): ProjectCurrencies =>
     new Map([...listed, ...codes.map((code) => [code, { archived: false }] as const)])
@@ -753,8 +753,10 @@ async function writeDeal(
   if (owner.blocked) return blocked
 
   const { contactId, trashedContactId } = resolved.contact
+  // Деньгам своих полей — их прежние и валюта суммы: она уже принята и встанет в список, и повтор той же
+  // версии (fillCustomValues) иначе дописал бы значение, которое переезд отбросил.
   const mapped = await mapCustomValues(trx, 'deal', raw, ctx.fields, {
-    currencies: withMoved(moneyCurrencies(leaving?.custom)),
+    currencies: withMoved([pd.currency ?? '', ...moneyCurrencies(leaving?.custom)]),
   })
   // Переезд не меняет ни суммы, ни валюты и не отказывает: чужая валюта встаёт в список архивной.
   await keepMovedCurrencies(
