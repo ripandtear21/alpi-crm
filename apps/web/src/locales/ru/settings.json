@@ -146,8 +146,12 @@
       "STAGE_DELETED": "Открытая сделка на удалённом этапе",
       "LOST_REASON_ARCHIVED": "Причина проигрыша в архиве CRM",
       "PRODUCT_ARCHIVED": "Товар в архиве CRM",
+      "DEAL_REJECTED": "CRM не приняла данные сделки",
       "FIELD_TYPE_CHANGED": "Тип поля изменён в Pipedrive",
       "FIELD_DELETED": "Поле удалено в Pipedrive",
+      "FIELD_RULE_CONFLICT": "Поле не обновлено: правило обязательности в CRM не даёт сменить воронки, где его видно",
+      "FIELD_PURGED": "Поле окончательно удалено в CRM, а в Pipedrive осталось",
+      "FIELD_REJECTED": "CRM не приняла название, варианты или значения поля",
       "INCOMPLETE_LIST": "Pipedrive отдал не весь список",
       "NO_DISK_SPACE": "Ночной сверке не хватило места на диске",
       "CRM_RECORDS_LEFT": "Сделка ушла в другой проект, а созданное в CRM осталось"
