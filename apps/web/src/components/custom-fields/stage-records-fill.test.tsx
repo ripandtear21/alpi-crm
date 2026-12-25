@@ -147,7 +147,7 @@ describe('форма обязательных полей: записи сдел�
     enter('Знайти контакт', 'Марта')
     save()
     expect(sent).toEqual([])
-    fireEvent.click(await screen.findByRole('option', { name: /Марта Поруч/ }))
+    fireEvent.mouseDown(await screen.findByRole('option', { name: /Марта Поруч/ }))
     save()
     await waitFor(() => expect(sent).toHaveLength(1))
     expect(sent[0]).toEqual({
@@ -175,7 +175,7 @@ describe('форма обязательных полей: записи сдел�
     save()
     expect(await screen.findByText('Виберіть зі списку.')).toBeTruthy()
     enter('Контакт *', 'Ірина')
-    fireEvent.click(await screen.findByRole('option', { name: /Ірина/ }))
+    fireEvent.mouseDown(await screen.findByRole('option', { name: /Ірина/ }))
     await screen.findByLabelText('Клуб (контакт) *')
     expect(screen.queryByLabelText('Посада контакту *')).toBeNull()
     enter('Клуб (контакт) *', 'Ні')

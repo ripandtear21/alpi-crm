@@ -9,6 +9,7 @@ import {
   type RequiredFieldsMissing,
   type RolePermissions,
 } from '@alpi/shared'
+import { sql } from 'kysely'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import type { BulkAction, BulkActionRegistry } from '../bulk/registry.ts'
 import type { BulkJobSummary } from '../bulk/routes.ts'
@@ -258,7 +259,7 @@ describe('требования этапа к меткам, участникам,
     const body = problemFields(await json(answer, 422), 422) as unknown as {
       code: string
       details: RequiredFieldsMissing
-      errors: { field: string; code: string }[]
+      errors?: { field: string; code: string }[]
     }
     const system = missing.filter((field) => !('entity' in field))
     const records = missing.filter((field) => 'entity' in field)
@@ -270,7 +271,9 @@ describe('требования этапа к меткам, участникам,
       ...(system.length > 0 ? { system } : {}),
       ...(records.length > 0 ? { records } : {}),
     })
-    expect(body.errors.map(({ field }) => field).sort()).toEqual(missing.map(pathOf).sort())
+    // Названных полей нет — нет и `errors`.
+    const named = (body.errors ?? []).map(({ field }) => field)
+    expect(named.sort()).toEqual(missing.map(pathOf).sort())
   }
 
   interface Case {
@@ -366,10 +369,16 @@ describe('требования этапа к меткам, участникам,
 
     const missingOf = (rule: Rule): Missing => (typeof rule === 'string' ? can(rule) : own(rule))
 
-    /** Контакт и организация сделки: пустые или с заполненным полем. */
+    /** Контакт и организация сделки: пустые (владелец без `null` — создатель) или с заполненным полем. */
     const records = async (item: Case, filled: boolean) => ({
-      primary_contact_id: await contact(filled ? await item.contact?.() : {}),
-      organization_id: await organization(filled ? item.organization?.() : {}),
+      primary_contact_id: await contact({
+        ownerId: null,
+        ...(filled ? await item.contact?.() : {}),
+      }),
+      organization_id: await organization({
+        ownerId: null,
+        ...(filled ? item.organization?.() : {}),
+      }),
     })
 
     const saved = async (id: string) => {
@@ -563,8 +572,10 @@ describe('требования этапа к меткам, участникам,
     const at = await place(ofContact)
     const id = await deal(at, { primary_contact_id: await contact() })
     const res = await toStage(id, at.stages[1], { contactCustom: { [ofContact.code]: 5 } })
-    expect(res.status).toBe(400)
-    expect(JSON.stringify(await res.json())).toContain(`fill.contactCustom.${ofContact.code}`)
+    expect(problemFields(await json(res, 422), 422)).toMatchObject({
+      code: 'CUSTOM_FIELD_INVALID',
+      details: { path: `fill.contactCustom.${ofContact.code}` },
+    })
   })
 
   it('архивное своё поле не требуется, а правило остаётся; вернулось поле — вернулось и требование', async () => {
@@ -886,9 +897,9 @@ describe('требования этапа к меткам, участникам,
           'stage_id',
           'amount',
           'currency',
-          'expected_close_date',
           'organization_id',
           'owner_id',
+          sql<string | null>`expected_close_date::text`.as('expected_close_date'),
         ])
         .where('id', '=', id)
         .executeTakeFirstOrThrow()

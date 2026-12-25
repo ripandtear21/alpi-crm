@@ -483,7 +483,7 @@ describe('перенос в другую воронку', () => {
     enter(group.getByLabelText('Валюта'), 'UAH')
     typeWhole(group.getByLabelText('Очікувана дата закриття'), '2027-01-15')
     enter(group.getByRole('combobox', { name: 'Організація' }), 'Вигадана')
-    fireEvent.click(await opened.dialog.findByRole('option', { name: /Вигадана школа/ }))
+    fireEvent.mouseDown(await opened.dialog.findByRole('option', { name: /Вигадана школа/ }))
     enter(group.getByLabelText('Відповідальний'), LIST_COLLEAGUE.id)
     fireEvent.click(await group.findByRole('button', { name: /^Мітки/ }))
     fireEvent.click(group.getByRole('checkbox', { name: 'Гаряча' }))

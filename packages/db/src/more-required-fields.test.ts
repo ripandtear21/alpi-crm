@@ -210,7 +210,16 @@ describe('требования этапа к записям сделки (0095_m
       trx.selectFrom('system_field_required_stage').select('field').execute(),
     )
     expect(seen).toEqual([])
-    await expect(insert(own(fields.foreign), other)).rejects.toThrow(/row-level security/)
+    // Правило — только при выигрыше: триггеру этапа проверять нечего, и чужую строку, с полем и без,
+    // не пускает именно политика таблицы.
+    const won = { stage_id: null }
+    for (const row of [{ field: 'contactBirthday' }, own(fields.contact), own(fields.foreign)]) {
+      await expect(insert({ ...row, ...won }, other)).rejects.toThrow(/row-level security/)
+    }
+    const removed = await withProject(app, other, (trx) =>
+      trx.deleteFrom('system_field_required_stage').executeTakeFirstOrThrow(),
+    )
+    expect(removed.numDeletedRows).toBe(0n)
   })
 
   it('поле удалили окончательно — ушло и правило на нём, остальные на месте', async () => {
