@@ -4,6 +4,7 @@ import { type Kysely, sql, type Transaction } from 'kysely'
 import { z } from 'zod'
 import { keepMovedCurrencies, moneyCurrencies, projectCurrencies } from '../currencies/store.ts'
 import { type DealStatus, MAX_AMOUNT, MAX_TITLE_LENGTH } from '../deals/store.ts'
+import { hasDealRow } from '../deals/system-requirements.ts'
 import type { PipedriveSyncClient, Query } from '../pipedrive-filters/client.ts'
 import { OUT_OF_TRASH } from '../trash/mark.ts'
 import { applySourceTimes, withSyncProject } from './context.ts'
@@ -31,7 +32,14 @@ import {
   withRejectedIssue,
 } from './issues.ts'
 import { raiseLeft, resolveLeft } from './left-records.ts'
-import { findLinked, notNewerThan, raiseIssue, relink, resolveIssue } from './links.ts'
+import {
+  findLinked,
+  notNewerThan,
+  type PipedriveIssueKey,
+  raiseIssue,
+  relink,
+  resolveIssue,
+} from './links.ts'
 import {
   isNewer,
   optionalIdSchema,
@@ -585,6 +593,65 @@ async function clearInvented(trx: Transaction<Database>, row: DealRow, pd: PdDea
   await trx.updateTable('deal').set({ lost_reason_id: null }).where('id', '=', row.id).execute()
 }
 
+/**
+ * Сумма и валюта версии `pd`, которую CRM не записала из-за незнакомой валюты, а копия `row` с тех пор
+ * стала новее (тикет crm-build/40). `updated_at` двигает и то, что денег не касалось, — заметка, новое
+ * название, очистка корзины, — поэтому решает история полей. Валюта уже в списке проекта:
+ *
+ * - сумму или валюту после этой версии менял автор — человек, ключ API или источник регистраций:
+ *   остаются как есть, проблема `key` закрывается;
+ * - иначе пишутся только они: остальные правки и время копии не меняются;
+ * - валюта другая, а у сделки есть строки товаров: их цены — в прежней, и новая молча сменила бы их
+ *   (DEAL_HAS_PRODUCTS). Деньги прежние, проблема остаётся.
+ *
+ * Нет открытой проблемы — деньги версии CRM уже видела, и трогать их нельзя. Сделка и лид — одинаково.
+ */
+export async function writeWaitingMoney(
+  trx: Transaction<Database>,
+  row: { id: string; currency: string },
+  pd: { amount: number; currency: string; updatedAt: Date },
+  key: PipedriveIssueKey,
+  issues: PendingIssues,
+): Promise<void> {
+  const waiting = await trx
+    .selectFrom('pipedrive_issue')
+    .select('id')
+    .where('entity', '=', key.entity)
+    .where('pipedrive_id', '=', String(key.pipedriveId))
+    .where('code', '=', key.code)
+    .where('resolved_at', 'is', null)
+    .where(notNewerThan(pd.updatedAt))
+    .executeTakeFirst()
+  if (!waiting) return
+  const listed = await projectCurrencies(trx, { lock: true, archivedUsable: true })
+  if (!listed.has(pd.currency)) return
+  if (!(await moneyEdited(trx, row.id, pd.updatedAt))) {
+    if (row.currency !== pd.currency && (await hasDealRow(trx, 'deal_product', row.id))) return
+    await trx
+      .updateTable('deal')
+      .set({ amount: pd.amount, currency: pd.currency })
+      .where('id', '=', row.id)
+      .execute()
+  }
+  issues.resolve.push(key)
+}
+
+/** Менял ли автор сумму или валюту сделки `id` после `version`; строка без автора — системная. */
+async function moneyEdited(
+  trx: Transaction<Database>,
+  id: string,
+  version: Date,
+): Promise<boolean> {
+  const { rows } = await sql`
+    select 1 from change_log
+    where entity_type = 'deal' and entity_id = ${id}::uuid and source is null
+      and field in ('amount', 'currency') and occurred_at > ${version}
+      and num_nonnulls(actor_id, actor_api_key_id, actor_intake_source_id) > 0
+    limit 1
+  `.execute(trx)
+  return rows.length > 0
+}
+
 /** Что запись знает о связях сделки в проекте после проверок. */
 interface Resolved {
   pipelineId: string
@@ -706,13 +773,10 @@ async function writeDeal(
   ) {
     const live = row.deleted_at === null
     if (live) await clearInvented(trx, row, pd)
-    // Сделку правили в CRM позже этой версии: правка остаётся. Валюту версии с тех пор добавили в
-    // список — проблемы больше нет, иначе сверка перечитывала бы сделку каждую ночь.
-    if (
-      !sameTime(pd.updatedAt, row.updated_at) &&
-      (await projectCurrencies(trx)).has(pd.currency ?? '')
-    ) {
-      issues.resolve.push(dealKey(projectId, pd.pipedriveId, UNKNOWN_CURRENCY))
+    if (!sameTime(pd.updatedAt, row.updated_at)) {
+      const money = { ...pd, currency: pd.currency ?? '' }
+      const key = dealKey(projectId, pd.pipedriveId, UNKNOWN_CURRENCY)
+      await writeWaitingMoney(trx, row, money, key, issues)
     }
     // Та же версия, но организации в проекте раньше не было (PENDING_LINK) — досвязать. Только
     // живой сделке и только той же версией: в более старой версии организация могла быть другой.

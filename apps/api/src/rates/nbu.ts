@@ -34,13 +34,13 @@ export interface FetchNbuRatesOptions {
 }
 
 /**
- * Курсы валют `currencies` (по умолчанию EUR и USD) на дату `date`. Валюта, на которую НБУ ответил
- * пустым массивом, в результат не попадает. Ошибка HTTP, таймаут или непонятный ответ — исключение.
+ * Курсы валют `currencies` на дату `date`. Валюта, на которую НБУ ответил пустым массивом, в результат
+ * не попадает. Ошибка HTTP, таймаут или непонятный ответ — исключение.
  */
 export async function fetchNbuRates(
   date: IsoDate,
   options: FetchNbuRatesOptions,
-  currencies: readonly CurrencyCode[] = RATE_CURRENCIES,
+  currencies: readonly CurrencyCode[],
 ): Promise<NbuRate[]> {
   const rates: NbuRate[] = []
   for (const currency of currencies) {
@@ -50,25 +50,26 @@ export async function fetchNbuRates(
   return rates
 }
 
-/** За сколько дней до «сегодня» искать последний курс: выходные и праздники с запасом. */
+/** За сколько дней до названного искать последний курс: выходные и праздники с запасом. */
 export const LATEST_RATE_DAYS = 10
 
 /**
- * Последний курс `currency` на `today` или раньше, не старше LATEST_RATE_DAYS дней; null — НБУ его не
- * публикует. На сегодня курса нет (выходной) — прежние дни спрашиваются разом. Любая ошибка НБУ —
- * исключение: «курса нет» можно сказать, только когда НБУ ответил по каждому дню.
+ * Последний курс `currency` на `day` или раньше, не старше LATEST_RATE_DAYS дней и позже `after` —
+ * курса, который уже есть; null — такого нет. На сам `day` курса нет (выходной) — прежние дни
+ * спрашиваются разом. Любая ошибка НБУ — исключение: «курса нет» можно сказать, только когда НБУ
+ * ответил по каждому дню.
  */
 export async function fetchLatestRate(
   currency: CurrencyCode,
-  today: IsoDate,
+  day: IsoDate,
   options: FetchNbuRatesOptions,
+  after: IsoDate = '',
 ): Promise<NbuRate | null> {
-  const current = await fetchRate(currency, today, options)
+  const current = await fetchRate(currency, day, options)
   if (current !== null) return current
+  const days = Array.from({ length: LATEST_RATE_DAYS }, (_, index) => addDays(day, -index - 1))
   const earlier = await Promise.all(
-    Array.from({ length: LATEST_RATE_DAYS }, (_, index) =>
-      fetchRate(currency, addDays(today, -index - 1), options),
-    ),
+    days.filter((date) => date > after).map((date) => fetchRate(currency, date, options)),
   )
   return earlier.find((rate) => rate !== null) ?? null
 }
@@ -97,11 +98,12 @@ async function fetchRate(
   } catch (error) {
     if (error instanceof NbuError) throw error
     if (timeout.signal.aborted) {
-      throw new NbuError(`НБУ не ответил за ${timeoutMs / 1000} с: ${what}`, { cause: error })
+      const seconds = timeoutMs / 1000
+      throw new NbuUnreachableError(`НБУ не ответил за ${seconds} с: ${what}`, { cause: error })
     }
     if (error instanceof SyntaxError) throw new NbuError(`НБУ прислал не JSON: ${what}`)
     // Сбой сети или остановка задачи: текст ошибки fetch данных ответа не несёт.
-    throw new NbuError(`НБУ недоступен: ${what}`, { cause: error })
+    throw new NbuUnreachableError(`НБУ недоступен: ${what}`, { cause: error })
   } finally {
     clearTimeout(timer)
   }
@@ -112,6 +114,9 @@ async function fetchRate(
 export class NbuError extends Error {
   override name = 'NbuError'
 }
+
+/** НБУ не ответил вовсе: таймаут, сбой сети, остановка задачи. Следующий запрос ждал бы так же. */
+export class NbuUnreachableError extends NbuError {}
 
 const NBU_DATE = /^(\d{2})\.(\d{2})\.(\d{4})$/
 

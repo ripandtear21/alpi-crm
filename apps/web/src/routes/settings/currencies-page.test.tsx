@@ -118,7 +118,9 @@ describe('экран «Валюти»', () => {
       const api = await open()
       api.rate = 'not_published'
       await add('XTS')
-      expect(await status()).toMatch(/^Валюту XTS додано\. НБУ не публікує курс XTS\. Перевірте код/)
+      expect(await status()).toMatch(
+        /^Валюту XTS додано\. НБУ не публікує курс XTS\. Перевірте код/,
+      )
       await waitFor(async () => expect(await rows()).toHaveLength(4))
       api.rate = 'unavailable'
       await add('PLN')

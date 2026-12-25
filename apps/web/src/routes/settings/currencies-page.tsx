@@ -91,25 +91,25 @@ function CurrencyList({ projectId }: { projectId: string }) {
       ? t(`currencies.errors.${code}`)
       : (offlineText(error) ?? t('currencies.errors.unknown'))
   }
-  const change = useMutation({
-    mutationFn: (action: () => Promise<unknown>) => action(),
+  // Действие отдаёт текст об успехе.
+  const save = useMutation({
+    mutationFn: (action: () => Promise<string>) => action(),
     onMutate: () => setNotice(null),
-    onSuccess: () => setNotice({ kind: 'status', text: t('directory.saved') }),
+    onSuccess: (text) => setNotice({ kind: 'status', text }),
     onError: (error) => setNotice({ kind: 'alert', text: errorText(error) }),
     onSettled: () => queryClient.invalidateQueries({ queryKey }),
   })
-  const add = useMutation({
-    mutationFn: (code: string) => api.add(projectId, code.toUpperCase()),
-    onMutate: () => setNotice(null),
-    onSuccess: ({ currency: { code }, outcome, rate }) => {
-      const text = t(`currencies.outcome.${outcome}`, { code })
-      const warning = rate === 'published' ? '' : ` ${t(`currencies.rate.${rate}`, { code })}`
-      setNotice({ kind: 'status', text: text + warning })
-    },
-    onError: (error) => setNotice({ kind: 'alert', text: errorText(error) }),
-    onSettled: () => queryClient.invalidateQueries({ queryKey }),
-  })
-  const pending = change.isPending || add.isPending
+  const change = (action: () => Promise<unknown>) =>
+    save.mutate(async () => {
+      await action()
+      return t('directory.saved')
+    })
+  const add = async (input: string) => {
+    const { currency, outcome, rate } = await api.add(projectId, input.toUpperCase())
+    const { code } = currency
+    const text = t(`currencies.outcome.${outcome}`, { code })
+    return rate === 'published' ? text : `${text} ${t(`currencies.rate.${rate}`, { code })}`
+  }
 
   const names = new Intl.DisplayNames([i18n.language], { type: 'currency' })
   const failed = loadFailed(currencies)
@@ -138,12 +138,10 @@ function CurrencyList({ projectId }: { projectId: string }) {
               name={names.of(currency.code) ?? currency.code}
               index={index}
               count={rows.length}
-              pending={pending}
-              onChange={(next) => change.mutate(() => api.update(projectId, currency.code, next))}
-              onMove={(delta) =>
-                change.mutate(() => api.reorder(projectId, moved(codes, index, delta)))
-              }
-              onRemove={() => change.mutate(() => api.remove(projectId, currency.code))}
+              pending={save.isPending}
+              onChange={(next) => change(() => api.update(projectId, currency.code, next))}
+              onMove={(delta) => change(() => api.reorder(projectId, moved(codes, index, delta)))}
+              onRemove={() => change(() => api.remove(projectId, currency.code))}
             />
           ))}
         </ol>
@@ -151,10 +149,10 @@ function CurrencyList({ projectId }: { projectId: string }) {
       {rows && (
         <AddForm
           label={t('currencies.add')}
-          pending={pending}
+          pending={save.isPending}
           suggestions={suggestions}
-          onAdd={(code) =>
-            add.mutateAsync(code).then(
+          onAdd={(input) =>
+            save.mutateAsync(() => add(input)).then(
               () => true,
               () => false,
             )

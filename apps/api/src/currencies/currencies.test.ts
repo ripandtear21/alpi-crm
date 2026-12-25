@@ -13,6 +13,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import { createApp } from '../app.ts'
 import { DEAL_CHANGE_REGISTRY } from '../deals/bulk-change.ts'
 import type { DealView } from '../deals/store.ts'
+import { addDays, NBU_TIMEZONE, todayIn } from '../rates/dates.ts'
 import {
   type ApiHarness,
   type Method,
@@ -504,7 +505,16 @@ describe('валюты проекта', () => {
       return { add, asked }
     }
     const savedRates = async () =>
-      (await h.owner.selectFrom('exchange_rate').select(['currency', 'rate', 'source']).execute())
+      h.owner
+        .selectFrom('exchange_rate')
+        .select([
+          sql<string>`to_char(rate_date, 'YYYY-MM-DD')`.as('day'),
+          'currency',
+          'rate',
+          'source',
+        ])
+        .orderBy('rate_date', 'desc')
+        .execute()
 
     it('новая — в конец списка, с записью в журнале; курс сохранён, и итоги его увидят сразу', async () => {
       const { add } = withNbu('rate')
@@ -520,13 +530,54 @@ describe('валюты проекта', () => {
         entity_id: 'SEK',
         details: { name: 'SEK' },
       })
-      expect(await savedRates()).toEqual([{ currency: 'SEK', rate: '4.500000', source: 'nbu' }])
+      const today = todayIn(NBU_TIMEZONE)
+      const rate = { currency: 'SEK', rate: '4.500000', source: 'nbu' }
+      // И за день до сегодня: на западе от Киева проект ещё живёт вчерашним днём.
+      expect(await savedRates()).toEqual([
+        { day: today, ...rate },
+        { day: addDays(today, -1), ...rate },
+      ])
       // Новую валюту сразу можно поставить сделке, а использованную — уже не удалить.
       const deal = await newDeal({ amount: 5, currency: 'SEK' })
       await refused(await call(admin, 'DELETE', '/currencies/SEK'), 409, {
         code: 'CURRENCY_IN_USE',
       })
       await h.owner.deleteFrom('deal').where('id', '=', deal.id).execute()
+    })
+
+    it('проект в самом западном поясе: сумма в добавленной валюте сразу в итоге, а не «без курсу»', async () => {
+      await h.owner
+        .insertInto('exchange_rate')
+        .values(
+          (['EUR', 'USD'] as const).map((currency) => ({
+            rate_date: '2026-01-05',
+            currency,
+            rate: 40,
+          })),
+        )
+        .execute()
+      await h.owner
+        .updateTable('project')
+        .set({ timezone: 'Pacific/Pago_Pago' })
+        .where('id', '=', project)
+        .execute()
+      const { add } = withNbu('rate')
+      await json(await add('SEK'), 201)
+      const deal = await newDeal({ amount: 10, currency: 'SEK' })
+      try {
+        const totals = await json<object>(
+          await call(admin, 'GET', `/deals/totals?filter=${filterOf('in', ['SEK'])}`),
+        )
+        expect(totals).toMatchObject({ sums: { SEK: 10 }, totalUah: 45 })
+        expect(totals).not.toHaveProperty('unrated')
+      } finally {
+        await h.owner.deleteFrom('deal').where('id', '=', deal.id).execute()
+        await h.owner
+          .updateTable('project')
+          .set({ timezone: 'Europe/Kyiv' })
+          .where('id', '=', project)
+          .execute()
+      }
     })
 
     it('НБУ не публикует и НБУ не ответил — разные ответы, а валюта добавлена', async () => {
@@ -564,7 +615,10 @@ describe('валюты проекта', () => {
         seen.push(rows[0])
       })
       await json(await add('NOK'), 201)
-      expect(seen).toEqual([{ added: 1, open: 0 }])
+      expect(seen).toEqual([
+        { added: 1, open: 0 },
+        { added: 1, open: 0 },
+      ])
     })
 
     it('повтор — «уже есть», архивная — возврат, удалённая — снова новая; дублей нет', async () => {
@@ -574,7 +628,7 @@ describe('валюты проекта', () => {
       expect(await json<Added>(await add('PLN'))).toMatchObject({ outcome: 'exists' })
       expect(await all()).toEqual(before)
       expect(await audit()).toEqual(written)
-      expect(asked).toEqual(['PLN'])
+      expect(new Set(asked)).toEqual(new Set(['PLN']))
 
       const usd = await json<Added>(await add('USD'))
       expect(usd).toMatchObject({
@@ -641,8 +695,8 @@ describe('валюты проекта', () => {
       const mine = await json<Added>(await add('SEK'), 201)
       const theirs = await json<Added>(await add('SEK', { project: other }), 201)
       expect(theirs).toEqual({ ...mine, currency: { ...mine.currency, position: 4 } })
-      // Курс уже в базе, но НБУ спрошен и во второй раз.
-      expect(asked).toEqual(['SEK', 'SEK'])
+      // Курс уже в базе, но НБУ спрошен и во второй раз — теми же двумя запросами.
+      expect(asked).toEqual(['SEK', 'SEK', 'SEK', 'SEK'])
       expect((await call(admin, 'DELETE', '/currencies/SEK')).status).toBe(204)
       expect((await all(other)).map(({ code }) => code)).toContain('SEK')
     })

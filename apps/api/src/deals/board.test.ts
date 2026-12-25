@@ -500,6 +500,9 @@ describe('канбан: выдача, агрегаты, требования э�
           expect(other.rateDate).toBe('2024-03-15')
           const first = other.stages.find((s) => s.stageId === pipeline.stages[0])
           expect(first?.totalUah).toBe(68049.96)
+          // Этап «нулі»: в PLN одни нули — её курс итога не меняет и дату не сдвигает.
+          const zeros = await totalsAt(admin, FRIDAY_NOON, mixed.stages[3] ?? '')
+          expect(zeros).toMatchObject({ sums: { PLN: 0 }, totalUah: 0, rateDate: '2024-03-15' })
         } finally {
           await h.owner.deleteFrom('exchange_rate').where('currency', '=', 'PLN').execute()
         }

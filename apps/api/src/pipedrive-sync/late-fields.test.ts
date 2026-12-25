@@ -420,6 +420,45 @@ describe('поле и вариант появились между чтения�
     await runReconcile(options(base, cache, 91))
     expect(await priority()).toBe('high')
   })
+
+  it('деньги в валюте, которой нет в списке: валюту добавили — лиду их дописывает ночная сверка, сделке — новая правка в Pipedrive или загрузка (тикет crm-build/40)', async () => {
+    const { base, cache } = await opened('late_currency')
+    describeNew(base)
+    const money = (amount: number) => ({ [SUM]: { value: amount, currency: 'PLN' } })
+    setDeals(base, { 1003: money(100), 1007: money(200) })
+    const { leads } = base.fake.state
+    leads.set(LEAD, lead(LEAD, { [SUM]: 90, [`${SUM}_currency`]: 'PLN', update_time: AT }))
+    await pollWithin(base, cache)
+    await runPoll(options(base, cache, 61))
+    const amounts = async () => [
+      await valuesOf(base, 'deal', 1003),
+      await valuesOf(base, 'deal', 1007),
+      await valuesOf(base, 'lead', LEAD),
+    ]
+    const written = (amount: number) => ({ 'Сума договору': { amount, currency: 'PLN' } })
+    const issue = [`deal_field ${SUM} UNMAPPED_FIELD`]
+    expect(await fieldNames(base, 'alpi')).toContain('Сума договору')
+    expect(await amounts()).toEqual([{}, {}, {}])
+    expect(await unmapped(base)).toEqual(issue)
+
+    await sql`
+      insert into project_currency (project_id, code, position)
+      values (${projectOf(base, 'alpi')}::uuid, 'PLN', 4)
+    `.execute(base.owner)
+    await runReconcile(options(base, cache, 62))
+    // Проблема записана на поле, а не на сделку: та же версия сделки ночью не перечитывается.
+    expect(await amounts()).toEqual([{}, {}, written(90)])
+    expect(await unmapped(base)).toEqual(issue)
+
+    base.fake.change('deals', 1003, { update_time: '2026-12-14T11:00:00Z' })
+    await runPoll(options(base, cache, 130))
+    expect(await amounts()).toEqual([written(100), {}, written(90)])
+
+    expect(await load(base)).not.toBeNull()
+    expect(await amounts()).toEqual([written(100), written(200), written(90)])
+    expect(await waiting(base)).toEqual([])
+    expect(await unmapped(base)).toEqual([])
+  })
 })
 
 describe('чего дописывание не трогает', () => {

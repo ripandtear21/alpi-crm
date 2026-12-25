@@ -13,19 +13,23 @@ import { useFormat } from '../../../format/format-provider.tsx'
 
 type Sums = Partial<Record<CurrencyCode, number>>
 
-export interface UahTotalProps {
+/** Деньги сделок в ответах API: этапа канбана и списка. */
+export interface DealSums {
   /** Суммы по валютам: только валюты, где сделки есть. */
   sums: Sums
-  /** Итог в гривнах по курсу на `rateDate`; нет — курсов нет или вся сумма в `unrated`. */
+  /** Итог в гривнах по курсу НБУ на `rateDate`; нет — курсов нет или вся сумма в `unrated`. */
   totalUah?: number | undefined
-  /** Суммы в валютах без курса: в `totalUah` не входят. */
+  /** Суммы в валютах без курса: в `totalUah` не входят (тикет crm-build/40). */
   unrated?: Sums | undefined
+}
+
+export interface UahTotalProps extends DealSums {
   /** Дата курса НБУ (ГГГГ-ММ-ДД); null — курсов нет. */
   rateDate: string | null
   /**
    * Одна строка для шапки колонки канбана: «≈ N ₴», без курса — суммы по валютам через «·»;
    * пометка «курс НБУ недоступний» уходит в подсказку; сумм нет — «0 ₴» без подсказки. Суммы без
-   * курса (UnratedSums) шапка ставит сама, своими строками.
+   * курса (UnratedSums) шапка ставит сама, своими строками, а когда других нет — вместо итога.
    */
   compact?: boolean
 }
@@ -42,7 +46,7 @@ export function UahTotal({ sums, totalUah, unrated, rateDate, compact = false }:
     return <span className="uah-total">{format.formatMoney(0, 'UAH')}</span>
   }
   // Все деньги — в валютах без курса: итога нет, а курсы есть, и «курс НБУ недоступний» был бы неправдой.
-  if (!rated && unrated) return compact ? null : <UnratedSums unrated={unrated} />
+  if (!rated && unrated) return <UnratedSums unrated={unrated} />
   if (!rated && !compact) {
     return (
       <>

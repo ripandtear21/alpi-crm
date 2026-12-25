@@ -816,10 +816,7 @@ describe('ночная сверка Pipedrive', () => {
     setDeal(25, { ...pln, value: 888 })
     for (const id of [LEAD, KNOWN]) {
       const value = { amount: 90, currency: 'PLN' }
-      fake.state.leads.set(
-        id,
-        lead(id, { person_id: 921, value, update_time: pln.update_time }),
-      )
+      fake.state.leads.set(id, lead(id, { person_id: 921, value, update_time: pln.update_time }))
     }
     const waiting = [
       ['deal', 1063],
@@ -841,7 +838,8 @@ describe('ночная сверка Pipedrive', () => {
     expect(await leadDeal(LEAD)).toBeNull()
     expect(await copy('deal', alpi, 1021)).toEqual(untouched)
 
-    // Сделку и сделку из лида тем временем правил человек: его правка новее версии Pipedrive.
+    // Сделку и сделку из лида тем временем правил человек: его правка новее версии Pipedrive. Правки,
+    // которые денег не касались, — в waiting-money.test.ts.
     const editedIds = [
       String((await copy('deal', alpi, 1025))?.id),
       String((await leadDeal(KNOWN))?.id),
@@ -851,6 +849,12 @@ describe('ночная сверка Pipedrive', () => {
       .set({ title: 'Правка людини', amount: 5, updated_at: new Date('2026-04-01T10:00:00Z') })
       .where('id', 'in', editedIds)
       .execute()
+    await sql`
+      insert into change_log (project_id, entity_type, entity_id, field, occurred_at, actor_id)
+      select ${alpi}::uuid, 'deal', id::uuid, 'amount', '2026-04-01T10:00:00Z',
+        (select owner_id from deal where project_id = ${alpi}::uuid and owner_id is not null limit 1)
+      from unnest(${editedIds}::text[]) as e (id)
+    `.execute(owner)
     const editedDeals = () =>
       owner.selectFrom('deal').selectAll().where('id', 'in', editedIds).orderBy('id').execute()
     const edited = await editedDeals()

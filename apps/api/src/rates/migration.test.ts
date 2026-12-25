@@ -179,7 +179,8 @@ describe('миграция 0035_exchange_rate', () => {
         .execute(db)
         .then(({ rows }) => rows)
     const all = async () =>
-      (await sql<{ n: number }>`select count(*)::int as n from exchange_rate`.execute(db)).rows[0]?.n
+      (await sql<{ n: number }>`select count(*)::int as n from exchange_rate`.execute(db)).rows[0]
+        ?.n
     const migrate = async (to: string) =>
       expect((await createMigrator(db).migrateTo(to)).error).toBeUndefined()
 

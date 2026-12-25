@@ -1230,16 +1230,18 @@ interface UahRates {
 }
 
 /**
- * Курсы EUR, USD и `currencies` — валют посчитанных сделок — на `today` (ratesOn: последний курс не
- * позже даты). Нет EUR или USD — null: итог в гривнах не считается, даже если других валют нет. Даты
- * курсов разошлись (НБУ не дал одну валюту) — `rateDate` самая ранняя.
+ * Курсы EUR, USD и валют с деньгами из `sums` (суммы посчитанных сделок) на `today` (ratesOn: последний
+ * курс не позже даты). Нет EUR или USD — null: итог в гривнах не считается, даже если других валют нет.
+ * Даты курсов разошлись (НБУ не дал одну валюту) — `rateDate` самая ранняя; валюта, где одни нули,
+ * итога не меняет и дату не сдвигает.
  */
 async function uahRates(
   ctx: Pick<DealContext, 'db'>,
-  currencies: readonly CurrencyCode[],
+  sums: readonly { currency: CurrencyCode; sum: string }[],
   today: IsoDate,
 ): Promise<UahRates | null> {
-  const known = await ratesOn(ctx.db, [...RATE_CURRENCIES, 'UAH', ...currencies], today)
+  const paid = sums.filter(({ sum }) => Number(sum) !== 0).map(({ currency }) => currency)
+  const known = await ratesOn(ctx.db, [...RATE_CURRENCIES, 'UAH', ...paid], today)
   if (!RATE_CURRENCIES.every((currency) => known.has(currency))) return null
   // У UAH дата — сам `today`, позже неё курсов не бывает: на раннюю дату она не влияет.
   const rateDate = [...known.values()].reduce(
@@ -1307,11 +1309,7 @@ export async function pipelineAggregates(
     .orderBy('deal.stage_id')
     .orderBy('deal.currency')
     .execute()
-  const rates = await uahRates(
-    ctx,
-    rows.map((row) => row.currency),
-    today,
-  )
+  const rates = await uahRates(ctx, rows, today)
   const stages = new Map<string, StageAggregate>()
   const exact = new Map<string, [CurrencyCode, string][]>()
   for (const row of rows) {
@@ -1373,11 +1371,7 @@ export async function dealTotals(
     .groupBy('deal.currency')
     .orderBy('deal.currency')
     .execute()
-  const rates = await uahRates(
-    ctx,
-    rows.map((row) => row.currency),
-    today,
-  )
+  const rates = await uahRates(ctx, rows, today)
   const totals: DealTotals = { count: 0, sums: {}, rateDate: rates?.rateDate ?? null }
   for (const row of rows) {
     totals.count += Number(row.count)

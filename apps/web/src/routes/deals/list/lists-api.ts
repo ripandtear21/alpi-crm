@@ -1,5 +1,4 @@
 import type {
-  CurrencyCode,
   DealProductSummary,
   DealRegistrationField,
   FieldDefinitionSummary,
@@ -28,6 +27,7 @@ import { projectHeaders } from '../../../components/project-switcher/projects-ap
 import type { DealChange } from '../$dealId/deal-card-api.ts'
 import type { DealWarnings } from '../owner-warning.ts'
 import type { CustomValues } from './custom-values.ts'
+import type { DealSums } from './uah-total.tsx'
 
 // Запросы списков сделок, контактов и организаций (тикет crm-deals/12) к API: страницы с
 // фильтром, сортировкой и курсором, счётчик, выгрузка CSV, массовые операции и корзина. Всё —
@@ -284,14 +284,9 @@ export class ListsApiError extends Error {
 }
 
 /** Итог списка сделок по фильтру (`GET /api/v1/deals/totals`, тикет crm-rates/02). */
-export interface DealTotals {
+export interface DealTotals extends DealSums {
   /** Все сделки фильтра, не только загруженная страница. */
   count: number
-  sums: Partial<Record<CurrencyCode, number>>
-  /** Итог в гривнах по курсу НБУ на `rateDate`; нет — курсов нет или вся сумма — в `unrated`. */
-  totalUah?: number
-  /** Суммы в валютах без курса: в `totalUah` не входят (тикет crm-build/40). */
-  unrated?: Partial<Record<CurrencyCode, number>>
   /** Дата курса НБУ (ГГГГ-ММ-ДД); null — курсов нет. */
   rateDate: string | null
 }

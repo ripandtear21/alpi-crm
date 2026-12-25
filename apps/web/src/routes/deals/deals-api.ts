@@ -20,6 +20,7 @@ import {
 } from '../../components/filter-menu/filter-menu-api.ts'
 import type { NextTaskLabel } from '../../components/next-task/next-task-badge.tsx'
 import { projectHeaders } from '../../components/project-switcher/projects-api.ts'
+import type { DealSums } from './list/uah-total.tsx'
 import { type OpenDeals, openDealsPath } from './open-deals-hint.tsx'
 import type { DealWarnings } from './owner-warning.ts'
 
@@ -98,17 +99,9 @@ export interface DealsPage {
   nextCursor: string | null
 }
 
-export interface StageAggregate {
+export interface StageAggregate extends DealSums {
   stageId: string
   count: number
-  sums: Partial<Record<CurrencyCode, number>>
-  /**
-   * Итог в гривнах по курсу НБУ на `rateDate` (тикет crm-rates/02); нет — курсов нет или вся сумма —
-   * в `unrated`.
-   */
-  totalUah?: number
-  /** Суммы в валютах без курса: в `totalUah` не входят (тикет crm-build/40). */
-  unrated?: Partial<Record<CurrencyCode, number>>
 }
 
 export interface PipelineAggregates {
