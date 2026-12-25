@@ -502,13 +502,18 @@ describe('цены товара по валютам проекта', () => {
       })
     })
 
-    it('ключ сменил и поставил цену в четвёртой валюте — отмена возвращает прежнюю и пустую', async () => {
+    it('ключ сменил, поставил и стёр цену в четвёртой валюте — отмена возвращает прежнюю и пустую', async () => {
       const key = await newKey()
       const was = await stored({ EUR: 5, PLN: 20 })
       const none = await stored({ EUR: 5 })
-      for (const id of [was, none]) {
+      const erased = await stored({ EUR: 5, PLN: 0 })
+      for (const [id, PLN] of [
+        [was, 33],
+        [none, 33],
+        [erased, null],
+      ] as const) {
         const res = await key.call(ops.app, 'PUT', `/v1/products/${id}`, {
-          body: { prices: { PLN: 33 } },
+          body: { prices: { PLN } },
         })
         await json(res)
       }
@@ -525,6 +530,7 @@ describe('цены товара по валютам проекта', () => {
       await ops.run(started.bulkJobId)
       expect(await storedPrices(h.owner, was)).toEqual({ EUR: '5.00', PLN: '20.00' })
       expect(await storedPrices(h.owner, none)).toEqual({ EUR: '5.00' })
+      expect(await storedPrices(h.owner, erased)).toEqual({ EUR: '5.00', PLN: '0.00' })
     })
   })
 })
