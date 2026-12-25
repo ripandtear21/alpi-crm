@@ -1,6 +1,4 @@
-import type { Database } from '@alpi/db'
-import { can, hasStandalone, type RolePermissions } from '@alpi/shared'
-import type { Kysely } from 'kysely'
+import { can, hasStandalone } from '@alpi/shared'
 import {
   applied,
   type CardOutcome,
@@ -12,32 +10,32 @@ import {
 import type { BulkAction, BulkProblem } from '../bulk/registry.ts'
 import { CREATED_FIELD, recordChanges } from '../change-log/record.ts'
 import { ok, refuse } from '../contacts/http.ts'
-import {
-  type CustomValues,
-  checkCustom,
-  customValue,
-  loadCustomRules,
-  readCustomInput,
-} from '../fields/values.ts'
+import type { CustomValues } from '../fields/values.ts'
 import { TaskTemplateSchema } from '../tasks/openapi.ts'
 import { taskContextOf } from '../tasks/store.ts'
 import { checkTaskTemplate, createTask, type TaskInput } from '../tasks/tasks.ts'
 import { type BulkInput, dealBulkBase, requirementsText, validateFilter } from './bulk.ts'
 import {
+  BULK_VALUE_KEYS,
+  type BulkValues,
+  bulkValuesProblem,
+  customProblem,
+  emptyValues,
+  readBulkValues,
+  readCustom,
+  winValues,
+} from './bulk-fill.ts'
+import {
   currencyUsable,
   type DealFields,
-  type DealFill,
   editDeal,
-  inFill,
   LOSS_KEYS,
   type Loss,
   loseDeal,
   lostReasonUsable,
   type MoveTarget,
-  organizationExists,
   placeInPipeline,
   placement,
-  readBulkFill,
   readFields,
   readLoss,
   readMoveTarget,
@@ -45,14 +43,7 @@ import {
   winDeal,
 } from './deals.ts'
 import { deleteDealLabel, lockLabels, putDealLabel, readLabelIds } from './labels.ts'
-import {
-  type DealContext,
-  type DealRow,
-  dealContextOf,
-  dealLabelIds,
-  type Result,
-} from './store.ts'
-import { hasAmount, hasDealRow } from './system-requirements.ts'
+import { type DealContext, dealContextOf, type Result } from './store.ts'
 
 // Массовые действия, которые меняют сделку так же, как её карточка (тикет crm-deals/29): выиграть,
 // проиграть, открыть заново, метка, своё поле, сумма с валютой, ожидаемая дата закрытия, задача,
@@ -65,10 +56,7 @@ import { hasAmount, hasDealRow } from './system-requirements.ts'
 //   `details.code`): форма, метка, причина, воронка с этапом, тип задачи, право на поле. Скрытое и
 //   несуществующее поле — один ответ, без названия. То, что зависит от сделки (обязательные поля,
 //   причина проигрыша, предел меток), проверяется на каждой.
-// - Перенос заполняет поля `custom` и `fill` (тикет crm-fields/12) только там, где у сделки пусто. В
-//   `fill` — то, что бывает одним на все: сумма с валютой, дата закрытия, организация, ответственный,
-//   метки. Права на них — как при правке одной сделки: чужого ответственного ставит «передача сделок».
-//   Прочие обязательные поля у каждой сделки свои: сделка без них остаётся на месте с кодами в журнале.
+// - Перенос и выигрыш заполняют пустые обязательные поля из `custom` и `fill` — bulk-fill.ts.
 // - Задача: `ownerId` нет — ответственный сделки, у сделки общей очереди — инициатор. Создание
 //   пишется в историю задачи строкой CREATED_FIELD: по ней отмена находит созданное операцией
 //   (history/undo/engine.ts). Уведомление ответственному — одно на операцию (bulk/runner.ts).
@@ -127,10 +115,16 @@ function readNeeded(params: Params, needed: readonly (keyof DealFields)[]): Resu
   return missing === undefined ? readFields(params) : invalid(missing)
 }
 
-export const winDeals = dealChange<DealFields>({
-  keys: ['wonAt'],
-  read: (params) => readFields(params),
-  change: (ctx, id, { wonAt }) => winDeal(ctx, id, wonAt),
+export const winDeals = dealChange<{ wonAt: string | undefined; values: BulkValues | undefined }>({
+  keys: ['wonAt', ...BULK_VALUE_KEYS],
+  read(params) {
+    const dates = readFields({ wonAt: params.wonAt })
+    if (!dates.ok) return dates
+    const values = readBulkValues(params)
+    return values.ok ? ok({ wonAt: dates.value.wonAt, values: values.value }) : values
+  },
+  check: (input, { values }) => bulkValuesProblem(input, values),
+  change: (ctx, id, { wonAt, values }) => winDeal(ctx, id, wonAt, winValues(ctx, values)),
 })
 
 export const loseDeals = dealChange<{ loss: Loss; lostAt: string | undefined }>({
@@ -167,25 +161,6 @@ const labelChange = (change: DealChange<string>['change']) =>
 export const addDealsLabel = labelChange(putDealLabel)
 export const removeDealsLabel = labelChange(deleteDealLabel)
 
-/** Значения своих полей из параметров: объект «код → значение». */
-function readCustom(params: Params): Result<CustomValues> {
-  const custom = readCustomInput(params.custom)
-  return custom == null ? invalid('custom') : ok(custom)
-}
-
-/**
- * Можно ли инициатору записать `custom`: поля, право на их группы и сами значения. Код поля в ответ не
- * идёт: у скрытого и несуществующего ответ один.
- */
-async function customProblem(
-  { db, permissions }: { db: Kysely<Database>; permissions: RolePermissions },
-  custom: CustomValues,
-): Promise<BulkProblem | null> {
-  const rules = await loadCustomRules({ db, permissions }, 'deal', [custom], { lock: false })
-  const checked = checkCustom(rules, {}, custom)
-  return checked.ok ? null : problemOf(checked.code)
-}
-
 export const setDealsField = dealChange<CustomValues>({
   keys: ['custom'],
   read(params) {
@@ -209,97 +184,25 @@ export const setDealsCloseDate = dealChange<DealFields>({
   change: (ctx, id, fields) => editDeal(ctx, id, fields),
 })
 
-/**
- * Можно ли инициатору поставить валюту, организацию и метки из `fill`. Без права смотреть организации
- * любая — как несуществующая. Ответственный проверяется на сделке: себя на сделку очереди ставит каждый.
- */
-async function fillProblem(
-  input: Omit<BulkInput, 'filter' | 'params'>,
-  { fields: { currency, organizationId }, labels = [] }: DealFill,
-): Promise<BulkProblem | null> {
-  const usable = inFill(await currencyUsable(input.db, currency))
-  if (!usable.ok) return problemFrom(usable)
-  if (
-    organizationId != null &&
-    !(
-      can(input.permissions, 'organizations', 'view') &&
-      (await organizationExists(input, organizationId))
-    )
-  ) {
-    return problemOf('ORGANIZATION_NOT_FOUND')
-  }
-  return problemFrom(await lockLabels(input, labels))
-}
-
-/**
- * Что из `fill` записать сделке `row`: только пустые у неё поля. Сделке со строками товаров сумма не
- * пишется: цены строк — в валюте сделки, и новая валюта молча сменила бы их (deals/lines.ts). Сумма
- * обязательна — такая сделка остаётся на месте, с этим полем в журнале ошибок.
- */
-async function emptyFields(
-  ctx: DealContext,
-  row: DealRow,
-  { fields, labels = [] }: DealFill,
-): Promise<DealFill> {
-  const { amount, currency, expectedCloseDate, organizationId, ownerId } = fields
-  const sum =
-    amount != null &&
-    currency &&
-    !hasAmount(row) &&
-    !(await hasDealRow(ctx.db, 'deal_product', row.id))
-      ? { amount, currency }
-      : {}
-  const labelled =
-    labels.length > 0 && ((await dealLabelIds(ctx.db, [row.id])).get(row.id) ?? []).length > 0
-  return {
-    fields: {
-      ...sum,
-      ...(expectedCloseDate && row.expected_close_date === null ? { expectedCloseDate } : {}),
-      ...(organizationId && row.organization_id === null ? { organizationId } : {}),
-      ...(ownerId && row.owner_id === null ? { ownerId } : {}),
-    },
-    labels: labelled ? [] : labels,
-  }
-}
-
-export const moveDeals = dealChange<{
-  target: MoveTarget
-  custom: CustomValues
-  fill: DealFill | undefined
-}>({
-  keys: ['pipelineId', 'stageId', 'custom', 'fill'],
+export const moveDeals = dealChange<{ target: MoveTarget; values: BulkValues | undefined }>({
+  keys: ['pipelineId', 'stageId', ...BULK_VALUE_KEYS],
   read(params) {
     const target = readMoveTarget(params)
     if (!target.ok) return target
-    const custom = params.custom === undefined ? undefined : readCustom(params)
-    if (custom && !custom.ok) return custom
-    const values = custom?.value ?? {}
-    // Перенос только заполняет пустое: очистить им поле нельзя.
-    if (Object.values(values).some((value) => value === null)) return invalid('custom')
-    const fill = readBulkFill(params.fill)
-    return fill.ok ? ok({ target: target.value, custom: values, fill: fill.value }) : fill
+    const values = readBulkValues(params)
+    return values.ok ? ok({ target: target.value, values: values.value }) : values
   },
-  async check(input, { target, custom, fill }) {
+  async check(input, { target, values }) {
     const place = await placement(
       input,
       input.permissions.pipelines,
       target.pipelineId,
       target.stageId,
     )
-    return (
-      problemFrom(place) ??
-      (await customProblem(input, custom)) ??
-      (fill ? fillProblem(input, fill) : null)
-    )
+    return problemFrom(place) ?? (await bulkValuesProblem(input, values))
   },
-  change: (ctx, id, { target, custom, fill }) =>
-    placeInPipeline(ctx, id, target, {
-      custom: (row) =>
-        Object.fromEntries(
-          Object.entries(custom).filter(([code]) => customValue(row.custom, code) === null),
-        ),
-      ...(fill ? { fill: (row) => emptyFields(ctx, row, fill) } : {}),
-    }),
+  change: (ctx, id, { target, values }) =>
+    placeInPipeline(ctx, id, target, emptyValues(ctx, values)),
 })
 
 export const createDealsTask: BulkAction = {

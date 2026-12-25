@@ -484,7 +484,7 @@ const ListQuerySchema = PageQuerySchema.extend({
 
 const NewContactSchema = z.record(z.string(), z.unknown()).openapi({
   description:
-    'Новый контакт — как тело создания контакта: firstName (обязательно), lastName, jobTitle, birthday (`ГГГГ-ММ-ДД`), language (код из `GET /v1/contact-languages`), phones, emails, organizationId, custom. Телефон, который есть у другого клиента, созданию не мешает. Нужно право «контакты: создавать»',
+    'Новый контакт — как тело создания контакта: firstName (обязательно), lastName, jobTitle, birthday (`ГГГГ-ММ-ДД`), language (код из `GET /v1/contact-languages`), phones, emails, organizationId (организация сделки сама контакту не ставится), custom. Телефон, который есть у другого клиента, созданию не мешает. Нужно право «контакты: создавать»',
   example: { firstName: 'Олена', lastName: 'Тестова', phones: ['+380670000001'] },
 })
 

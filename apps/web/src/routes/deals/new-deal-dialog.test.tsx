@@ -324,8 +324,44 @@ describe('окно «Нова угода»: организация, дата з�
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
     const sent = api.calls[1]?.value as Record<string, unknown>
     expect(sent.organizationId).toBe(createdOrganization?.id)
+    // Тикет crm-deals/35: этап может требовать организацию контакта — она и у него.
+    expect(sent.contact).toMatchObject({ organizationId: createdOrganization?.id })
     expect(sent).not.toHaveProperty('expectedCloseDate')
     expect(sent).not.toHaveProperty('labelIds')
+  })
+
+  it('новый контакт: об организации сказано; убрали — нет её ни у сделки, ни у контакта', async () => {
+    const { api, form } = await openDialog()
+    fireEvent.click(within(form).getByRole('button', { name: 'Новий контакт' }))
+    fireEvent.change(within(form).getByRole('textbox', { name: "Ім'я" }), {
+      target: { value: 'Ірина' },
+    })
+    fireEvent.change(within(form).getByRole('combobox', { name: 'Організація' }), {
+      target: { value: 'Вигад' },
+    })
+    fireEvent.mouseDown(await within(form).findByRole('option', { name: 'ТОВ «Вигадана школа»' }))
+    expect(within(form).getByText('Її отримає й новий контакт.')).toBeTruthy()
+    fireEvent.click(within(form).getByRole('button', { name: 'Прибрати організацію' }))
+    expect(within(form).queryByText('Її отримає й новий контакт.')).toBeNull()
+    submit()
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    const sent = api.calls[0]?.value as Record<string, unknown>
+    expect(sent).not.toHaveProperty('organizationId')
+    expect(sent.contact).not.toHaveProperty('organizationId')
+  })
+
+  it('имеющийся контакт: организация уходит только в сделку', async () => {
+    const { api, form } = await openDialog()
+    fireEvent.change(within(form).getByRole('combobox', { name: 'Організація' }), {
+      target: { value: 'Вигад' },
+    })
+    fireEvent.mouseDown(await within(form).findByRole('option', { name: 'ТОВ «Вигадана школа»' }))
+    await chooseMarko(form)
+    expect(within(form).queryByText('Її отримає й новий контакт.')).toBeNull()
+    submit()
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(api.calls[0]?.value).toMatchObject({ organizationId: ORGANIZATION_ID })
+    expect(api.calls[0]?.value).not.toHaveProperty('contact')
   })
 
   it('выбранная вручную организация не меняется при смене контакта; «Прибрати» — без организации', async () => {

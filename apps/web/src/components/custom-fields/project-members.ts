@@ -41,6 +41,10 @@ export interface ProjectMembers {
 const seesMembers = (permissions: Permissions) =>
   permissions != null && can(permissions, 'users_roles', 'view')
 
+/** Действующие участники `owners` — людьми для выбора и для значений полей «користувач». */
+export const membersOf = (owners: readonly ProjectOwner[]): FieldMember[] =>
+  owners.map((owner) => ({ userId: owner.id, name: owner.name, disabled: false }))
+
 /** Кому можно передать сделку — тот же список, что в ячейке «Відповідальний» списка сделок. */
 export function useDealOwners(
   api: Pick<MembersSource, 'owners'>,
@@ -54,9 +58,7 @@ export function useDealOwners(
     retry: false,
   })
   return {
-    members: owners.isSuccess
-      ? owners.data.map((owner) => ({ userId: owner.id, name: owner.name, disabled: false }))
-      : null,
+    members: owners.isSuccess ? membersOf(owners.data) : null,
     settled: !owners.isPending,
   }
 }

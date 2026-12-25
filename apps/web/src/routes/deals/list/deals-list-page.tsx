@@ -65,6 +65,7 @@ import {
 } from './list-view.tsx'
 import type { DealRow, ListOwner, ListScope, ListsApi } from './lists-api.ts'
 import { NextTaskCell } from './next-task-cell.tsx'
+import { selectedPipelines } from './selected-pipelines.ts'
 import { UahTotal } from './uah-total.tsx'
 
 // Экран «Угоди — список» (тикет crm-deals/12): та же выдача API, что у канбана; меню «Фільтр»,
@@ -637,13 +638,14 @@ function DealsListBody({
           approximate ? tDeals('countAtLeast', { total }) : tDeals('count', { count })
         }
         footer={(scope) => <DealTotalsRow api={api} projectId={projectId} scope={scope} />}
-        renderSelection={(selection, access) => (
+        renderSelection={(selection, access, rows) => (
           <DealBulk
             api={api}
             projectId={projectId}
             selection={selection}
+            rows={rows}
             access={access}
-            pipelines={pipelines.data ?? []}
+            pipelines={pipelines.data}
             owners={assignees ?? []}
             lostReasons={lostReasons}
             lostReasonRequired={dealsApi.lostReasonRequired}
@@ -714,7 +716,8 @@ function DealTotalsRow({
 function DealBulk({
   api,
   projectId,
-  selection,
+  selection: actionsOf,
+  rows,
   access,
   pipelines,
   owners,
@@ -725,8 +728,11 @@ function DealBulk({
   api: ListsApi
   projectId: string
   selection: SelectionActions
+  /** Загруженные строки списка. */
+  rows: readonly DealRow[]
   access: ProjectAccess
-  pipelines: PipelineSummary[]
+  /** Нет ответа или отказ — undefined. */
+  pipelines: PipelineSummary[] | undefined
   owners: ListOwner[]
   lostReasons: Directory<LostReasonGroupSummary[]>
   lostReasonRequired: DealsApi['lostReasonRequired']
@@ -744,6 +750,9 @@ function DealBulk({
   })
   const actions = allowedBulkActions(access.permissions)
   if (actions.length === 0) return null
+  const chosen = actionsOf.selection
+  const selection =
+    'filter' in chosen ? { filter: visibleBulkFilter(chosen.filter, closed) } : chosen
   return (
     <>
       <Button size="sm" variant="primary" onClick={() => setOpen(true)}>
@@ -753,19 +762,16 @@ function DealBulk({
         <BulkDialog
           api={api}
           projectId={projectId}
-          selection={
-            'filter' in selection.selection
-              ? { filter: visibleBulkFilter(selection.selection.filter, closed) }
-              : selection.selection
-          }
-          total={selection.total}
+          selection={selection}
+          total={actionsOf.total}
           actions={actions}
           sources={{
             projectId,
             userId: access.userId,
             permissions: access.permissions,
             requiredFields: api.requiredFields,
-            pipelines: pipelines.filter((p) => p.archivedAt === null),
+            selected: selectedPipelines({ api, projectId, pipelines, rows, selection }),
+            pipelines: (pipelines ?? []).filter((p) => p.archivedAt === null),
             owners,
             lostReasons,
             lostReasonRequired,
@@ -784,7 +790,7 @@ function DealBulk({
           onClose={(launched) => {
             setOpen(false)
             // Второй запуск по тому же выбору повторил бы действие.
-            if (launched) selection.clear()
+            if (launched) actionsOf.clear()
           }}
         />
       )}

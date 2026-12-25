@@ -6,17 +6,17 @@ import {
   type RolePermissions,
   type SystemFieldRule,
 } from '@alpi/shared'
-import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query'
+import { focusManager, QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query'
 import {
   createMemoryHistory,
   createRootRoute,
   createRouter,
   RouterProvider,
 } from '@tanstack/react-router'
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { useState } from 'react'
 import { I18nextProvider } from 'react-i18next'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { fakeContactsApi } from '../../../components/contact-form/fake-contacts-api.ts'
 import { fieldDef, fieldGroup } from '../../../components/custom-fields/fake-custom-fields-api.ts'
 import { typePart, typeWhole } from '../../../components/date-input/type-date.ts'
@@ -51,6 +51,7 @@ import {
   LIST_STAGE_NEW,
 } from './fake-lists-api.ts'
 import { ListsApiError } from './lists-api.ts'
+import { type SelectedPipelines, selectedPipelines } from './selected-pipelines.ts'
 
 // Окно массовых действий (тикет crm-deals/29): форма каждого действия и параметры, с которыми она
 // запускает операцию, отказ в запуске, повтор после обрыва, итог с ошибками. Данные вымышленные.
@@ -124,6 +125,8 @@ interface Options {
   permissions?: RolePermissions
   /** Личный пояс; без него — часы компьютера. */
   personal?: string
+  /** Воронки выбранных сделок; без них — по самим сделкам. */
+  selected?: SelectedPipelines
 }
 
 /** Справочник экрана: прочитан заранее, а `broken` — со второго раза. */
@@ -146,6 +149,15 @@ function Dialog({ api, ids, options }: { api: FakeListsApi; ids: string[]; optio
     userId: LIST_ME.id,
     permissions: options.permissions ?? permissions(),
     requiredFields: api.requiredFields,
+    selected:
+      options.selected ??
+      selectedPipelines({
+        api,
+        projectId: PROJECT,
+        pipelines: PIPELINES,
+        rows: api.rows.deals,
+        selection: { ids },
+      }),
     pipelines: PIPELINES,
     owners: [LIST_ME, LIST_COLLEAGUE],
     lostReasons: useDirectory('lostReasons', [], options.broken),
@@ -535,7 +547,7 @@ describe('перенос в другую воронку', () => {
       group.getByText(/Контакт, Учасники, Товари, Телефон контакту, Клуб \(контакт\)/).textContent,
     ).toContain('залишаться на місці')
     // Требование второго этапа и «при выигрыше» на первом этапе не считаются.
-    expect(group.getByText(/Етап вимагає ще 1 поле, недоступне вашій ролі/)).toBeTruthy()
+    expect(group.getByText(/Обов’язкове ще 1 поле, недоступне вашій ролі/)).toBeTruthy()
     expect(group.queryAllByRole('textbox')).toEqual([])
   })
 
@@ -579,7 +591,7 @@ describe('перенос в другую воронку', () => {
     const opened = await open('deals.move', { api })
     enter(opened.dialog.getByLabelText('Воронка'), RETENTION)
     expect((await opened.dialog.findByRole('alert')).textContent).toContain(
-      'Не вдалося дізнатися обов’язкові поля етапу',
+      'Не вдалося дізнатися обов’язкові поля',
     )
     expect((await startButton(opened)).disabled).toBe(false)
     broken = false
@@ -588,10 +600,148 @@ describe('перенос в другую воронку', () => {
   })
 })
 
+// Тикет crm-deals/35: те же поля — у смены этапа и у выигрыша.
+describe('смена этапа и выигрыш: обязательные поля', () => {
+  const STAGE_GROUP = 'Обов’язкові поля етапу'
+  const WIN_GROUP = 'Обов’язкові поля для виграшу'
+  const STAGE_FIELD = 'Новий етап (у межах воронки угоди)'
+  const rules = (...list: [SystemFieldRule['field'], string | null][]): PipelineRequiredFields => ({
+    rules: list.map(([field, stageId]) => ({ field, stageId })),
+    custom: [],
+    hiddenStages: [],
+  })
+  const retentionDeal = () =>
+    fakeDealRow({ title: 'Гама', pipelineId: RETENTION, stageId: RETENTION_NEW })
+
+  it('смена этапа: поля выбранного этапа в форме, введённое уходит вместе с этапом', async () => {
+    const api = fakeListsApi({ deals: [retentionDeal()] })
+    api.requiredByPipeline[RETENTION] = rules(['ownerId', RETENTION_DEAL], ['labels', null])
+    const opened = await open('deals.stage', { api })
+    expect((await startButton(opened)).disabled).toBe(true)
+    enter(opened.dialog.getByLabelText(STAGE_FIELD), RETENTION_NEW)
+    await waitFor(async () => expect((await startButton(opened)).disabled).toBe(false))
+    expect(opened.dialog.queryByRole('group', { name: STAGE_GROUP })).toBeNull()
+    enter(opened.dialog.getByLabelText(STAGE_FIELD), RETENTION_DEAL)
+    const group = within(await opened.dialog.findByRole('group', { name: STAGE_GROUP }))
+    // «При виграші» смена этапа не спрашивает.
+    expect(group.queryByText('Мітки')).toBeNull()
+    enter(group.getByLabelText('Відповідальний'), LIST_COLLEAGUE.id)
+    enter(group.getByRole('textbox', { name: 'Бюджет' }), '700')
+    await run(opened)
+    await expectSent(opened, 'deals.stage', {
+      stageId: RETENTION_DEAL,
+      custom: { budget: 700 },
+      fill: { ownerId: LIST_COLLEAGUE.id },
+    })
+  })
+
+  it('смена этапа: ничего не ввели — уходит один этап; неверное значение запуска не даёт', async () => {
+    const opened = await open('deals.stage')
+    enter(opened.dialog.getByLabelText(STAGE_FIELD), RETENTION_DEAL)
+    const budget = await opened.dialog.findByRole('textbox', { name: 'Бюджет' })
+    enter(budget, 'багато')
+    await run(opened)
+    expect(await opened.dialog.findByRole('alert')).toBeTruthy()
+    expect(sent(opened)).toEqual([])
+    enter(budget, '')
+    await run(opened)
+    await expectSent(opened, 'deals.stage', { stageId: RETENTION_DEAL })
+  })
+
+  it('выигрыш: поля воронок выбранных сделок вместе, каждое один раз, с любого этапа', async () => {
+    const api = fakeListsApi({ deals: [fakeDealRow({ title: 'Альфа' }), retentionDeal()] })
+    api.requiredByPipeline[LIST_PIPELINE] = rules(['ownerId', null], ['amount', LIST_STAGE_CALL])
+    api.requiredByPipeline[RETENTION] = rules(['ownerId', RETENTION_NEW], ['labels', null])
+    const opened = await open('deals.win', { api })
+    const group = within(await opened.dialog.findByRole('group', { name: WIN_GROUP }))
+    expect(group.getByText(/лише порожні поля, яких вимагає її воронка/)).toBeTruthy()
+    expect(group.getByText('Мітки')).toBeTruthy()
+    expect(group.getAllByLabelText('Відповідальний')).toHaveLength(1)
+    enter(group.getByLabelText('Відповідальний'), LIST_ME.id)
+    enter(group.getByLabelText('Сума'), '700')
+    enter(group.getByLabelText('Валюта'), 'UAH')
+    enter(group.getByRole('textbox', { name: 'Бюджет' }), '9')
+    await run(opened)
+    await expectSent(opened, 'deals.win', {
+      custom: { budget: 9 },
+      fill: { ownerId: LIST_ME.id, amount: 700, currency: 'UAH' },
+    })
+  })
+
+  it('выигрыш: воронка, сделок которой нет среди выбранных, ничего не спрашивает', async () => {
+    const api = fakeListsApi({ deals: [fakeDealRow({ title: 'Альфа' })] })
+    api.requiredByPipeline[RETENTION] = rules(['ownerId', null])
+    const opened = await open('deals.win', { api })
+    await run(opened)
+    expect(opened.dialog.queryByRole('group', { name: WIN_GROUP })).toBeNull()
+    await expectSent(opened, 'deals.win', {})
+  })
+
+  it('выигрыш: воронки ещё считаются — запускать рано', async () => {
+    let answer = (_: PipelineSummary[]) => {}
+    const read = () =>
+      new Promise<PipelineSummary[]>((resolve) => {
+        answer = resolve
+      })
+    const opened = await open('deals.win', { selected: { key: 'x', read } })
+    expect(await opened.dialog.findByRole('progressbar')).toBeTruthy()
+    expect((await startButton(opened)).disabled).toBe(true)
+    answer([])
+    await run(opened)
+    await expectSent(opened, 'deals.win', {})
+  })
+
+  it('выигрыш: воронки не прочитаны — сообщение, повтор и запуск', async () => {
+    const read = vi.fn(async () => PIPELINES.slice(1))
+    read.mockRejectedValueOnce(new ListsApiError(500, ''))
+    const opened = await open('deals.win', { selected: { key: 'x', read } })
+    expect((await opened.dialog.findByRole('alert')).textContent).toContain(
+      'Не вдалося дізнатися обов’язкові поля',
+    )
+    expect((await startButton(opened)).disabled).toBe(false)
+    fireEvent.click(opened.dialog.getByRole('button', { name: 'Спробувати ще раз' }))
+    expect(await opened.dialog.findByRole('textbox', { name: 'Бюджет' })).toBeTruthy()
+    expect(opened.dialog.queryByRole('alert')).toBeNull()
+  })
+
+  it('выигрыш: в окно браузера вернулись — воронки заново не считаются', async () => {
+    const read = vi.fn(async () => PIPELINES.slice(1))
+    const opened = await open('deals.win', { selected: { key: 'x', read } })
+    expect(await opened.dialog.findByRole('textbox', { name: 'Бюджет' })).toBeTruthy()
+    await act(async () => {
+      focusManager.setFocused(false)
+      focusManager.setFocused(true)
+      await new Promise((resolve) => setTimeout(resolve, 20))
+    })
+    focusManager.setFocused(undefined)
+    expect(read).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    ['deals.stage', [[STAGE_FIELD, RETENTION_DEAL]]],
+    [
+      'deals.move',
+      [
+        ['Воронка', RETENTION],
+        ['Етап', RETENTION_DEAL],
+      ],
+    ],
+  ] as const)('%s: свои поля не прочитаны — сообщение, повтор и запуск', async (action, place) => {
+    const opened = await open(action, { broken: 'fields' })
+    for (const [label, value] of place) enter(opened.dialog.getByLabelText(label), value)
+    expect((await opened.dialog.findByRole('alert')).textContent).toContain(
+      'Не вдалося дізнатися обов’язкові поля',
+    )
+    expect((await startButton(opened)).disabled).toBe(false)
+    fireEvent.click(opened.dialog.getByRole('button', { name: 'Спробувати ще раз' }))
+    expect(await opened.dialog.findByRole('textbox', { name: 'Бюджет' })).toBeTruthy()
+    expect(opened.dialog.queryByRole('alert')).toBeNull()
+  })
+})
+
 describe('справочник формы не прочитан', () => {
   it.each([
     ['deals.field', 'fields', 'Поле'],
-    ['deals.move', 'fields', 'Воронка'],
     ['deals.lose', 'lostReasons', "Коментар (необов'язково)"],
     ['deals.label_add', 'labels', 'Мітка'],
   ] as const)('%s: ошибка и «повторить», после него — форма', async (action, broken, field) => {

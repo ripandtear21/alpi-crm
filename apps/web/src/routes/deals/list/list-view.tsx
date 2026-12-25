@@ -268,7 +268,12 @@ export function ListView<E extends FilterEntity>({
   /** Название строки для доступного имени флажка выбора. */
   rowTitle: (row: ListRows[E]) => string
   selectable?: boolean
-  renderSelection?: (actions: SelectionActions, access: ProjectAccess) => ReactNode
+  /** `rows` — загруженные строки: среди них отмеченные. */
+  renderSelection?: (
+    actions: SelectionActions,
+    access: ProjectAccess,
+    rows: readonly ListRows[E][],
+  ) => ReactNode
   /** Строка под таблицей по текущему выбору (итог сделок, тикет crm-rates/02). */
   footer?: (scope: ListScope) => ReactNode
   /** Вкладка «Власники» меню: люди `/deals/owners` и команды проекта (только сделки). */
@@ -847,7 +852,7 @@ export function ListView<E extends FilterEntity>({
           <Button size="sm" variant="quiet" onClick={clearSelection}>
             {t('select.clear')}
           </Button>
-          {renderSelection?.(selection, access.data)}
+          {renderSelection?.(selection, access.data, rows)}
         </section>
       )}
       {page.isPending || lost ? (
