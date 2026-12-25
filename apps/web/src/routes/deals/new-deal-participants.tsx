@@ -1,14 +1,11 @@
 import { MAX_NEW_DEAL_PARTICIPANTS } from '@alpi/shared'
-import { useQuery } from '@tanstack/react-query'
 import { useId } from 'react'
 import { useTranslation } from 'react-i18next'
 import { MAX_ROLE_LENGTH } from '../../components/participants/participants.tsx'
-import { contactHint } from '../../components/phone-field/contact-hint.tsx'
-import { projectQueryKey } from '../../components/project-switcher/current-project.tsx'
 import { Button } from '../../ui/button.tsx'
 import { Combobox } from '../../ui/combobox.tsx'
 import { Input } from '../../ui/field.tsx'
-import { useSearchReady } from '../../use-settled.ts'
+import { useContactSearch } from './contact-search.ts'
 import type { DealsApi } from './deals-api.ts'
 
 // Участники новой сделки (тикет crm-deals/34) — под «Показати всі поля» окна «Нова угода»: поиск
@@ -48,17 +45,8 @@ export function NewDealParticipants({
 }) {
   const { t } = useTranslation('deal-card')
   const errorId = useId()
-  const text = search.trim()
-  const ready = useSearchReady(text)
-  // Тот же ключ и те же правила, что у поиска основного контакта в этом окне.
-  const suggestions = useQuery({
-    queryKey: projectQueryKey(projectId, 'deals', 'contact-search', text),
-    queryFn: () => api.searchContacts(projectId, text),
-    enabled: ready && text.length >= 2,
-    retry: false,
-  })
+  const contacts = useContactSearch({ api, projectId, search })
   const taken = new Set([primaryContactId, ...people.map((person) => person.contactId)])
-  const found = (suggestions.data ?? []).filter((contact) => !taken.has(contact.id))
 
   return (
     <div className="participants">
@@ -125,17 +113,13 @@ export function NewDealParticipants({
           label={t('participants.search')}
           value={search}
           onValueChange={onSearch}
-          options={found.map((contact) => ({
-            id: contact.id,
-            label: [contact.firstName, contact.lastName].filter(Boolean).join(' '),
-            hint: contactHint(contact, text),
-          }))}
+          options={contacts.found.filter((contact) => !taken.has(contact.id)).map(contacts.option)}
           onSelect={({ id, label }) => {
             onPeople([...people, { contactId: id, name: label, role: '' }])
             onSearch('')
           }}
           {...(searchError ? { error: t('participants.notChosen') } : {})}
-          {...(suggestions.isSuccess ? { emptyText: t('participants.notFound') } : {})}
+          {...(contacts.answered ? { emptyText: t('participants.notFound') } : {})}
         />
       )}
     </div>

@@ -851,54 +851,59 @@ async function createDeal(
   const labelIds = readLabelIds(body.labelIds)
   if (!labelIds.ok) return labelIds
   const labels = labelIds.value ?? []
-  if (labels.length > 0) {
-    const locked = await lockLabels(ctx, labels)
-    if (!locked.ok) return locked
-  }
   const title = fields.value.title
 
-  return rollbackOnRefusal(ctx, async () => {
-    let id = contactId
-    let contactWarnings: DealWarnings = {}
-    if (newContact !== undefined) {
-      const created = await createContactInRequest(c, newContact as Record<string, unknown>)
-      if (!created.ok) return created
-      id = created.value.id
-      if (created.value.warnings) contactWarnings = { warnings: created.value.warnings }
-    }
-    if (participants.value.length > 0) {
-      // Все контакты сделки — одним списком по id, как у слияния контактов: по одному в порядке
-      // запроса они сцепились бы. После нового контакта: телефоны и email блокируются раньше строк.
-      const contacts = participants.value.map((person) => person.contactId)
-      await shareContacts(ctx.db, id === null ? contacts : [id, ...contacts])
-    }
-    const deal = await insertDeal(
-      ctx,
-      {
-        title,
-        pipelineId,
-        stageId,
-        contactId: id,
-        organizationId: fields.value.organizationId ?? null,
-        amount: fields.value.amount ?? 0,
-        amountEntered: fields.value.amount != null,
-        currency: fields.value.currency ?? DEFAULT_CURRENCY,
-        ownerId: fields.value.ownerId === undefined ? ctx.actorId : fields.value.ownerId,
-        expectedCloseDate: fields.value.expectedCloseDate ?? null,
-        custom: custom ?? {},
-        products: products.value,
-        participants: participants.value,
-        createdAt: fields.value.createdAt,
-        close: close.value,
-      },
-      requirements,
-    )
-    if (!deal.ok) return deal
-    const warnings = joinWarnings(contactWarnings, deal.value)
-    if (labels.length === 0) return ok({ ...deal.value, ...warnings })
-    await insertDealLabels(ctx, deal.value.id, labels)
-    return ok({ ...(await dealView(ctx, await reloadDeal(ctx, deal.value.id))), ...warnings })
-  })
+  const insert = () =>
+    rollbackOnRefusal(ctx, async () => {
+      if (labels.length > 0) {
+        const locked = await lockLabels(ctx, labels)
+        if (!locked.ok) return locked
+      }
+      let id = contactId
+      let contactWarnings: DealWarnings = {}
+      if (newContact !== undefined) {
+        const created = await createContactInRequest(c, newContact as Record<string, unknown>)
+        if (!created.ok) return created
+        id = created.value.id
+        if (created.value.warnings) contactWarnings = { warnings: created.value.warnings }
+      }
+      if (participants.value.length > 0) {
+        // Все контакты сделки — одним списком по id, как у слияния контактов: по одному в порядке
+        // запроса они сцепились бы. После нового контакта: телефоны и email блокируются раньше строк.
+        const contacts = participants.value.map((person) => person.contactId)
+        await shareContacts(ctx.db, id === null ? contacts : [id, ...contacts])
+      }
+      const deal = await insertDeal(
+        ctx,
+        {
+          title,
+          pipelineId,
+          stageId,
+          contactId: id,
+          organizationId: fields.value.organizationId ?? null,
+          amount: fields.value.amount ?? 0,
+          amountEntered: fields.value.amount != null,
+          currency: fields.value.currency ?? DEFAULT_CURRENCY,
+          ownerId: fields.value.ownerId === undefined ? ctx.actorId : fields.value.ownerId,
+          expectedCloseDate: fields.value.expectedCloseDate ?? null,
+          custom: custom ?? {},
+          products: products.value,
+          participants: participants.value,
+          createdAt: fields.value.createdAt,
+          close: close.value,
+        },
+        requirements,
+      )
+      if (!deal.ok) return deal
+      const warnings = joinWarnings(contactWarnings, deal.value)
+      if (labels.length === 0) return ok({ ...deal.value, ...warnings })
+      await insertDealLabels(ctx, deal.value.id, labels)
+      return ok({ ...(await dealView(ctx, await reloadDeal(ctx, deal.value.id))), ...warnings })
+    })
+  // Участники — блокировки ещё нескольких контактов. Email нового контакта есть у другого — ссылка
+  // «возможный дубль» уже держит того, и слияние его с участником, у которого id меньше, сцепляется с
+  // созданием: порядок по id тут не соблюсти. Откат отпускает всё, поэтому всё — внутри попытки.
+  return participants.value.length === 0 ? insert() : retryBusy(ctx.db, insert)
 }
 
 /** Отказ внутри `fn` откатывает всё, что `fn` успела записать (например, новый контакт). */
@@ -1999,10 +2004,20 @@ function readRole(value: unknown): string | null | undefined {
   return value === undefined ? null : optionalText(value, MAX_ROLE_LENGTH)
 }
 
-/** Участник новой сделки: контакт и кем он ей приходится. */
+/** Участник из запроса: контакт и кем он приходится сделке. */
 interface NewParticipant {
   contactId: string
   role: string | null
+}
+
+/** Участник из объекта запроса; отказ называет поле внутри него. */
+function readParticipant(body: Record<string, unknown>): Result<NewParticipant> {
+  const extra = unknownKey(body, ['contactId', 'role'])
+  if (extra !== null) return invalid(extra)
+  const contactId = readUuid(body.contactId)
+  if (contactId === undefined) return invalid('contactId')
+  const role = readRole(body.role)
+  return role === undefined ? invalid('role') : ok({ contactId, role })
 }
 
 /** Участники новой сделки (`participants` тела); поля нет — без них. */
@@ -2015,13 +2030,9 @@ function readNewParticipants(value: unknown): Result<NewParticipant[]> {
   for (const [index, item] of value.entries()) {
     const path = `participants.${index}`
     if (typeof item !== 'object' || item === null || Array.isArray(item)) return invalid(path)
-    const extra = unknownKey(item as Record<string, unknown>, ['contactId', 'role'])
-    if (extra !== null) return invalid(`${path}.${extra}`)
-    const contactId = readUuid(item.contactId)
-    if (contactId === undefined) return invalid(`${path}.contactId`)
-    const role = readRole(item.role)
-    if (role === undefined) return invalid(`${path}.role`)
-    people.push({ contactId, role })
+    const person = readParticipant(item as Record<string, unknown>)
+    if (!person.ok) return invalid(`${path}.${person.details?.path}`)
+    people.push(person.value)
   }
   return ok(people)
 }
@@ -2088,13 +2099,9 @@ async function changeParticipants(
 
 async function addParticipant(c: Ctx, ctx: DealContext, id: string): Promise<Result<DealView>> {
   const body = await readBody(c)
-  if (!body) return invalid('')
-  const extra = unknownKey(body, ['contactId', 'role'])
-  if (extra !== null) return invalid(extra)
-  const contactId = readUuid(body.contactId)
-  if (contactId === undefined) return invalid('contactId')
-  const role = readRole(body.role)
-  if (role === undefined) return invalid('role')
+  const person = body ? readParticipant(body) : invalid('')
+  if (!person.ok) return person
+  const { contactId, role } = person.value
   // Контакт — до строки сделки (порядок «контакт, потом сделка», тикет crm-intake/12): слияние
   // контактов держит контакт FOR UPDATE и потом пишет в его сделки.
   await shareContacts(ctx.db, [contactId])

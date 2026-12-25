@@ -5,6 +5,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import type { ContactView } from '../contacts/contacts.ts'
 import { type ApiHarness, type SignedInUser, startApiHarness } from '../testing/api-harness.ts'
 import { createApiKey, createRole, type KeyClient } from '../testing/api-key.ts'
+import { deadlockOnEvents } from '../testing/deadlock.ts'
 import { pathError, problemOf } from '../testing/problem.ts'
 import type { DealView } from './store.ts'
 
@@ -315,6 +316,18 @@ describe('создание сделки с участниками', () => {
   })
 
   describe('повтор и одновременные запросы', () => {
+    /** Ждёт, пока кто-то встанет в очередь за блокировкой. */
+    const lockWaiter = () =>
+      vi.waitFor(
+        async () => {
+          const { rows } = await sql<{ n: number }>`
+            select count(*)::int as n from pg_stat_activity
+            where datname = current_database() and wait_event_type = 'Lock'`.execute(h.owner)
+          expect(rows[0]?.n).toBeGreaterThan(0)
+        },
+        { timeout: 10_000, interval: 20 },
+      )
+
     it('тот же Idempotency-Key — одна сделка, один клиент, участники один раз', async () => {
       const people = [{ contactId: await contact() }, { contactId: await contact(), role: 'Мати' }]
       const body = { contact: { firstName: 'Повтор' }, participants: people }
@@ -336,19 +349,59 @@ describe('создание сделки с участниками', () => {
           sql`select id from contact where id = ${id} for update nowait`.execute(trx)
         await lock(low)
         pending = create({ participants: [{ contactId: high }, { contactId: low }] })
-        await vi.waitFor(
-          async () => {
-            const { rows } = await sql<{ n: number }>`
-              select count(*)::int as n from pg_stat_activity
-              where datname = current_database() and wait_event_type = 'Lock'`.execute(h.owner)
-            expect(rows[0]?.n).toBeGreaterThan(0)
-          },
-          { timeout: 10_000, interval: 20 },
-        )
+        await lockWaiter()
         // Создание ждёт первый контакт и второй ещё не держит.
         await lock(high)
       })
       expect((await pending)?.status).toBe(201)
+    })
+
+    it('слияние участника с тем, чей email у нового клиента: повтор проходит, сделка и клиент одни', async () => {
+      const emails = ['spilna@example.com']
+      const [twin, person] = [await contact({ emails }), await contact()]
+      const [deals = 0, contacts = 0, participants = 0] = await counts()
+      let pending: Promise<Response> | undefined
+      await h.owner.transaction().execute(async (trx) => {
+        // Взаимную блокировку замечает создание, а не эта транзакция.
+        await sql`set local deadlock_timeout = '30s'`.execute(trx)
+        const lock = (id: string) =>
+          sql`select id from contact where id = ${id} for update`.execute(trx)
+        await lock(person)
+        pending = create({
+          contact: { firstName: 'Нова', emails },
+          participants: [{ contactId: person }],
+        })
+        await lockWaiter()
+        // Новый клиент уже держит двойника ссылкой «можливий дубль».
+        await lock(twin)
+      })
+      const deal = await json<DealView>((await pending) as Response, 201)
+      expect(deal.participants).toEqual([{ contactId: person, role: null }])
+      expect(
+        await json<ContactView>(
+          await admin.api('GET', `/v1/contacts/${deal.primaryContactId}`, { project }),
+        ),
+      ).toMatchObject({ possibleDuplicateOf: twin })
+      expect((await counts()).slice(0, 3)).toEqual([deals + 1, contacts + 1, participants + 1])
+    })
+
+    it('сцепились на каждой попытке — 503, не создано ничего; тот же ключ потом создаёт одну сделку', async () => {
+      const before = await counts()
+      const participants = [{ contactId: await contact() }]
+      const [, , , events = 0] = before
+      const headers = { 'Idempotency-Key': randomUUID() }
+      const request = () => create({ contact: { firstName: 'Зайнята' }, participants }, { headers })
+      const refused = await deadlockOnEvents(h.owner, request)
+      expect(refused.status).toBe(503)
+      expect(await problemOf(refused)).toEqual({ code: 'RECORDS_BUSY' })
+      const [deals = 0, contacts = 0, people = 0] = before
+      // Один контакт — участник, его создал сам тест.
+      const left = await counts()
+      expect(left.slice(0, 3)).toEqual([deals, contacts + 1, people])
+      expect(left[3]).toBe(events + 1)
+
+      await json(await request(), 201)
+      expect((await counts()).slice(0, 3)).toEqual([deals + 1, contacts + 2, people + 1])
     })
   })
 

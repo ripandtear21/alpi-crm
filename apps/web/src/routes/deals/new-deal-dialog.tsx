@@ -10,7 +10,7 @@ import {
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { type FormEvent, type ReactNode, useEffect, useId, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { KeyList, type Row } from '../../components/contact-form/contact-form.tsx'
+import { contactName, KeyList, type Row } from '../../components/contact-form/contact-form.tsx'
 import {
   checkDraft,
   type FieldDraft,
@@ -47,17 +47,19 @@ import {
 } from '../../components/deal-products/new-deal-products.tsx'
 import { type OwnersQuery, useAssignees } from '../../components/filter-menu/filter-owners.ts'
 import { useContactsApi } from '../../components/organization-form/contacts-api-context.tsx'
-import { contactHint } from '../../components/phone-field/contact-hint.tsx'
 import { PhoneField } from '../../components/phone-field/phone-field.tsx'
 import { projectQueryKey } from '../../components/project-switcher/current-project.tsx'
-import { ValueListSelect } from '../../components/value-lists/value-lists-api.tsx'
+import {
+  ValueListSelect,
+  valueListQueryKey,
+} from '../../components/value-lists/value-lists-api.tsx'
 import { useHeld } from '../../held-data.ts'
 import { useOfflineText } from '../../offline.ts'
 import { Button } from '../../ui/button.tsx'
 import { Combobox, type ComboboxOption } from '../../ui/combobox.tsx'
 import { Dialog } from '../../ui/dialog.tsx'
 import { Field, Input, Select } from '../../ui/field.tsx'
-import { useSearchReady } from '../../use-settled.ts'
+import { useContactSearch } from './contact-search.ts'
 import { DealAlreadyCreated, DealAlreadyCreatedError, useDealAttempt } from './create-attempt.tsx'
 import {
   type ContactOption,
@@ -105,10 +107,6 @@ import './new-deal-dialog.css'
 // со сделкой; ошибка в нём раскрывает блок. После отказа фокус — на первом поле с ошибкой.
 // Там же (тикет crm-deals/34) — язык, должность и день рождения нового контакта, как в его форме, и
 // участники сделки (new-deal-participants.tsx) с тем же правом менять сделки, что в карточке.
-
-function contactName(contact: { firstName: string; lastName: string | null }): string {
-  return [contact.firstName, contact.lastName].filter(Boolean).join(' ')
-}
 
 const NEW_ORGANIZATION = 'new-organization'
 
@@ -338,13 +336,13 @@ export function NewDealDialog({
       }))
   const [contactProblems, setContactProblems] = useState<Record<string, RequiredFieldProblem>>({})
 
-  const text = search.trim()
-  const searchReady = useSearchReady(text)
-  const suggestions = useQuery({
-    queryKey: projectQueryKey(projectId, 'deals', 'contact-search', text),
-    queryFn: () => api.searchContacts(projectId, text),
-    enabled: searchReady && !isNewContact && chosen === null && text.length >= 2,
-    retry: false,
+  /** Существующий основной контакт сделки. */
+  const primaryId = !isNewContact && chosen ? chosen.id : null
+  const contacts = useContactSearch({
+    api,
+    projectId,
+    search,
+    enabled: !isNewContact && chosen === null,
   })
 
   // Организация выбранного контакта: название — отдельным запросом.
@@ -508,7 +506,7 @@ export function NewDealDialog({
       return
     }
     // Имя набрали, а контакт из списка не выбрали: молча создать сделку без него нельзя.
-    if (!isNewContact && chosen === null && text !== '') {
+    if (!isNewContact && chosen === null && search.trim() !== '') {
       refuse({ text: t('newDeal.contactNotChosen') })
       return
     }
@@ -586,7 +584,6 @@ export function NewDealDialog({
     setProductNotChosen(notChosen)
     const badLine = notChosen || Object.keys(badLines).length > 0
     // То же с участниками. Основной контакт могли выбрать после них: дважды в сделке его нет.
-    const primaryId = !isNewContact && chosen ? chosen.id : null
     const newPeople = canEditDeals ? people : []
     const twice = newPeople.some((person) => person.contactId === primaryId)
     setPeopleErrors(
@@ -632,8 +629,8 @@ export function NewDealDialog({
               ...(Object.keys(contactCustom).length > 0 ? { custom: contactCustom } : {}),
             },
           }
-        : !isNewContact && chosen
-          ? { contactId: chosen.id }
+        : primaryId !== null
+          ? { contactId: primaryId }
           : {}),
       ...(Object.keys(custom).length > 0 ? { custom } : {}),
       ...(newLines.length > 0 ? { products: newLines } : {}),
@@ -670,6 +667,13 @@ export function NewDealDialog({
       // Метку удалили, пока окно было открыто: справочник перечитывается, выбор — без неё.
       if (failure instanceof DealsApiError && failure.code === 'LABEL_NOT_FOUND') {
         void queryClient.invalidateQueries({ queryKey: dealLabelsQueryKey(projectId) })
+      }
+      // То же с языком: его убрали в архив или удалили.
+      if (next.field === 'language') {
+        setLanguage('')
+        void queryClient.invalidateQueries({
+          queryKey: valueListQueryKey(projectId, 'contactLanguages'),
+        })
       }
     } finally {
       setSending(false)
@@ -765,18 +769,13 @@ export function NewDealDialog({
             setSearch(value)
             setChosen(null)
           }}
-          options={(suggestions.data ?? []).map((c) => ({
-            id: c.id,
-            label: contactName(c),
-            hint: contactHint(c, text),
-          }))}
+          options={contacts.found.map(contacts.option)}
           onSelect={(option) => {
-            const contact = suggestions.data?.find((c) => c.id === option.id) ?? null
-            setChosen(contact)
+            setChosen(contacts.found.find((contact) => contact.id === option.id) ?? null)
             setSearch(option.label)
           }}
           placeholder={t('newDeal.contactPlaceholder')}
-          {...(suggestions.isSuccess ? { emptyText: t('newDeal.noContacts') } : {})}
+          {...(contacts.answered ? { emptyText: t('newDeal.noContacts') } : {})}
         />
       </div>
     )
@@ -807,11 +806,11 @@ export function NewDealDialog({
         onSubmit={(e) => void submit(e)}
       >
         {contactBlock}
-        {!isNewContact && chosen && pipeline && (
+        {primaryId !== null && pipeline && (
           <OpenDealsHint
             api={api}
             projectId={projectId}
-            contactId={chosen.id}
+            contactId={primaryId}
             pipelineId={pipeline.id}
           />
         )}
@@ -1088,7 +1087,7 @@ export function NewDealDialog({
                 setPeopleErrors({})
               }}
               errors={peopleErrors}
-              primaryContactId={!isNewContact && chosen ? chosen.id : null}
+              primaryContactId={primaryId}
               search={personSearch}
               onSearch={(next) => {
                 setPersonSearch(next)

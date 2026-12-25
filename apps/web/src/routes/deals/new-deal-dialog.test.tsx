@@ -29,7 +29,10 @@ import { fakeProjectsApi } from '../../components/project-switcher/fake-projects
 import { fakeTasksApi } from '../../components/task-form/fake-tasks-api.ts'
 import { TasksApiProvider } from '../../components/task-form/tasks-api-context.tsx'
 import { fakeTimelineApi } from '../../components/timeline/fake-timeline-api.ts'
-import { fakeValueListsApi } from '../../components/value-lists/fake-value-lists-api.ts'
+import {
+  type FakeValueListsApi,
+  fakeValueListsApi,
+} from '../../components/value-lists/fake-value-lists-api.ts'
 import { ValueListsApiProvider } from '../../components/value-lists/value-lists-api.tsx'
 import { createI18n, type Language } from '../../i18n/index.ts'
 import { createAppRouter } from '../../router.tsx'
@@ -61,12 +64,15 @@ async function openDialog({
   labels = fakeDealLabelsApi({ labels: [HOT, VIP] }),
   language = 'uk',
   contacts = fakeContactsApi(),
+  valueLists = fakeValueListsApi(),
 }: {
   api?: FakeDealsApi
   /** Клиент контактов: у кого ещё есть номер нового контакта. */
   contacts?: FakeContactsApi
   labels?: FakeDealLabelsApi
   language?: Language
+  /** Справочники: язык нового контакта. */
+  valueLists?: FakeValueListsApi
 } = {}) {
   const queryClient = new QueryClient()
   const router = createAppRouter({
@@ -82,7 +88,7 @@ async function openDialog({
         <TasksApiProvider api={fakeTasksApi()}>
           <DealLabelsApiProvider api={labels}>
             <ContactsApiProvider api={contacts}>
-              <ValueListsApiProvider api={fakeValueListsApi()}>
+              <ValueListsApiProvider api={valueLists}>
                 <RouterProvider router={router} />
               </ValueListsApiProvider>
             </ContactsApiProvider>
@@ -1543,6 +1549,29 @@ describe('«Показати всі поля» (тикет crm-deals/31)', { tim
       expect(
         document.getElementById(field.getAttribute('aria-describedby') ?? '')?.textContent,
       ).toBe(text)
+    })
+
+    it('язык убрали в архив при открытом окне: его больше не предлагают и не отправляют', async () => {
+      const valueLists = fakeValueListsApi()
+      const { api, form } = await openDialog({ valueLists })
+      newContact(form)
+      more(form)
+      await within(form).findByRole('option', { name: 'Російська' })
+      const field = within(form).getByLabelText('Мова спілкування') as HTMLSelectElement
+      set(field, 'ru')
+      const russian = valueLists.values.contactLanguages.find((value) => value.code === 'ru')
+      if (!russian) throw new Error('нет языка в справочнике')
+      russian.archivedAt = '2026-12-25T10:00:00.000Z'
+      api.failNext = new DealsApiError(422, 'CONTACT_LANGUAGE_ARCHIVED', { path: 'language' })
+      submit()
+      await waitFor(() =>
+        expect(within(form).queryByRole('option', { name: 'Російська' })).toBeNull(),
+      )
+      expect(field.value).toBe('')
+      expect(field.getAttribute('aria-invalid')).toBe('true')
+      submit()
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+      expect((sent(api) as { contact: object }).contact).not.toHaveProperty('language')
     })
 
     it('основной контакт и уже выбранный не предлагаются; участника убирают до сохранения', async () => {
