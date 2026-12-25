@@ -301,6 +301,40 @@ describe('очистка pipedrive_unmapped при окончательном у
     expect(left).toContain(`contact:${keptPd}`)
   })
 
+  /** Сделка из лида Pipedrive: ссылка и строка вида `lead`; возвращает её строку. */
+  async function leadDeal(): Promise<{ deal: string; row: string }> {
+    const deal = await createDeal(projectA)
+    const lead = ++pd
+    await link(projectA, 'lead', deal, lead)
+    await unmapped(projectA, 'lead', lead)
+    return { deal, row: `lead:${lead}` }
+  }
+
+  it('сделка из лида стёрта очисткой — строки лида нет; живая сделка и та, что ждёт срока, свою держат', async () => {
+    const [gone, waits, kept] = [await leadDeal(), await leadDeal(), await leadDeal()]
+    await trash(projectA, 'deal', gone.deal)
+    await trash(projectA, 'deal', waits.deal, false)
+
+    await purge(projectA)
+
+    expect(await exists('deal', gone.deal)).toBe(false)
+    const left = await rows(projectA)
+    expect(left).not.toContain(gone.row)
+    expect(left).toEqual(expect.arrayContaining([waits.row, kept.row]))
+  })
+
+  it('сделку из лида стёрли вручную — строки лида нет сразу, чужая на месте', async () => {
+    const [gone, kept] = [await leadDeal(), await leadDeal()]
+    await trash(projectA, 'deal', gone.deal, false)
+
+    const res = await admin.api('DELETE', `/v1/deals/${gone.deal}/permanent`, { project: projectA })
+
+    expect(res.status).toBe(204)
+    const left = await rows(projectA)
+    expect(left).not.toContain(gone.row)
+    expect(left).toContain(kept.row)
+  })
+
   it('изоляция: очистка проекта А не трогает строку с тем же id Pipedrive в проекте Б', async () => {
     const shared = 777_001
     const orphan = 777_002

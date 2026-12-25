@@ -37,6 +37,7 @@ import {
 } from '@alpi/shared'
 import {
   createPipedriveClient,
+  isPipedriveHost,
   PipedriveBlocked,
   type PipedriveBudget,
   PipedriveBudgetExceeded,
@@ -1245,9 +1246,7 @@ export function classifyImageUrl(src: string): {
     return { kind: 'не адрес', pattern: `${url.protocol}…`, fileId: null }
   }
   const host = url.hostname.toLowerCase()
-  // Только домен pipedrive.com и его поддомены: `pipedrive.example.org` или
-  // `pipedrive.com.example.org` — чужие сайты.
-  const fromPipedrive = /(^|\.)pipedrive\.com$/.test(host)
+  const fromPipedrive = isPipedriveHost(host)
   const segments = url.pathname.split('/').filter(Boolean)
   const decoded = segments.map((segment) => {
     try {

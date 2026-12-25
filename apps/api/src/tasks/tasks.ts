@@ -13,9 +13,10 @@ import { contactScopePredicate } from '../contacts/scope.ts'
 import { closedDealIds } from '../deals/scope.ts'
 import { emitTaskEvent } from '../events/task-events.ts'
 import { readTaskListFilter } from '../filters/tasks.ts'
+import { taskFromPipedriveRoutes } from '../from-pipedrive/routes.ts'
 import { type PermissionsEnv, requirePermission } from '../middleware/permissions.ts'
 import { notifyTaskAssignment } from '../notifications/notifications.ts'
-import { OUT_OF_TRASH, trashedBy } from '../trash/mark.ts'
+import { OUT_OF_TRASH, rememberTrashed, trashedBy } from '../trash/mark.ts'
 import { checkListValue } from '../value-lists/value-lists.ts'
 import { listTasks, type TaskListQuery, taskListZones, taskOwners, withLinkNames } from './list.ts'
 import {
@@ -495,6 +496,13 @@ async function purgeTask(ctx: TaskContext, id: string): Promise<Result<null>> {
   const found = await writableTask(ctx, id, 'any')
   if (!found.ok) return found
   if (found.value.deleted_at === null) return refuse(409, 'NOT_IN_TRASH')
+  // Файлы уходят каскадом: убранный человеком перенос из Pipedrive возвращать не должен.
+  const files = await ctx.db
+    .selectFrom('file')
+    .select(['id', 'deleted_by', 'deleted_by_api_key_id'])
+    .where('task_id', '=', found.value.id)
+    .execute()
+  await rememberTrashed(ctx.db, files)
   await ctx.db.deleteFrom('task').where('id', '=', found.value.id).execute()
   return ok(null)
 }
@@ -618,6 +626,8 @@ export function tasksRoutes() {
     },
     hook,
   )
+  // Непринятые значения Pipedrive (тикет crm-pipedrive-sync/45): /:id/from-pipedrive.
+  app.route('/', taskFromPipedriveRoutes())
   app.post('/:id/restore', requirePermission('trash', 'edit'), async (c) => {
     const ctx = await taskContext(c)
     return respondTask(c, ctx, await restoreTask(ctx, c.req.param('id')))

@@ -395,6 +395,49 @@ describe('файлы задачи', () => {
       expect(await listed(admin, neighbour)).toEqual([kept.id])
     })
 
+    it('стёрли задачу с файлом Pipedrive, который раньше убрал человек, — удаление помнит ссылка (тикет crm-pipedrive-sync/45)', async () => {
+      const id = await task()
+      const byHuman = await addFile(admin, id)
+      const byKey = await addFile(admin, id)
+      const bySync = await addFile(admin, id)
+      const kept = await addFile(admin, id)
+      await h.owner
+        .insertInto('external_link')
+        .values(
+          [byHuman, byKey, bySync, kept].map((file, i) => ({
+            project_id: project,
+            entity_type: 'file',
+            entity_id: file.id,
+            source: 'pipedrive',
+            external_id: String(9001 + i),
+          })),
+        )
+        .execute()
+      for (const [who, file] of [
+        [admin, byHuman],
+        [key, byKey],
+      ] as const) {
+        expect((await call(who, 'DELETE', `${filesOf(id)}/${file.id}`)).status).toBe(204)
+      }
+      await h.owner
+        .updateTable('file')
+        .set({ deleted_at: new Date() })
+        .where('id', '=', bySync.id)
+        .execute()
+      expect((await call(admin, 'DELETE', `/v1/tasks/${id}`)).status).toBe(204)
+      expect((await call(admin, 'DELETE', `/v1/tasks/${id}/permanent`)).status).toBe(204)
+      const links = await h.owner
+        .selectFrom('external_link')
+        .select(['entity_id', 'removed_version'])
+        .where('project_id', '=', project)
+        .where('entity_type', '=', 'file')
+        .where('external_id', 'like', '900%')
+        .execute()
+      expect(links).toHaveLength(4)
+      const remembered = links.flatMap((link) => (link.removed_version ? [link.entity_id] : []))
+      expect(remembered.sort()).toEqual([byHuman.id, byKey.id].sort())
+    })
+
     it('через 30 дней очистка стирает файл из корзины и задачу, которую убрал человек, с файлом', async () => {
       const [id, whole] = [await task(), await task()]
       const [file, inside] = [await addFile(admin, id), await addFile(admin, whole)]

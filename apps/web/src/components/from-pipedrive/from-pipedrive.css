@@ -1,0 +1,53 @@
+/* Блок «Из Pipedrive» (тикет crm-pipedrive-sync/45). Сетка строк — те же числа, что у
+   .record-card__row и .deal-card__row (тикет crm-pipedrive-look/54): подпись 110 px серым справа. */
+
+.unaccepted {
+  margin: 0;
+}
+
+.unaccepted__row {
+  display: grid;
+  grid-template-columns: 110px minmax(0, 1fr);
+  column-gap: var(--s-3);
+  align-items: baseline;
+  padding: var(--s-2);
+}
+
+.unaccepted__row dt {
+  color: var(--ink-3);
+  font-size: 12px;
+  line-height: 18px;
+  text-align: right;
+  overflow-wrap: break-word;
+}
+
+.unaccepted__row dd {
+  min-width: 0;
+  margin: 0;
+  font-size: 14px;
+  line-height: 21px;
+  overflow-wrap: anywhere;
+}
+
+/* Заметка задачи — с её строками. */
+.unaccepted__value {
+  white-space: pre-line;
+}
+
+/* «Показати повністю» на своей строке стоит вровень с текстом. */
+.unaccepted__row .ui-button--quiet {
+  padding-inline: 0;
+}
+
+.unaccepted__hint,
+.unaccepted__about,
+.unaccepted__reason {
+  margin: 0;
+  color: var(--ink-2);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.unaccepted__about {
+  color: var(--ink-3);
+}

@@ -16,6 +16,7 @@ import {
   useOwnerName,
   useTransferOwners,
 } from '../../../components/custom-fields/project-members.ts'
+import { fromPipedriveQueryKey } from '../../../components/from-pipedrive/from-pipedrive-api.tsx'
 import {
   projectQueryKey,
   useCurrentProject,
@@ -265,6 +266,10 @@ export function DealCardScreen({
     // Слияние и его откат переносят регистрации между сделками (тикет crm-intake/09).
     void queryClient.invalidateQueries({
       queryKey: registrationsQueryKey(projectId, { kind: 'deal', id: dealId }),
+    })
+    // Блок «Из Pipedrive» показывает и непринятое слитой сделки (тикет crm-pipedrive-sync/45).
+    void queryClient.invalidateQueries({
+      queryKey: fromPipedriveQueryKey(projectId, 'deals', dealId),
     })
     onChange?.()
   }

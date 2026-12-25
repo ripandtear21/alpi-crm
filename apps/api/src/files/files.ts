@@ -26,7 +26,7 @@ import { memberName } from '../members/active-member.ts'
 import { type PermissionsEnv, requirePermission } from '../middleware/permissions.ts'
 import { type FileStorage, objectKey } from '../storage/storage.ts'
 import { restoreAttached, trashAttached } from '../trash/attached.ts'
-import { trashedBySomeone } from '../trash/mark.ts'
+import { rememberTrashed } from '../trash/mark.ts'
 import { deleteContentAfterCommit, rememberRemoved } from './content.ts'
 import { readExternalUrl } from './external-url.ts'
 import { fileRoutes, MAX_FILE_BYTES, MAX_FILE_NAME_LENGTH } from './openapi.ts'
@@ -487,7 +487,7 @@ async function purgeFile(
   if (!found.ok) return found
   const { file } = found.value
   await c.get('db').deleteFrom('file').where('id', '=', file.id).execute()
-  if (trashedBySomeone(file)) await rememberRemoved(c.get('db'), [file.id])
+  await rememberTrashed(c.get('db'), [file])
   deleteContentAfterCommit(c.get('db'), storage, file)
   return ok(null)
 }

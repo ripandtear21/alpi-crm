@@ -121,7 +121,7 @@ export function FilePicker({
   )
 }
 
-function formatSize(bytes: number, format: Format): string {
+export function formatSize(bytes: number, format: Format): string {
   const size = (value: number) => format.formatNumber(value, { maximumFractionDigits: 1 })
   if (bytes < 1024) return `${bytes} B`
   if (bytes < 1024 * 1024) return `${size(bytes / 1024)} KB`

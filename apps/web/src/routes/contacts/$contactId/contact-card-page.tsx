@@ -24,6 +24,11 @@ import {
   useFilledOnly,
 } from '../../../components/custom-fields/custom-field-groups.tsx'
 import {
+  fromPipedriveQueryKey,
+  useUnaccepted,
+} from '../../../components/from-pipedrive/from-pipedrive-api.tsx'
+import { UnacceptedList } from '../../../components/from-pipedrive/unaccepted-list.tsx'
+import {
   projectQueryKey,
   useCurrentProject,
   useProjectCode,
@@ -168,6 +173,8 @@ function ContactCardScreen({
       projectQueryKey(projectId, 'contact-merges', contactId),
       // Слияние и его откат переносят регистрации между контактами (тикет crm-intake/09).
       registrationsQueryKey(projectId, { kind: 'contact', id: contactId }),
+      // И непринятые значения Pipedrive слитого контакта.
+      fromPipedriveQueryKey(projectId, 'contacts', contactId),
     ]) {
       void queryClient.invalidateQueries({ queryKey: key })
     }
@@ -348,7 +355,7 @@ function ContactCardScreen({
             canUndo={rights.contactEdit}
             onUndone={refreshAll}
           />
-          {record.fromPipedrive && <FromPipedrive info={record.fromPipedrive} />}
+          <FromPipedrive projectId={projectId} contact={record} />
         </aside>
         <div className="record-card__main">
           <Timeline
@@ -425,34 +432,42 @@ function readAsked(details: Record<string, unknown>): Pick<ContactRemoval, 'deal
 }
 
 /**
- * Данные персоны Pipedrive, которым в CRM нет поля (тикет crm-deals/23): только показ. Метки
- * контакта — нейтральные плашки: с цветными метками сделок они не связаны.
+ * Данные персоны Pipedrive, которым в CRM нет поля (тикет crm-deals/23), и значения, которые CRM не приняла
+ * (тикет crm-pipedrive-sync/45): только показ. Метки контакта — нейтральные плашки: с цветными метками
+ * сделок они не связаны.
  */
-function FromPipedrive({ info }: { info: NonNullable<ContactRecord['fromPipedrive']> }) {
+function FromPipedrive({ projectId, contact }: { projectId: string; contact: ContactRecord }) {
   const { t } = useTranslation('contact-card')
+  const { t: tBlock } = useTranslation('from-pipedrive')
+  const left = useUnaccepted(projectId, 'contacts', contact.id)
+  const info = contact.fromPipedrive
+  if (!info && left.none) return null
   return (
     <section className="record-card__block" aria-labelledby="contact-from-pipedrive">
       <h2 id="contact-from-pipedrive" className="record-card__block-head">
-        {t('fromPipedrive.title')}
+        {tBlock('title')}
       </h2>
-      <dl className="record-card__rows">
-        {info.labels.length > 0 && (
-          <div className="record-card__row">
-            <dt>{t('fromPipedrive.labels')}</dt>
-            <dd className="record-card__badges">
-              {info.labels.map((label) => (
-                <Badge key={label}>{label}</Badge>
-              ))}
-            </dd>
-          </div>
-        )}
-        {info.messengers.map(({ label, value }) => (
-          <div key={`${label}:${value}`} className="record-card__row">
-            <dt>{label ?? t('fromPipedrive.messenger')}</dt>
-            <dd>{value}</dd>
-          </div>
-        ))}
-      </dl>
+      {info && (
+        <dl className="record-card__rows">
+          {info.labels.length > 0 && (
+            <div className="record-card__row">
+              <dt>{t('fromPipedrive.labels')}</dt>
+              <dd className="record-card__badges">
+                {info.labels.map((label) => (
+                  <Badge key={label}>{label}</Badge>
+                ))}
+              </dd>
+            </div>
+          )}
+          {info.messengers.map(({ label, value }) => (
+            <div key={`${label}:${value}`} className="record-card__row">
+              <dt>{label ?? t('fromPipedrive.messenger')}</dt>
+              <dd>{value}</dd>
+            </div>
+          ))}
+        </dl>
+      )}
+      <UnacceptedList of={left} />
     </section>
   )
 }

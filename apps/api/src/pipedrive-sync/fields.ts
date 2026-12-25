@@ -76,6 +76,8 @@ export function crmFieldType(pdType: string): FieldType | null {
 
 /** День брони: неверный — проблема, в отличие от остальных полей брони и пакетов. */
 export const BOOKING_DATE_FIELD = 'Дата брони'
+/** Ссылка `product` товара брони, который завела синхронизация; хвост ссылки строки брони (purchases.ts). */
+export const BOOKING = 'booking'
 
 /**
  * Поля сделки брони и пакетов — по названию в Pipedrive (ответ владельца B 2026-12-04;
@@ -116,6 +118,9 @@ export const DEAL_PRODUCTS_KEY = 'deal_products'
 
 /** Ключ `pipedrive_unmapped.data` задачи и заметки, приехавших из другого проекта (carried.ts). */
 export const CARRIED_KEY = 'carried'
+
+/** Ключ `pipedrive_unmapped.data` записи CRM с записями-ссылками её файлов (files.ts). */
+export const FILES_KEY = 'files'
 
 /** Путь описаний полей сущности CRM в API v2. */
 const PD_FIELD_PATHS: Record<FieldEntity, string> = {
@@ -736,6 +741,17 @@ export function pdDay(value: unknown): string | null {
   const text = pdText(value)
   if (typeof text !== 'string') return null
   return /^\d{4,6}-\d{2}-\d{2}/.exec(text.trim())?.[0] ?? null
+}
+
+/** id вариантов из значения поля: число, десятичная строка, список, «1,2», `{ id }`/`{ value }`. */
+export function optionIds(value: unknown): number[] {
+  if (Array.isArray(value)) return [...new Set(value.flatMap(optionIds))]
+  if (isObject(value)) return optionIds(value.id ?? value.value)
+  if (typeof value === 'string') {
+    return value.includes(',') ? optionIds(value.split(',')) : optionIds(value.trim() || null)
+  }
+  if (typeof value === 'number') return Number.isSafeInteger(value) && value > 0 ? [value] : []
+  return []
 }
 
 /** id проблемы неверной даты поля `key`: у года вне границ — вместе с днём Pipedrive. */
