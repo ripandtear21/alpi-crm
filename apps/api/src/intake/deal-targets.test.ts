@@ -239,6 +239,7 @@ describe('поля самой сделки из заявки', () => {
   const refused: [string, unknown, string][] = [
     ['budget', 'багато', 'type'],
     ['budget', '1.500', 'type'],
+    ['budget', '.50', 'type'],
     ['budget', '100 злотих', 'currency'],
     ['budget', '-5', 'range'],
     ['deadline', 'завтра', 'format'],

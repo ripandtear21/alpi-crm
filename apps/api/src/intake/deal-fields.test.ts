@@ -13,6 +13,56 @@ const listOf = (codes: readonly string[], archived: readonly string[] = []): Pro
 const read = (text: string, currencies: ProjectCurrencies, currency = '') =>
   fieldInput('money', text, { timezone: 'Europe/Kyiv', currency, currencies })
 
+describe('сумма в деньгах заявки', () => {
+  const list = listOf([...START, 'RUB'])
+
+  it('точка или запятая прямо перед числом и после него — сумма не угадывается', () => {
+    for (const text of [
+      '.50',
+      ',50',
+      '-.50',
+      '. 50',
+      '$.50',
+      '$,50',
+      '$ .50',
+      '$. 50',
+      '$-.50',
+      '.50 $',
+      '.50 USD',
+      'грн.50',
+      'руб.50',
+      'USD.50',
+      '50.',
+      '50,',
+      '50,-',
+      '50.-',
+      '50,– €',
+      '50. грн',
+      '1.500 EUR',
+      '€ 1,500',
+    ]) {
+      // Как есть, строкой: проверка поля ответит `type`.
+      expect(read(text, list, 'UAH'), text).toBe(text)
+    }
+  })
+
+  it('точка сокращения и дробная часть — как раньше', () => {
+    for (const [text, amount, currency] of [
+      ['грн. 50', 50, 'UAH'],
+      ['руб. 50', 50, 'RUB'],
+      ['50 грн.', 50, 'UAH'],
+      ['0.50', 0.5, 'UAH'],
+      ['0,50', 0.5, 'UAH'],
+      ['$0.50', 0.5, 'USD'],
+      ['$ 50.00', 50, 'USD'],
+      ['€ 1 500,50', 1500.5, 'EUR'],
+      ['-3.5 USD', -3.5, 'USD'],
+    ] as const) {
+      expect(read(text, list, 'UAH'), text).toEqual({ amount, currency })
+    }
+  })
+})
+
 describe('знак валюты в деньгах заявки', () => {
   it('прежние знаки и коды — как раньше, что бы ещё ни было в списке', () => {
     for (const list of [listOf(START), listOf([...START, 'PLN', 'SEK', 'GBP'])]) {
@@ -65,6 +115,7 @@ describe('знак валюты в деньгах заявки', () => {
       ['100 kr.', 'DKK', 'SEK'],
       ['$100', 'USD', 'CAD'],
       ['$100', 'USD', 'AUD'],
+      ['$100', 'USD', 'WST'],
       ['£100', 'GBP', 'EGP'],
       ['£100', 'GBP', 'SYP'],
       ['¥100', 'JPY', 'CNY'],
@@ -85,6 +136,7 @@ describe('знак валюты в деньгах заявки', () => {
   it('знак со своей валютой чужой не достаётся, даже если его валюты в списке нет', () => {
     for (const [text, code] of [
       ['$100', 'CAD'],
+      ['$100', 'WST'],
       ['£100', 'EGP'],
       ['¥100', 'CNY'],
       ['1000 р.', 'BYN'],

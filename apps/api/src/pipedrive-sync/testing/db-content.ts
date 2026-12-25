@@ -94,7 +94,7 @@ export async function dbContent(
     const state = row.backfill_state as { currencies?: unknown } | null
     if (!state?.currencies) continue
     state.currencies = Object.entries(state.currencies)
-      .map(([id, money]) => `${ids.get(id)} ${money}`)
+      .map(([id, money]) => `${ids.get(id) ?? id} ${money}`)
       .map((line) =>
         line.replace(/\d+\.\d+/g, (at) => (Number(at) * 1000 >= since.getTime() ? 'сейчас' : at)),
       )

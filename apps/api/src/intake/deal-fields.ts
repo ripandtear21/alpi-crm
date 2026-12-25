@@ -168,6 +168,7 @@ const SHARED_SIGNS = new Map([
   ['EGP', ['£']],
   ['LBP', ['£']],
   ['SDG', ['£']],
+  ['WST', ['$']],
 ])
 
 /**
@@ -220,12 +221,15 @@ function namedCurrency(sign: string, currencies: ProjectCurrencies): string {
 /**
  * Деньги: «1500 UAH», «€ 20,50», «100 zł». Валюта не названа — `unnamed`, не узнана — пустая: проверка
  * поля ответит `currency`, как и про код не из списка валют проекта. «1.500» и «1,500» не угадываются: в
- * одних странах это полторы тысячи, в других — полтора.
+ * одних странах это полторы тысячи, в других — полтора. Точка или запятая прямо перед числом или не после
+ * буквы — тоже: в «.50» и «$.50» это 0,50, а не 50. «грн. 50» — сокращение.
  */
 function moneyOf(text: string, unnamed: string, currencies: ProjectCurrencies): unknown {
   const parts = /^([^\d-]*)(-?\d[\d\s.,]*)(\D*)$/.exec(text.trim())
   const sum = parts?.[2]?.trim()
-  const amount = sum === undefined || /^-?[1-9]\d{0,2}[.,]\d{3}$/.test(sum) ? null : numberOf(sum)
+  const unclear =
+    /[.,]$|(?<!\p{L})[.,]/u.test(parts?.[1] ?? '') || /^-?[1-9]\d{0,2}[.,]\d{3}$/.test(sum ?? '')
+  const amount = sum === undefined || unclear ? null : numberOf(sum)
   if (amount === null) return text
   const sign = signKey(`${parts?.[1] ?? ''}${parts?.[3] ?? ''}`)
   return { amount, currency: sign === '' ? unnamed : namedCurrency(sign, currencies) }
