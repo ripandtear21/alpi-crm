@@ -70,15 +70,14 @@ function DialogBody({
     queryFn: () => (taskId ? api.get(projectId, taskId) : null),
     enabled: taskId !== undefined,
   })
-  if (taskId !== undefined) {
-    if (task.isError) {
-      return (
-        <p className="task-form__error" role="alert">
-          {errorText(task.error)}
-        </p>
-      )
-    }
-    if (!task.data) return <Progress label={t('form.loading')} />
+  // Задачу перечитали и получили отказ, а форма уже открыта — введённое остаётся.
+  if (taskId !== undefined && !task.data) {
+    if (!task.isError) return <Progress label={t('form.loading')} />
+    return (
+      <p className="task-form__error" role="alert">
+        {errorText(task.error)}
+      </p>
+    )
   }
   return (
     <TaskForm

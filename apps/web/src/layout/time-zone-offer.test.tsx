@@ -4,6 +4,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { I18nextProvider } from 'react-i18next'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { axeViolations } from '../components/filter-menu/axe.ts'
+import { fakeComputerZone } from '../format/fake-computer-zone.ts'
 import { type FakePreferencesApi, fakePreferencesApi } from '../format/fake-preferences-api.ts'
 import { FormatProvider, useFormat } from '../format/format-provider.tsx'
 import type { PreferencesApi } from '../format/preferences-api.ts'
@@ -109,6 +110,14 @@ describe('предложение часового пояса компьютер�
   ])('вопроса нет: %s', async (_why, saved, computer) => {
     await open(person(saved), computer)
     expect(offer()).toBeNull()
+  })
+
+  it('вопроса нет: пояс компьютера не распознан (`EET`)', async () => {
+    const asked = fakeComputerZone('EET')
+    await open(person(), 'Europe/Kyiv')
+    expect(offer()).toBeNull()
+    expect(clock()).toBe('12:00')
+    asked.mockRestore()
   })
 
   it('часы сейчас одинаковы, но летом разойдутся — вопрос есть', async () => {

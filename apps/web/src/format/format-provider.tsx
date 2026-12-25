@@ -59,8 +59,6 @@ const ZONE_FIELDS = ['timeZone', 'timeZoneOffered'] as const
 /** Поля, которые меняют и на другом устройстве: после сохранения главнее ответ сервера. */
 const SHARED_FIELDS = [...NEXT_TASK_FIELDS, ...ZONE_FIELDS] as const
 
-type SharedPreferences = Pick<UserPreferences, (typeof SHARED_FIELDS)[number]>
-
 export type NextTaskPreferences = Pick<UserPreferences, (typeof NEXT_TASK_FIELDS)[number]>
 
 const NEXT_TASK_DEFAULTS: NextTaskPreferences = {
@@ -71,21 +69,15 @@ const NEXT_TASK_DEFAULTS: NextTaskPreferences = {
 /** Сколько «виконано» ждёт ответа сервера, прежде чем решить по известным значениям. */
 const LATEST_TIMEOUT_MS = 3000
 
-/** Только поля окна следующей задачи; нет ни одного — пусто. */
-function nextTaskOf(source: Partial<UserPreferences> | undefined): Partial<NextTaskPreferences> {
-  return {
-    ...(source?.nextTaskPrompt === undefined ? {} : { nextTaskPrompt: source.nextTaskPrompt }),
-    ...(source?.nextTaskDays === undefined ? {} : { nextTaskDays: source.nextTaskDays }),
-  }
-}
-
-/** Только общие для всех устройств поля; нет ни одного — пусто. */
-function sharedOf(source: Partial<UserPreferences> | undefined): Partial<SharedPreferences> {
-  return {
-    ...nextTaskOf(source),
-    ...(source?.timeZone === undefined ? {} : { timeZone: source.timeZone }),
-    ...(source?.timeZoneOffered === undefined ? {} : { timeZoneOffered: source.timeZoneOffered }),
-  }
+/** Только поля `fields`, и только заданные; нет ни одного — пусто. */
+function picked<K extends keyof UserPreferences>(
+  source: Partial<UserPreferences> | undefined,
+  fields: readonly K[],
+): Partial<Pick<UserPreferences, K>> {
+  const given = fields.filter((field) => source?.[field] !== undefined)
+  return Object.fromEntries(given.map((field) => [field, source?.[field]])) as Partial<
+    Pick<UserPreferences, K>
+  >
 }
 
 /** Настройки пользователя `userId`, прочитанные последними, — в любом его проекте. */
@@ -164,14 +156,11 @@ async function storeSaved(
   await queryClient.cancelQueries({ queryKey: ['preferences', userId] })
   queryClient.setQueryData(current, saved)
   const others = (key: QueryKey) => JSON.stringify(key) !== JSON.stringify(current)
-  const changed: Partial<UserPreferences> = {}
+  const shared = SHARED_FIELDS.filter((field) => change[field] !== undefined)
+  const changed: Partial<UserPreferences> = picked(saved, shared)
   if (change.language) changed.language = saved.language
   if (change.dateFormat) changed.dateFormat = saved.dateFormat
   if (change.timeFormat) changed.timeFormat = saved.timeFormat
-  if (change.nextTaskPrompt !== undefined) changed.nextTaskPrompt = saved.nextTaskPrompt
-  if (change.nextTaskDays !== undefined) changed.nextTaskDays = saved.nextTaskDays
-  if (change.timeZone !== undefined) changed.timeZone = saved.timeZone
-  if (change.timeZoneOffered !== undefined) changed.timeZoneOffered = saved.timeZoneOffered
   queryClient.setQueriesData<UserPreferences>(
     { queryKey: ['preferences', userId], predicate: (query) => others(query.queryKey) },
     (old) => old && { ...old, ...changed },
@@ -280,8 +269,8 @@ export function FormatProvider({
           const own = fields.filter((field) => lastSave.current.get(field) === id)
           const saved: UserPreferences = {
             ...answer,
-            ...sharedOf(cached),
-            ...Object.fromEntries(own.map((field) => [field, answer[field]])),
+            ...picked(cached, SHARED_FIELDS),
+            ...picked(answer, own),
           }
           if (own.length > 0) stored.current += 1
           await storeSaved(queryClient, userId, queryKey, change, saved)
@@ -305,7 +294,7 @@ export function FormatProvider({
     const before = stored.current
     const answer = api && (await within(api.get(projectId), LATEST_TIMEOUT_MS))
     // Пока ждали, здесь сохранили своё: ответ мог прочитать настройки до записи.
-    const fresh = answer && stored.current === before ? sharedOf(answer) : undefined
+    const fresh = answer && stored.current === before ? picked(answer, SHARED_FIELDS) : undefined
     if (answer && fresh) {
       // Первое чтение этого проекта не удалось — есть это: его и берём, если сервер замолчит.
       queryClient.setQueryData<UserPreferences>(queryKey, (old) => old ?? answer)
@@ -317,8 +306,8 @@ export function FormatProvider({
     const { userId: chooser, chosen } = choiceNow.current
     return {
       ...NEXT_TASK_DEFAULTS,
-      ...nextTaskOf(fresh ?? lastRead(queryClient, userId)),
-      ...(chooser === userId ? nextTaskOf(chosen) : {}),
+      ...picked(fresh ?? lastRead(queryClient, userId), NEXT_TASK_FIELDS),
+      ...(chooser === userId ? picked(chosen, NEXT_TASK_FIELDS) : {}),
     }
   }, [api, userId, projectId, queryClient, queryKey])
 

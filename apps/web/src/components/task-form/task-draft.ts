@@ -1,5 +1,5 @@
 import type { TaskBusy, TaskPriority } from '@alpi/shared'
-import { ownClock, toProject, toViewer, type Zones } from '../../format/zones.ts'
+import { toProject, toViewer, type Zones } from '../../format/zones.ts'
 import type { Task, TaskChange, TaskInput, TaskLinkRef, TaskLinks } from './tasks-api.ts'
 
 // Черновик формы задачи и его перевод в тело запроса. Дата — YYYY-MM-DD, время — HH:MM часами того,
@@ -187,7 +187,7 @@ export function toInput(draft: TaskDraft): TaskInput {
 export function requestOf(draft: TaskDraft, stored: Task | undefined, zones: Zones): TaskInput {
   const typed = toInput(draft)
   const sent = toProject(typed, zones)
-  if (!stored || !ownClock(zones)) return sent
+  if (!stored) return sent
   const seen = toViewer(stored, zones)
   const sameStart = typed.startDate === seen.startDate && typed.startTime === seen.startTime
   // Без времени конца его момент задаёт время начала.

@@ -5,6 +5,7 @@ import { I18nextProvider } from 'react-i18next'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { axeViolations } from '../../components/filter-menu/axe.ts'
 import { fakeProjectsApi } from '../../components/project-switcher/fake-projects-api.ts'
+import { fakeComputerZone } from '../../format/fake-computer-zone.ts'
 import { fakePreferencesApi } from '../../format/fake-preferences-api.ts'
 import type { PreferencesApi } from '../../format/preferences-api.ts'
 import { browserZone } from '../../format/zones.ts'
@@ -350,6 +351,41 @@ describe('часовой пояс на странице личных настр�
     expect(zones).toContain('Europe/Kyiv')
     expect(zones).not.toContain('Europe/Kiev')
     expect(select(ZONE).querySelector('optgroup[label="America"]')).toBeTruthy()
+  })
+
+  it('пояс компьютера серверу незнаком — выбранный пояс всё равно сохранён', async () => {
+    const user = userEvent.setup()
+    const api = person()
+    await renderProfile({
+      get: api.get,
+      update: (change, projectId) =>
+        change.timeZoneOffered === undefined
+          ? api.update(change, projectId)
+          : Promise.reject(new Error('400')),
+    })
+    await waitFor(() => expect(select(ZONE).disabled).toBe(false))
+    await user.selectOptions(select(ZONE), 'Asia/Tokyo')
+    await waitFor(() => expect(select(ZONE).disabled).toBe(false))
+    expect(select(ZONE).value).toBe('Asia/Tokyo')
+    expect(api.updates).toEqual([{ timeZone: 'Asia/Tokyo' }])
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it('пояс компьютера не распознан — в списке его нет, выбранный сохраняется без него', async () => {
+    const user = userEvent.setup()
+    fakeComputerZone('EET')
+    const api = fakePreferencesApi()
+    await renderProfile(api)
+    await waitFor(() => expect(select(ZONE).disabled).toBe(false))
+    expect(select(ZONE).querySelector('optgroup[label="Цей комп’ютер"]')).toBeNull()
+    await user.selectOptions(select(ZONE), 'Asia/Tokyo')
+    await waitFor(() => expect(api.updates).toEqual([{ timeZone: 'Asia/Tokyo' }]))
+  })
+
+  it('сохранён пояс, которого браузер не знает, — в списке он под своим именем', async () => {
+    await renderProfile(person('Antarctica/New_Base'))
+    await waitFor(() => expect(select(ZONE).value).toBe('Antarctica/New_Base'))
+    expect(select(ZONE).selectedOptions[0]?.textContent).toBe('Antarctica/New Base')
   })
 
   it('сервер отказал — своё сообщение; в списке снова прежний пояс', async () => {

@@ -17,7 +17,7 @@ import {
   useSavePreferences,
   useZones,
 } from '../../format/format-provider.tsx'
-import { allZones, browserZone, zoneTitle } from '../../format/zones.ts'
+import { allZones, computerZone, zoneName, zoneTitle } from '../../format/zones.ts'
 import { DEFAULT_LANGUAGE, isLanguage, LANGUAGES } from '../../i18n/index.ts'
 import { Checkbox } from '../../ui/checkbox.tsx'
 import { Notice } from '../../ui/feedback.tsx'
@@ -67,12 +67,14 @@ export function ProfilePage({ user }: { user: ProfileUser }) {
     void latestNextTask()
   }, [latestNextTask])
 
-  async function save(change: UserPreferencesUpdate) {
+  /** `reduced` — что сохранить, если сервер не принял `change` целиком. */
+  async function save(change: UserPreferencesUpdate, reduced?: UserPreferencesUpdate) {
     saves.current += 1
     const id = saves.current
     const fields = Object.keys(change)
     for (const field of fields) lastSave.current.set(field, id)
-    const saved = await savePreferences(change)
+    const saved =
+      (await savePreferences(change)) || (reduced !== undefined && (await savePreferences(reduced)))
     const latest = fields.filter((field) => lastSave.current.get(field) === id)
     if (latest.length === 0) return
     setFailed((previous) => {
@@ -159,7 +161,12 @@ export function ProfilePage({ user }: { user: ProfileUser }) {
         </Field>
         <TimeZoneField
           failed={failed.has('timeZone')}
-          onSave={(timeZone) => save({ timeZone, timeZoneOffered: browserZone() })}
+          onSave={(timeZone) => {
+            const timeZoneOffered = computerZone()
+            if (timeZoneOffered === null) return save({ timeZone })
+            // Пояс компьютера может быть незнаком серверу: выбранному это не помеха.
+            return save({ timeZone, timeZoneOffered }, { timeZone })
+          }}
         />
         <Field label={t('theme.label')} hint={t('theme.hint')}>
           <Select
@@ -254,8 +261,12 @@ function TimeZoneField({
   const { project, viewer } = useZones()
   const [saving, setSaving] = useState<string | null>(null)
   const [now] = useState(() => new Date())
-  const computer = browserZone()
-  const areas = useMemo(() => zonesByArea(allZones([computer, viewer])), [computer, viewer])
+  const computer = computerZone()
+  const zones = useMemo(
+    () => allZones(computer ? [computer, viewer] : [viewer]),
+    [computer, viewer],
+  )
+  const chosen = saving ?? timeZone ?? ''
   const option = (zone: string) => (
     <option key={zone} value={zone}>
       {zoneTitle(zone, now)}
@@ -270,15 +281,19 @@ function TimeZoneField({
     <>
       <Field label={t('timeZone.label')} hint={t('timeZone.hint')}>
         <Select
-          value={saving ?? timeZone ?? ''}
+          value={chosen}
           disabled={timeZone === undefined || saving !== null}
           onChange={(event) => void choose(event.target.value)}
         >
           <option value="">{t('timeZone.project', { zone: zoneTitle(project, now) })}</option>
-          <optgroup label={t('timeZone.computer')}>{option(computer)}</optgroup>
-          {areas.map(([area, zones]) => (
+          {/* Сохранён пояс, которого этот браузер не знает: сдвиг не посчитать, имя — показать. */}
+          {chosen !== '' && !zones.includes(chosen) && (
+            <option value={chosen}>{zoneName(chosen)}</option>
+          )}
+          {computer && <optgroup label={t('timeZone.computer')}>{option(computer)}</optgroup>}
+          {zonesByArea(zones.filter((zone) => zone !== computer)).map(([area, names]) => (
             <optgroup key={area} label={area}>
-              {zones.filter((zone) => zone !== computer).map(option)}
+              {names.map(option)}
             </optgroup>
           ))}
         </Select>

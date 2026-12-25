@@ -1,13 +1,14 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { I18nextProvider } from 'react-i18next'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { fakePreferencesApi } from '../../format/fake-preferences-api.ts'
 import { FormatProvider } from '../../format/format-provider.tsx'
 import type { PreferencesApi } from '../../format/preferences-api.ts'
 import { createI18n } from '../../i18n/index.ts'
 import { computerDay } from '../../test/project-clock.ts'
+import { settle } from '../../test/settle.ts'
 import { typePart, typeWhole } from '../date-input/type-date.ts'
 import { axeViolations } from '../filter-menu/axe.ts'
 import {
@@ -636,11 +637,10 @@ describe('Календар дня: смена даты', () => {
 describe('Окно задачи', () => {
   function renderDialog(api: FakeTasksApi, taskId: string) {
     const closed: number[] = []
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     render(
       <I18nextProvider i18n={createI18n('uk')}>
-        <QueryClientProvider
-          client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
-        >
+        <QueryClientProvider client={client}>
           <TasksApiProvider api={api}>
             <TaskDialog
               open
@@ -653,8 +653,29 @@ describe('Окно задачи', () => {
         </QueryClientProvider>
       </I18nextProvider>,
     )
-    return { closed }
+    return { closed, client }
   }
+
+  // Тикет crm-build/35: смена пояса в другой вкладке перечитывает все данные проекта.
+  it('задача не перечиталась — открытая форма и введённое остаются', async () => {
+    const api = fakeTasksApi()
+    const task = fakeTask({ subject: 'Дзвінок клієнту' })
+    api.tasks.push(task)
+    const { client } = renderDialog(api, task.id)
+    await userEvent.type(await screen.findByDisplayValue('Дзвінок клієнту'), ' зранку')
+    const get = vi.spyOn(api, 'get').mockRejectedValue(new Error('Failed to fetch'))
+    await act(() => client.invalidateQueries())
+    await waitFor(() => expect(get).toHaveBeenCalled())
+    await settle()
+    expect(screen.getByDisplayValue('Дзвінок клієнту зранку')).toBeTruthy()
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it('задача не прочитана — причина вместо формы', async () => {
+    renderDialog(fakeTasksApi(), '00000000-0000-4000-9500-000000000001')
+    expect(await screen.findByRole('alert')).toBeTruthy()
+    expect(screen.queryByRole('form')).toBeNull()
+  })
 
   it('изменение задачи отправляет только изменённые поля и закрывает окно', async () => {
     const api = fakeTasksApi()
