@@ -124,12 +124,15 @@ describe('временные файлы ночной сверки', () => {
     async (_, enough) => {
       const base = await changedBase(`files_disk_${enough}`)
       const before = await deals(base)
+      const requests = base.fake.requests.length
       let asked = 0
       const freeBytes = async () => (++asked > enough ? 1.5 * GB : 3 * GB)
       await expect(reconcile(base, { freeBytes })).rejects.toThrow(
         'На диске не хватает места для временных файлов сверки: свободно 1536 МБ, нужно оставить 2048 МБ',
       )
       expect(await openIssues(base)).toContain(NO_DISK_SPACE)
+      // Места нет с самого начала — Pipedrive не спрашивают.
+      expect(base.fake.requests.length > requests).toBe(enough > 0)
       expect(await folders(base)).toEqual([])
       expect(await deals(base)).toEqual(before)
 
@@ -202,6 +205,9 @@ function waiting(dir: string, own: boolean) {
   `
   return spawn(process.execPath, ['--input-type=module', '-e', script, dir], {
     stdio: ['ignore', 'pipe', 'inherit'],
+    // Сигнал не остановил — не висеть вместе с прогоном.
+    timeout: 20_000,
+    killSignal: 'SIGKILL',
   })
 }
 
