@@ -1,5 +1,11 @@
 import { type Database, withProject } from '@alpi/db'
-import { cutText, isCalendarDay, type ProjectCurrencies } from '@alpi/shared'
+import {
+  type CurrencyCode,
+  cutText,
+  isCalendarDay,
+  type ProjectCurrencies,
+  STARTER_CURRENCIES,
+} from '@alpi/shared'
 import { type Kysely, sql, type Transaction } from 'kysely'
 import { z } from 'zod'
 import { keepMovedCurrencies, moneyCurrencies, projectCurrencies } from '../currencies/store.ts'
@@ -604,7 +610,9 @@ async function clearInvented(trx: Transaction<Database>, row: DealRow, pd: PdDea
  * - валюта другая, а у сделки есть строки товаров: их цены — в прежней, и новая молча сменила бы их
  *   (DEAL_HAS_PRODUCTS). Деньги прежние, проблема остаётся.
  *
- * Нет открытой проблемы — деньги версии CRM уже видела, и трогать их нельзя. Сделка и лид — одинаково.
+ * Нет открытой проблемы — деньги версии CRM уже видела, и трогать их нельзя. Проблему открыла более новая
+ * версия — эта пришла из отставшего списка или архива: её деньги старые, и проблема остаётся. Поэтому
+ * версия, чьей валюты в списке ещё нет, записывается в проблему и здесь. Сделка и лид — одинаково.
  */
 export async function writeWaitingMoney(
   trx: Transaction<Database>,
@@ -615,7 +623,7 @@ export async function writeWaitingMoney(
 ): Promise<void> {
   const waiting = await trx
     .selectFrom('pipedrive_issue')
-    .select('id')
+    .select('source_time')
     .where('entity', '=', key.entity)
     .where('pipedrive_id', '=', String(key.pipedriveId))
     .where('code', '=', key.code)
@@ -624,7 +632,13 @@ export async function writeWaitingMoney(
     .executeTakeFirst()
   if (!waiting) return
   const listed = await projectCurrencies(trx, { lock: true, archivedUsable: true })
-  if (!listed.has(pd.currency)) return
+  if (!listed.has(pd.currency)) {
+    issues.raise.push({ ...key, blocking: true })
+    return
+  }
+  // Проблемы лидов до этого тикета — без версии, а добавлять валюты тогда было нельзя: проблема не о
+  // начальной валюте. Старая это версия или новая, не узнать, и проблема ждёт правки лида в Pipedrive.
+  if (waiting.source_time === null && isStarter(pd.currency)) return
   if (!(await moneyEdited(trx, row.id, pd.updatedAt))) {
     if (row.currency !== pd.currency && (await hasDealRow(trx, 'deal_product', row.id))) return
     await trx
@@ -635,6 +649,8 @@ export async function writeWaitingMoney(
   }
   issues.resolve.push(key)
 }
+
+const isStarter = (code: CurrencyCode) => STARTER_CURRENCIES.some((known) => known === code)
 
 /** Менял ли автор сумму или валюту сделки `id` после `version`; строка без автора — системная. */
 async function moneyEdited(

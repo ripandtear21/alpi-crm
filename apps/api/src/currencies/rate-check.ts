@@ -3,7 +3,7 @@ import type { AddedCurrency, CurrencyCode, CurrencyRateState } from '@alpi/share
 import { createMiddleware } from 'hono/factory'
 import type { Kysely } from 'kysely'
 import { NBU_TIMEZONE, todayIn } from '../rates/dates.ts'
-import { saveFirstRate } from '../rates/load.ts'
+import { saveLatestRate } from '../rates/load.ts'
 import { fetchLatestRate, RATE_CURRENCIES } from '../rates/nbu.ts'
 
 // Есть ли у НБУ курс добавленной валюты (тикет crm-build/40): ответ `POST /v1/currencies` получает поле
@@ -15,7 +15,7 @@ import { fetchLatestRate, RATE_CURRENCIES } from '../rates/nbu.ts'
 // - НБУ спрашивают всегда, даже если курс в базе есть: курсы общие для проектов, и по скорости или
 //   ответу было бы видно, что валютой пользуется кто-то ещё.
 // - Найденный курс сохраняется, чтобы итоги посчитались сразу, а не после ближайшей загрузки
-//   (rates/load.ts), — вместе с предыдущим (saveFirstRate). EUR и USD загружает только она.
+//   (rates/load.ts), — вместе с предыдущим (saveLatestRate). EUR и USD загружает только она.
 
 /** Сколько ждать НБУ при добавлении валюты, на все запросы вместе, мс. */
 export const RATE_CHECK_TIMEOUT_MS = 5_000
@@ -47,7 +47,7 @@ async function checkRate(
     if (rate === null) return 'not_published'
     if (!RATE_CURRENCIES.some((known) => known === currency)) {
       // Не сохранился — курс загрузит ближайшая задача rates-nbu.
-      await saveFirstRate(db, rate, request).catch((error: unknown) => {
+      await saveLatestRate(db, rate, request).catch((error: unknown) => {
         console.warn(`Курс ${currency} не сохранён при добавлении валюты`, error)
       })
     }

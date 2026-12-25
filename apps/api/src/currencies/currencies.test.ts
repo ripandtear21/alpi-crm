@@ -9,7 +9,7 @@ import {
   type ProjectCurrency,
 } from '@alpi/shared'
 import { sql } from 'kysely'
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp } from '../app.ts'
 import { DEAL_CHANGE_REGISTRY } from '../deals/bulk-change.ts'
 import type { DealView } from '../deals/store.ts'
@@ -561,17 +561,25 @@ describe('валюты проекта', () => {
         .set({ timezone: 'Pacific/Pago_Pago' })
         .where('id', '=', project)
         .execute()
-      const { add } = withNbu('rate')
-      await json(await add('SEK'), 201)
-      const deal = await newDeal({ amount: 10, currency: 'SEK' })
+      // В Киеве 15 июня, 08:00, в проекте — ещё 14 июня, 18:00. Подменяются только часы Date.
+      vi.useFakeTimers({ toFake: ['Date'] })
+      vi.setSystemTime(new Date('2026-06-15T05:00:00Z'))
       try {
+        const { add } = withNbu('rate')
+        await json(await add('SEK'), 201)
+        expect((await savedRates()).map(({ day }) => day).slice(0, 2)).toEqual([
+          '2026-06-15',
+          '2026-06-14',
+        ])
+        await newDeal({ amount: 10, currency: 'SEK' })
         const totals = await json<object>(
           await call(admin, 'GET', `/deals/totals?filter=${filterOf('in', ['SEK'])}`),
         )
         expect(totals).toMatchObject({ sums: { SEK: 10 }, totalUah: 45 })
         expect(totals).not.toHaveProperty('unrated')
       } finally {
-        await h.owner.deleteFrom('deal').where('id', '=', deal.id).execute()
+        vi.useRealTimers()
+        await h.owner.deleteFrom('deal').where('currency', '=', 'SEK').execute()
         await h.owner
           .updateTable('project')
           .set({ timezone: 'Europe/Kyiv' })

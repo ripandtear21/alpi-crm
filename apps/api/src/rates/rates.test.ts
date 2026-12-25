@@ -29,15 +29,20 @@ const rateOn = async (
 
 /**
  * Подставной НБУ: курс на любую дату; запоминает даты (ГГГГ-ММ-ДД), запрошенные для EUR, и все запросы
- * («PLN 2026-12-02»). `missing` — валюты, которых НБУ не публикует, `broken` — на них он отвечает 502,
- * `silent` — молчит, пока запрос не оборвут; `dayOff` — дни без курса.
+ * («PLN 2026-12-02»). `missing` — валюты, которых НБУ не публикует, `broken` — на них («PLN») или на
+ * один запрос («PLN 2026-12-02») он отвечает 502, `silent` — молчит, пока запрос не оборвут; `dayOff` — дни без курса.
  */
 function fakeNbu({
   missing = [],
   broken = [],
   silent = [],
   dayOff = [],
-}: { missing?: string[]; broken?: string[]; silent?: string[]; dayOff?: string[] } = {}) {
+}: {
+  missing?: string[]
+  broken?: string[]
+  silent?: string[]
+  dayOff?: string[]
+} = {}) {
   const requested: string[] = []
   const all: string[] = []
   const fetch = (async (input: string | URL | Request, init?: RequestInit) => {
@@ -54,7 +59,9 @@ function fakeNbu({
         init?.signal?.addEventListener('abort', () => reject(new Error('оборвано')))
       })
     }
-    if (broken.includes(valcode)) return new Response('', { status: 502 })
+    if (broken.includes(valcode) || broken.includes(`${valcode} ${date}`)) {
+      return new Response('', { status: 502 })
+    }
     if (missing.includes(valcode) || dayOff.includes(date)) {
       return new Response('[]', { status: 200 })
     }
@@ -374,7 +381,7 @@ describe('курсы НБУ в базе', () => {
       const before = (await rows()).filter((row) => ['EUR', 'USD'].includes(row.currency))
       const nbu = fakeNbu({ missing: ['XTS'] })
       await loadNbuRates(app, { fetch: nbu.fetch, today: TODAY })
-      expect(requestsOf(nbu, 'PLN')).toEqual(['2026-12-03'])
+      expect(requestsOf(nbu, 'PLN')).toEqual(['2026-12-03', '2026-12-02'])
       expect(requestsOf(nbu, 'XTS')).toHaveLength(11)
       expect(await saved('XTS')).toEqual([])
       expect(requestsOf(nbu, 'EUR')).toEqual([])
@@ -391,14 +398,28 @@ describe('курсы НБУ в базе', () => {
       expect(nbu.all).toHaveLength(1 + 2 * 11)
     })
 
-    it('давно не загружалась — один последний курс, а не весь перерыв', async () => {
+    it('давно не загружалась — завтрашний и сегодняшний курс, а не весь перерыв: итог не по старому', async () => {
       await projects({ codes: ['PLN'] })
       await upToDate()
       await saveRates(app, [{ currency: 'PLN', rateDate: '2026-06-01', rate: 11 }])
       const nbu = fakeNbu()
       await loadNbuRates(app, { fetch: nbu.fetch, today: TODAY })
-      expect(requestsOf(nbu, 'PLN')).toEqual(['2026-12-03'])
-      expect(await saved('PLN')).toEqual(['2026-06-01', '2026-12-03'])
+      expect(requestsOf(nbu, 'PLN')).toEqual(['2026-12-03', '2026-12-02'])
+      expect(await saved('PLN')).toEqual(['2026-06-01', '2026-12-02', '2026-12-03'])
+      expect(await rateOn(app, 'PLN', TODAY)).toMatchObject({ rateDate: TODAY })
+    })
+
+    it('отказ на втором из двух курсов — не сохранён ни один, и повтор загрузит оба', async () => {
+      await projects({ codes: ['PLN'] })
+      await upToDate()
+      await saveRates(app, [{ currency: 'PLN', rateDate: '2026-06-01', rate: 11 }])
+      const nbu = fakeNbu({ broken: ['PLN 2026-12-02'] })
+      await expect(loadNbuRates(app, { fetch: nbu.fetch, today: TODAY })).rejects.toThrow(
+        /502.*PLN/,
+      )
+      expect(await saved('PLN')).toEqual(['2026-06-01'])
+      await loadNbuRates(app, { fetch: fakeNbu().fetch, today: TODAY })
+      expect(await saved('PLN')).toEqual(['2026-06-01', '2026-12-02', '2026-12-03'])
     })
 
     it('первый курс — вместе с прежним: проекту, где ещё вчера, валюта не «без курсу»', async () => {

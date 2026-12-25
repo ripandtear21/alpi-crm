@@ -631,7 +631,7 @@ export async function upsertLead(ctx: LeadSyncContext, raw: unknown): Promise<Le
   if (pd.archived || pd.deleted) {
     return [await retireIn(ctx.db, projectId, pd.pipedriveId, pd.updatedAt)]
   }
-  const issues = newIssues()
+  const issues = newIssues(pd.updatedAt)
   const visiting = await isVisiting(ctx, projectId, pd)
   const write = await withSyncProject(ctx.db, projectId, (trx) =>
     withIssues(trx, issues, () => writeLead(trx, ctx, projectId, pd, raw, issues, visiting)),

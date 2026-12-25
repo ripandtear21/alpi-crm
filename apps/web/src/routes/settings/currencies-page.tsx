@@ -152,10 +152,12 @@ function CurrencyList({ projectId }: { projectId: string }) {
           pending={save.isPending}
           suggestions={suggestions}
           onAdd={(input) =>
-            save.mutateAsync(() => add(input)).then(
-              () => true,
-              () => false,
-            )
+            save
+              .mutateAsync(() => add(input))
+              .then(
+                () => true,
+                () => false,
+              )
           }
         />
       )}

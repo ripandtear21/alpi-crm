@@ -22,9 +22,10 @@ import { saveRates } from './store.ts'
 //
 // Остальные валюты — из списков всех проектов, вместе с архивными: старые сделки в них считаются в
 // итогах (тикет crm-build/40). Итоги берут последний курс, поэтому истории за 30 дней им не нужно —
-// только он. Первыми — валюты, чей курс уже был: коды, которых НБУ не публикует, срок задачи у них не
-// отнимут. НБУ ответил отказом по одной валюте — остальные загружаются, и задача падает в конце; не
-// ответил вовсе — следующие валюты ждали бы так же, и задача падает сразу.
+// только он, а после пропуска и предыдущий (saveLatestRate). Первыми — валюты, чей курс уже был: коды,
+// которых НБУ не публикует, срок задачи у них не отнимут. НБУ ответил отказом по одной валюте —
+// остальные загружаются, и задача падает в конце; не ответил вовсе — следующие валюты ждали бы так же,
+// и задача падает сразу.
 
 /** Сколько дней назад начинать, если строк 'nbu' ещё нет. */
 export const NBU_BACKFILL_DAYS = 30
@@ -84,9 +85,7 @@ export async function loadNbuRates(
     await attempt(async () => {
       const day = after === undefined ? today : tomorrow
       const latest = await fetchLatestRate(currency, day, request, after)
-      if (latest === null) return
-      if (after === undefined) await saveFirstRate(db, latest, request)
-      else await saveRates(db, [latest])
+      if (latest !== null) await saveLatestRate(db, latest, request, after)
     })
   }
 
@@ -95,17 +94,20 @@ export async function loadNbuRates(
 }
 
 /**
- * Первый курс валюты `latest` — и последний до него. Итог ищет курс на «сегодня» проекта, а в поясе
- * западнее Киева это бывает ещё вчера: с одной строкой валюта стояла бы там «без курсу».
+ * Последний курс валюты `latest` — и тот, что до него, если между `latest` и последним сохранённым
+ * `after` есть пропуск (у новой валюты — всегда). Итог ищет курс на «сегодня» проекта: `latest` бывает
+ * уже на завтра, а западнее Киева «сегодня» — ещё вчера. С одной строкой итог взял бы там курс до
+ * пропуска или не нашёл бы никакого. Обе строки — разом: сбой между ними не оставит пропуск навсегда.
  */
-export async function saveFirstRate(
+export async function saveLatestRate(
   db: Kysely<Database>,
   latest: NbuRate,
   request: FetchNbuRatesOptions,
+  after: IsoDate = '',
 ): Promise<void> {
-  await saveRates(db, [latest])
-  const earlier = await fetchLatestRate(latest.currency, addDays(latest.rateDate, -1), request)
-  if (earlier) await saveRates(db, [earlier])
+  const day = addDays(latest.rateDate, -1)
+  const earlier = day > after ? await fetchLatestRate(latest.currency, day, request, after) : null
+  await saveRates(db, earlier ? [latest, earlier] : [latest])
 }
 
 /** Валюты из списков всех проектов, кроме EUR, USD и UAH, без повторов, по алфавиту. */
