@@ -41,6 +41,7 @@ Source: пункт 30 решения владельца 2026-12-24 (`.scratch/cr
 - [ ] Перечень мест экрана, где пояс берётся, — в «Результате»; место без явного пояса не собирается.
   - evidence: test-run pass · `pnpm typecheck` exit 0, GitHub Actions, прогон 51699552239; перечень мест — в «Результате» · linux - · 31bbcf3ef0e37ee66c49c4da860b649b74ab969d
 - [ ] Снимки настройки, предложения сменить пояс и задачи: 390 и 1440 px, обе темы. Данные выдуманные.
+  - evidence: screenshot pass · 16 снимков .scratch/crm-build/evidence/35-*.png, 390 и 1440 px, обе темы, прогон 51699551420 · linux dev · 31bbcf3ef0e37ee66c49c4da860b649b74ab969d
 - [ ] `pnpm verify` зелёный (CI).
   - evidence: gate pass · `pnpm verify` по частям exit 0, GitHub Actions, прогон 51699551420; итоговый коммит проверяет CI этого PR · linux - · 31bbcf3ef0e37ee66c49c4da860b649b74ab969d
 
