@@ -2012,6 +2012,18 @@ describe('требования этапа к меткам, участникам,
           before[1],
         ])
       })
+
+      it('массовой смены ответственного это тоже не касается: прежний возвращается и после смены этапа', async () => {
+        const at = await place()
+        const id = await deal(at, { owner_id: (await member(() => {})).id })
+        const before = await all(id)
+        const job = await ops.bulk(admin, 'deals.assign', [id], { ownerId: admin.id })
+        expect(job.errors).toEqual([])
+        await json(toStage(id, at.stages[1]))
+        const undone = await ops.undo(admin, job.id)
+        expect(undone.counts.records).toEqual({ reverted: 1, skipped: 0 })
+        expect(await all(id)).toEqual({ ...before, stage_id: at.stages[1] })
+      })
     })
   })
 })
