@@ -155,7 +155,7 @@ describe('страница «Особисті налаштування»', () =>
     ] as const)('отказ виден в окне, имя прежнее (%s)', async (language, open, save, text) => {
       const members = admin()
       members.failNextWith = 'MEMBER_IN_OTHER_PROJECTS'
-      await renderProfile(undefined, { members, language })
+      await renderProfile(fakePreferencesApi({ language }), { members, language })
       const user = userEvent.setup()
       await user.click(await screen.findByRole('button', { name: open }))
       const dialog = within(screen.getByRole('dialog'))

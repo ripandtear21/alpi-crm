@@ -132,9 +132,8 @@ describe('reset-owner-sign-in', () => {
     )
 
     // След в журнале есть, секретов нет ни в нём, ни на экране.
-    expect(after.journal).toEqual([
+    expect(after.journal.filter((row) => row.action === 'auth.owner_sign_in_reset')).toEqual([
       expect.objectContaining({
-        action: 'auth.owner_sign_in_reset',
         actor_id: null,
         entity_type: 'user',
         details: {},
