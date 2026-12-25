@@ -380,7 +380,12 @@ async function organizationByPipedrive(
 /** Вставка новой организации со значениями полей и событием — общая для API и приёма заявок. */
 async function insertOrganization(
   author: ChangeAuthor,
-  values: { name: string; address?: string | null; website?: string | null; ownerId?: string | null },
+  values: {
+    name: string
+    address?: string | null
+    website?: string | null
+    ownerId?: string | null
+  },
   custom?: CustomWrite,
 ): Promise<OrganizationRow> {
   const row = await author.db

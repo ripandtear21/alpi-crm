@@ -595,9 +595,9 @@ describe('поля самой сделки из заявки', () => {
       JSON.stringify({ and: [{ field: 'labels', op: 'in', value: [labelId] }] }),
     )
     const found = async () =>
-      (
-        await json<{ data: DealView[] }>(await call('GET', `/deals?filter=${filter}`))
-      ).data.map(({ id }) => id)
+      (await json<{ data: DealView[] }>(await call('GET', `/deals?filter=${filter}`))).data.map(
+        ({ id }) => id,
+      )
     expect(await found()).toEqual([deal_id])
 
     await json(await call('DELETE', `/deals/${deal_id}/labels/${labelId}`))

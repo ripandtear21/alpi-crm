@@ -394,9 +394,7 @@ describe('уведомление о повторной заявке', () => {
       })
       expect(await markAllRead(owner)).toBe(1)
       // Свою убрали в корзину: говорить о закрытой новой нечего.
-      expect(
-        (await admin.api('DELETE', `/v1/deals/${open.deal_id}`, { project })).status,
-      ).toBe(204)
+      expect((await admin.api('DELETE', `/v1/deals/${open.deal_id}`, { project })).status).toBe(204)
       expect(await list(owner)).toEqual([])
     })
 
@@ -406,7 +404,10 @@ describe('уведомление о повторной заявке', () => {
       })
       const closed = await createSource('open_deal', await createPipeline())
       const { open } = await openAndNew({ key: closed.key })
-      const targets = [await register({ phone: fakePhone() }), await register({ phone: fakePhone() })]
+      const targets = [
+        await register({ phone: fakePhone() }),
+        await register({ phone: fakePhone() }),
+      ]
       let current = open.deal_id
       for (const { deal_id } of targets) {
         await json(

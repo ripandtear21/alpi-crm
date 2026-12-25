@@ -9,10 +9,7 @@ import {
 } from '@alpi/shared'
 import type { ChangeAuthor } from '../change-log/record.ts'
 import { type DealRow, dealLabelIds } from '../deals/store.ts'
-import {
-  MAX_ORGANIZATION_NAME_LENGTH,
-  organizationByName,
-} from '../organizations/organizations.ts'
+import { MAX_ORGANIZATION_NAME_LENGTH, organizationByName } from '../organizations/organizations.ts'
 import { projectTimezone } from '../time-zone/zones.ts'
 import {
   asText,
@@ -187,7 +184,8 @@ export async function prepareDealTargets(
   }
 
   if (chosen.size === 0) return fill
-  const before = deal === null ? [] : ((await dealLabelIds(author.db, [deal.id])).get(deal.id) ?? [])
+  const before =
+    deal === null ? [] : ((await dealLabelIds(author.db, [deal.id])).get(deal.id) ?? [])
   const added: string[] = []
   const present = await lockedLabels(author, [...chosen.keys()])
   const refused = new Set<string>()
