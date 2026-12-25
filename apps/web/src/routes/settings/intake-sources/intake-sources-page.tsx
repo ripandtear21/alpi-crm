@@ -327,7 +327,10 @@ function SourceCard({
                   <code>{mapping.key}</code> →{' '}
                   {mapping.hidden
                     ? t('fields.hidden')
-                    : (mapping.field && fieldName(mapping.field)) || t('fields.deleted')}
+                    : mapping.target
+                      ? t(`fields.target.${mapping.target}`)
+                      : (mapping.field && fieldName(mapping.field)) || t('fields.deleted')}
+                  {mapping.currency && ` (${mapping.currency})`}
                   {mapping.problem && (
                     <Badge tone="danger">{t(`fields.badge.${mapping.problem}`)}</Badge>
                   )}

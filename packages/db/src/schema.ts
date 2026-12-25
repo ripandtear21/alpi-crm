@@ -1253,6 +1253,8 @@ export interface IntakeSourceTable {
 /**
  * Соответствие «ключ заявки → поле сделки» источника (migrations/0081_intake_source_settings.ts).
  * `field_id` null — поле удалили; `field_type` — тип поля, под который соответствие настроили.
+ * `target` — поле самой сделки (0093_intake_deal_targets): тогда `field_id` и `field_type` пусты, а
+ * `currency` есть только у суммы.
  */
 export interface IntakeSourceFieldTable {
   id: Generated<string>
@@ -1260,8 +1262,11 @@ export interface IntakeSourceFieldTable {
   intake_source_id: ColumnType<string, string, never>
   position: number
   key: ColumnType<string, string, never>
-  field_id: ColumnType<string | null, string, never>
-  field_type: ColumnType<string, string, never>
+  field_id: ColumnType<string | null, string | null, never>
+  field_type: ColumnType<string | null, string | null, never>
+  /** IntakeDealTarget (packages/shared); null — пользовательское поле. */
+  target: ColumnType<string | null, string | null | undefined, never>
+  currency: ColumnType<string | null, string | null | undefined, never>
   created_at: ColumnType<Date, never, never>
 }
 
@@ -1566,9 +1571,10 @@ export interface DealLabelLinkTable {
   deal_id: string
   label_id: string
   created_at: ColumnType<Date, Date | string | undefined, never>
-  /** Автор — пользователь или ключ API: ровно одно из двух (проверка в базе). */
+  /** Автор — пользователь, ключ API или источник заявок (0093): ровно один (проверка в базе). */
   created_by: ColumnType<string | null, string | null | undefined, never>
   created_by_api_key_id: ColumnType<string | null, string | null | undefined, never>
+  created_by_intake_source_id: ColumnType<string | null, string | null | undefined, never>
 }
 
 /**
@@ -1586,6 +1592,8 @@ export interface NotificationTable {
   task_id: string | null
   /** Повторная заявка (migrations/0083); у уведомлений о задачах — null. */
   registration_id: ColumnType<string | null, string | null | undefined, never>
+  /** Открытая сделка получателя, когда заявка создала другую, новую (migrations/0093). */
+  open_deal_id: ColumnType<string | null, string | null | undefined, never>
   count: ColumnType<number, number | undefined, never>
   /** Автор «призначили» — пользователь или ключ API; сброса входа — пользователь; у напоминания — никого. */
   actor_user_id: ColumnType<string | null, string | null | undefined, never>

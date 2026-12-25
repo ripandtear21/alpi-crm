@@ -13,8 +13,9 @@ import { type Kysely, sql } from 'kysely'
 //   сделкой (тикет crm-pipedrive-look/85), — так же: одно на передачу сделки и одно на массовую
 //   операцию (tasks/deal-transfer.ts).
 // - «Повторная заявка» (тикет crm-intake/17) — ответственному открытой сделки, в которую легла новая
-//   заявка (intake/process.ts), той же транзакцией. Ничего из заявки и сделки в строке нет: что
-//   показать получателю, решает чтение (routes.ts).
+//   заявка (intake/process.ts), той же транзакцией; заявка создала новую сделку — ответственным
+//   остальных открытых сделок клиента, по одному (тикет crm-intake/18). Ничего из заявки и сделки в
+//   строке нет: что показать получателю, решает чтение (routes.ts).
 // - «Ваш вхід скинуто» (тикет crm-build/31) — тому, чей вход сбросили (members/service.ts), той же
 //   транзакцией: кто сбросил. Временного пароля в нём нет.
 // - «Задача на сьогодні» и «На сьогодні N задач» (тикет crm-tasks/18) — утром ответственному о его
@@ -101,12 +102,13 @@ async function notifyActiveMember(
     recipientId: string
     kind: NotificationKind
     registrationId?: string
+    openDealId?: string
     actorId?: string
   },
 ): Promise<void> {
   await db
     .insertInto('notification')
-    .columns(['project_id', 'user_id', 'kind', 'registration_id', 'actor_user_id'])
+    .columns(['project_id', 'user_id', 'kind', 'registration_id', 'open_deal_id', 'actor_user_id'])
     .expression((eb) =>
       eb
         .selectFrom('project_member')
@@ -115,6 +117,7 @@ async function notifyActiveMember(
           'user_id',
           s.val(notice.kind).as('kind'),
           sql<string | null>`${notice.registrationId ?? null}::uuid`.as('registration_id'),
+          sql<string | null>`${notice.openDealId ?? null}::uuid`.as('open_deal_id'),
           s.val(notice.actorId ?? null).as('actor_user_id'),
         ])
         .where('project_id', '=', notice.projectId)
@@ -124,10 +127,13 @@ async function notifyActiveMember(
     .execute()
 }
 
-/** Пишет «повторная заявка» о регистрации `registrationId` ответственному `recipientId`. */
+/**
+ * Пишет «повторная заявка» о регистрации `registrationId` ответственному `recipientId`. `openDealId` —
+ * его открытая сделка, если заявка легла не в неё, а создала новую.
+ */
 export const notifyRepeatRegistration = (
   db: Kysely<Database>,
-  input: { projectId: string; recipientId: string; registrationId: string },
+  input: { projectId: string; recipientId: string; registrationId: string; openDealId?: string },
 ) => notifyActiveMember(db, { ...input, kind: 'repeat_registration' })
 
 /** Пишет «ваш вхід скинуто» участнику `recipientId`. */
