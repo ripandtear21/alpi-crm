@@ -160,26 +160,3 @@ export function contactScopePredicate(
     scope === 'all' ? sql<SqlBool>`true` : eb.or(rules.map((rule) => rule(eb, scope, viewer)))
   return includeMerged ? inScope : eb.and([eb('contact.merged_into_id', 'is', null), inScope])
 }
-
-/**
- * То же условие, что contactScopePredicate, для запроса, который проверяет почти все контакты
- * проекта (сортировка всех сделок по имени контакта): контакты не в корзине — набором
- * (liveContactInScope), контакты в корзине, их мало, — правилами по одному.
- */
-export function contactSetPredicate(
-  eb: ExpressionBuilder<Database, 'contact'>,
-  scope: Scope,
-  viewer: Viewer,
-): Expression<SqlBool> {
-  if (scope === 'all') return contactScopePredicate(eb, scope, viewer)
-  return eb.and([
-    eb('contact.merged_into_id', 'is', null),
-    eb.or([
-      liveContactInScope(sql.ref('contact.id'), scope, viewer),
-      eb.and([
-        eb('contact.deleted_at', 'is not', null),
-        contactScopePredicate(eb, scope, viewer),
-      ]),
-    ]),
-  ])
-}

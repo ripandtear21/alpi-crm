@@ -13,7 +13,7 @@ import { type Kysely, type SqlBool, sql } from 'kysely'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { dealColumns, dealInScope } from '../deals/scope.ts'
 import { apiKeyViewer, type Viewer } from '../roles/scope.ts'
-import { CONTACT_SCOPE_RULES, contactScopePredicate, contactSetPredicate } from './scope.ts'
+import { CONTACT_SCOPE_RULES, contactScopePredicate, liveContactInScope } from './scope.ts'
 
 // Охват контактов (тикет crm-build/24): правило переписано ради индексов и обязано давать ровно те
 // же контакты, что прежнее. Прежнее правило записано здесь дословно, данные — полный перебор
@@ -189,17 +189,13 @@ describe('охват контактов: новое правило равно п
               return rows.map((row) => row.id)
             })
             expect(rule).toEqual(before)
-            // Те же контакты набором (crm-build/26): сортировка сделок и отбор по контакту.
+            // Контакты не в корзине — тем же набором id (crm-build/26): отбор сделок по контакту.
+            const live = sql<SqlBool>`contact.merged_into_id is null
+              and ${liveContactInScope(sql.ref('contact.id'), scope, viewer)}`
             if (!includeMerged) {
-              const set = await withProject(app, projectId, (trx) =>
-                trx
-                  .selectFrom('contact')
-                  .select('contact.id')
-                  .where((eb) => contactSetPredicate(eb, scope, viewer))
-                  .orderBy('contact.id')
-                  .execute(),
+              expect(await idsOf(projectId, live, false)).toEqual(
+                await idsOf(projectId, legacy(scope, viewer, false), false),
               )
-              expect(set.map((row) => row.id)).toEqual(before)
             }
             // Проверка не пустая: видна часть контактов, а с охватом «все» — все.
             expect(before.length).toBeGreaterThan(30)

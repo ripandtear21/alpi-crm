@@ -235,6 +235,13 @@ describe('поиск по телефону на 150 тыс. контактов',
         )
         expect(found).toEqual(nearPeople)
       }
+      // Чужие контакты не находятся и здесь, даже если сделки видны все.
+      const scopes = { deals: 'all', contacts: 'own' } as const
+      const hidden = nearestDealsByNameQuery(trx, 'Контакт', scopes, viewer())
+      expect((await hidden.execute(trx)).rows).toEqual([])
+      expect(
+        await contactsQuery(trx, match, 'own', viewer(), 'similar', undefined, true).execute(),
+      ).toEqual([])
     })
   }, 120_000)
 
