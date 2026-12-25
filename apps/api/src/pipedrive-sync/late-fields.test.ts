@@ -608,6 +608,137 @@ describe('деньги своего поля ждут валюту, которо
     await runReconcile(options(base, cache, 62))
     expect(await valuesOf(base, 'deal', 1003)).toEqual({})
     expect(await waiting(base)).toEqual(['deal 1003'])
+
+    // Тип вернули — сумма дописывается, хотя список валют тот же.
+    describeNew(base)
+    await runReconcile(options(base, cache, 63))
+    expect(await valuesOf(base, 'deal', 1003)).toEqual(sum(100))
+    expect(await waiting(base)).toEqual([])
+  })
+
+  it('запись слита в CRM — сумма ждёт на виду и проблема открыта; слияние отменили — дописывается', async () => {
+    const { base, cache } = await opened('late_currency_merged')
+    const { fake } = base
+    describeNew(base)
+    fake.extra.personFields.push(field(PERSON_SUM, 'Сума клієнта', 'monetary'))
+    setDeals(base, { 1003: { [SUM]: money(100) }, 1007: { [SUM]: money(70) } })
+    fake.change('persons', 903, { custom_fields: { [PERSON_SUM]: money(50) }, update_time: AT })
+    fake.change('persons', 904, { update_time: LATER })
+    await pollWithin(base, cache)
+    await runPoll(options(base, cache, 61))
+
+    const merged = [
+      ['deal', await idOf(base, 'alpi', 'deal', 1003)],
+      ['contact', await idOf(base, 'alpi', 'contact', 903)],
+    ] as const
+    for (const [type, id] of merged) {
+      const { rows } = await sql<{ id: string }>`
+        select o.id from ${sql.table(type)} o join ${sql.table(type)} t on t.project_id = o.project_id
+        where t.id = ${id}::uuid and o.id <> t.id and o.deleted_at is null order by o.id limit 1
+      `.execute(base.owner)
+      const survivor = rows[0]?.id ?? ''
+      await sql`
+        update ${sql.table(type)} set merged_into_id = ${survivor}::uuid, merged_at = now()
+        where id = ${id}::uuid
+      `.execute(base.owner)
+      await sql`
+        insert into merge_record (project_id, entity_type, survivor_id, merged_id, merged_by, undo_until)
+        select ${projectOf(base, 'alpi')}::uuid, ${type}, ${survivor}::uuid, ${id}::uuid, u.id,
+          now() + interval '1 day'
+        from "user" u limit 1
+      `.execute(base.owner)
+    }
+    await addZloty(base)
+    for (const minutes of [62, 63]) {
+      await runReconcile(options(base, cache, minutes))
+      expect(await valuesOf(base, 'deal', 1003)).toEqual({})
+      expect(await valuesOf(base, 'deal', 1007)).toEqual(sum(70))
+      expect(await valuesOf(base, 'contact', 903)).toEqual({})
+      expect(await waiting(base)).toEqual(['contact 903', 'deal 1003'])
+      expect((await unmapped(base)).sort()).toEqual([
+        `deal_field ${SUM} UNMAPPED_FIELD`,
+        `person_field ${PERSON_SUM} UNMAPPED_FIELD`,
+      ])
+    }
+
+    for (const [type, id] of merged) {
+      await sql`
+        update ${sql.table(type)} set merged_into_id = null, merged_at = null where id = ${id}::uuid
+      `.execute(base.owner)
+    }
+    await sql`update merge_record set undone_at = now(), undone_by = merged_by`.execute(base.owner)
+    await runReconcile(options(base, cache, 64))
+    expect(await valuesOf(base, 'deal', 1003)).toEqual(sum(100))
+    expect(await valuesOf(base, 'contact', 903)).toEqual({
+      'Сума клієнта': { amount: 50, currency: 'PLN' },
+    })
+    expect(await waiting(base)).toEqual([])
+    expect(await unmapped(base)).toEqual([])
+  })
+
+  it('сбой в одном проекте остальных не держит: он в журнале, следующая сверка повторяет', async () => {
+    const { base, cache } = await opened('late_currency_failed')
+    describeNew(base)
+    setDeals(base, { 1002: { [SUM]: money(20) }, 1003: { [SUM]: money(100) } })
+    await pollWithin(base, cache)
+    await runPoll(options(base, cache, 61))
+    await sql`
+      insert into project_currency (project_id, code, position) select id, 'PLN', 4 from project
+      where code in ('alpi', 'franch')
+    `.execute(base.owner)
+    const log: string[] = []
+    const reconcile = (minutes: number) =>
+      runReconcile({ ...options(base, cache, minutes), log: (line) => log.push(line) })
+    const failures = () => log.filter((line) => line.includes('деньги своих полей'))
+
+    // Каждый проект — по очереди: порядок проектов — по id, и сбой первого не должен скрыть второго.
+    await sql`
+      create function refuse_fill() returns trigger language plpgsql as $$
+      begin raise exception 'відмова'; end $$
+    `.execute(base.owner)
+    for (const code of ['alpi', 'franch']) {
+      const [broken, other] = code === 'alpi' ? [1003, 1002] : [1002, 1003]
+      await sql`
+        create trigger refuse_fill before update on pipedrive_unmapped for each row
+        when (old.entity_id = ${sql.lit(String(broken))}) execute function refuse_fill()
+      `.execute(base.owner)
+      log.length = 0
+      expect((await reconcile(code === 'alpi' ? 62 : 64)).status).toBe('done')
+      expect(failures()).toHaveLength(1)
+      expect(failures()[0]).toContain(projectOf(base, code))
+      expect(await valuesOf(base, 'deal', broken, code)).toEqual({})
+      const others = code === 'alpi' ? 'franch' : 'alpi'
+      expect(await valuesOf(base, 'deal', other, others)).toEqual(sum(other === 1002 ? 20 : 100))
+      await sql`drop trigger refuse_fill on pipedrive_unmapped`.execute(base.owner)
+
+      log.length = 0
+      await reconcile(code === 'alpi' ? 63 : 65)
+      expect(failures()).toEqual([])
+      expect(await valuesOf(base, 'deal', broken, code)).toEqual(sum(broken === 1002 ? 20 : 100))
+      expect(await waiting(base)).toEqual([])
+      if (code === 'franch') break
+
+      // Обе суммы снова ждут, а валюту добавили заново.
+      for (const [project, id, amount] of [
+        ['franch', 1002, 20],
+        ['alpi', 1003, 100],
+      ] as const) {
+        const deal = await idOf(base, project, 'deal', id)
+        await sql`update deal set custom = '{}' where id = ${deal}::uuid`.execute(base.owner)
+        const data = JSON.stringify({ custom_fields: { [SUM]: money(amount) } })
+        await sql`
+          insert into pipedrive_unmapped (project_id, entity_type, entity_id, data)
+          values (${projectOf(base, project)}::uuid, 'deal', ${String(id)}, ${data}::jsonb)
+          on conflict (project_id, entity_type, entity_id) do update set data = excluded.data
+        `.execute(base.owner)
+      }
+      await sql`
+        update pipedrive_issue set resolved_at = null where pipedrive_id = ${SUM}
+      `.execute(base.owner)
+      await sql`
+        update project_currency set created_at = now() where code = 'PLN'
+      `.execute(base.owner)
+    }
   })
 })
 

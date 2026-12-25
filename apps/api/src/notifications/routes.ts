@@ -222,12 +222,23 @@ const openDealNow = (alias: 'n' | 'notification') => sql`(
 /**
  * Заявка легла в прежнюю открытую сделку другого ответственного, а получателю говорят о его собственной
  * (тикет crm-build/41): уведомление — только о ней. Сделку, которую завела заявка, отличает время: у них
- * оно одно, `now()` их общей транзакции.
+ * оно одно, `now()` их общей транзакции. Слияние переносит заявку в оставшуюся, поэтому заведённая ею
+ * сделка ищется и среди слитых; осталась своя сделка получателя — она не чужая.
  */
 const landedInOther = (alias: 'n' | 'notification') => sql<boolean>`(
   ${sql.ref(`${alias}.open_deal_id`)} is not null and exists (
-    select 1 from registration lr join deal ld on ld.id = lr.deal_id
-    where lr.id = ${sql.ref(`${alias}.registration_id`)} and ld.created_at < lr.created_at
+    select 1 from registration lr
+    where lr.id = ${sql.ref(`${alias}.registration_id`)} and lr.deal_id is not null
+      and lr.deal_id is distinct from ${openDealNow(alias)}
+      and not exists (
+        with recursive part(id, created_at) as (
+          select x.id, x.created_at from deal x where x.id = lr.deal_id
+          union
+          select x.id, x.created_at from deal x
+          join part on x.project_id = lr.project_id and x.merged_into_id = part.id
+        )
+        select 1 from part where part.created_at = lr.created_at
+      )
   )
 )`
 

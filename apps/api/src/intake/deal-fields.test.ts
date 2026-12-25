@@ -25,7 +25,7 @@ describe('знак валюты в деньгах заявки', () => {
         ['20 UAH', 'UAH'],
         ['$20', 'USD'],
         ['20 usd', 'USD'],
-        ['20 CZK', 'CZK'],
+        ['20 CZK', ''],
         ['20 злотих', ''],
         ['20 constructor', ''],
       ] as const) {
@@ -44,15 +44,15 @@ describe('знак валюты в деньгах заявки', () => {
       ['TRY', '₺100'],
       ['KZT', '100 ₸'],
       ['GBP', '£100'],
-      ['SEK', '100 kr', '100 kr.'],
-      ['RON', '100 lei'],
+      ['SEK', '100 sek'],
+      ['RUB', '100 ₽', '100 р.', '100 руб.', '100 руб'],
     ] as const) {
       for (const text of texts) {
         expect(read(text, listOf([...START, code])), text).toEqual({ amount: 100, currency: code })
       }
     }
     expect(read('100 zł', listOf(START))).toEqual({ amount: 100, currency: '' })
-    expect(read('100 kr', listOf(START))).toEqual({ amount: 100, currency: '' })
+    expect(read('100 pln', listOf(START))).toEqual({ amount: 100, currency: '' })
   })
 
   it('архивная валюта узнаётся: отказ назовёт её', () => {
@@ -70,6 +70,8 @@ describe('знак валюты в деньгах заявки', () => {
       ['¥100', 'JPY', 'CNY'],
       ['100 lei', 'RON', 'MDL'],
       ['Rs 100', 'PKR', 'INR'],
+      ['100 р.', 'RUB', 'BYN'],
+      ['100 руб.', 'RUB', 'BYN'],
     ] as const) {
       const [first = '', second = ''] = codes
       for (const list of [listOf(codes), listOf([first], [second]), listOf([second], [first])]) {
@@ -85,9 +87,73 @@ describe('знак валюты в деньгах заявки', () => {
       ['$100', 'CAD'],
       ['£100', 'EGP'],
       ['¥100', 'CNY'],
+      ['1000 р.', 'BYN'],
+      ['1000 р', 'BYN'],
+      ['1000 руб.', 'BYN'],
     ] as const) {
-      expect(read(text, listOf(['EUR', code])), text).toEqual({ amount: 100, currency: '' })
+      const amount = Number.parseInt(text.replace(/^\D/, ''), 10)
+      expect(read(text, listOf(['EUR', code])), text).toEqual({ amount, currency: '' })
     }
     expect(read('100 CA$', listOf([...START, 'CAD']))).toEqual({ amount: 100, currency: 'CAD' })
+  })
+
+  it('неоднозначный в обиходе знак — отказ, хотя в списке подходит одна валюта', () => {
+    for (const [sign, code] of [
+      ['kr', 'SEK'],
+      ['kr.', 'DKK'],
+      ['L', 'HNL'],
+      ['lei', 'RON'],
+      ['Rs', 'PKR'],
+      ['₩', 'KRW'],
+      ['R', 'ZAR'],
+      ['P', 'BWP'],
+      ['K', 'MMK'],
+      ['k', 'MMK'],
+      ['Q', 'GTQ'],
+      ['Bs', 'BOB'],
+      ['C$', 'NIO'],
+      ['CF', 'KMF'],
+      ['FCFA', 'XAF'],
+      ['F CFA', 'XOF'],
+      ['F\u202fCFA', 'XOF'],
+      ['Kz', 'AOA'],
+      ['₮', 'MNT'],
+    ] as const) {
+      const list = listOf([...START, code])
+      expect(read(`100 ${sign}`, list), sign).toEqual({ amount: 100, currency: '' })
+      expect(read(`100 ${code}`, list), code).toEqual({ amount: 100, currency: code })
+    }
+  })
+
+  it('знак, который Intl даёт двум валютам мира, никогда не достаётся чужой', () => {
+    const owners = new Map([
+      ['$', 'USD'],
+      ['£', 'GBP'],
+      ['¥', 'JPY'],
+      ['р.', 'RUB'],
+    ])
+    const signs = new Map<string, Set<string>>()
+    for (const code of Intl.supportedValuesOf('currency')) {
+      for (const language of ['uk', 'ru', 'en']) {
+        const format = new Intl.NumberFormat(language, {
+          style: 'currency',
+          currency: code,
+          currencyDisplay: 'narrowSymbol',
+        })
+        const sign = format.formatToParts(1).find(({ type }) => type === 'currency')?.value
+        if (sign) signs.set(sign, (signs.get(sign) ?? new Set<string>()).add(code))
+      }
+    }
+    const shared = [...signs].filter(([sign, codes]) => codes.size > 1 || owners.has(sign))
+    expect(shared.map(([sign]) => sign)).toEqual(expect.arrayContaining(['$', 'kr', 'р.']))
+    for (const [sign, codes] of shared) {
+      for (const code of codes) {
+        const currency = owners.get(sign) === code ? code : ''
+        expect(read(`100 ${sign}`, listOf([code])), `${sign} ${code}`).toEqual({
+          amount: 100,
+          currency,
+        })
+      }
+    }
   })
 })

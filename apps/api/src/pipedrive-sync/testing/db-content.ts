@@ -87,6 +87,19 @@ export async function dbContent(
   const ids = new Map<string, string>()
   for (const p of tables.get('project') ?? []) ids.set(String(p.id), `project:${p.code}`)
   for (const u of tables.get('user') ?? []) ids.set(String(u.id), `user:${u.email}`)
+  // Состояние ждущих денег (waitingMoneyState, fields.ts) держит время базы — по нему видна валюта,
+  // удалённая и добавленная снова, — а ключи jsonb стоят по случайным id проектов. Сравниваются проекты,
+  // коды и поля; время — как в NOW_COLUMNS.
+  for (const row of tables.get('pipedrive_cursor') ?? []) {
+    const state = row.backfill_state as { currencies?: unknown } | null
+    if (!state?.currencies) continue
+    state.currencies = Object.entries(state.currencies)
+      .map(([id, money]) => `${ids.get(id)} ${money}`)
+      .map((line) =>
+        line.replace(/\d+\.\d+/g, (at) => (Number(at) * 1000 >= since.getTime() ? 'сейчас' : at)),
+      )
+      .sort()
+  }
   const numbers = new Map<string, string[]>()
   for (const l of tables.get('external_link') ?? []) {
     const known = numbers.get(String(l.entity_id)) ?? []

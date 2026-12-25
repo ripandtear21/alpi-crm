@@ -1,4 +1,5 @@
 import { type Database, withProject } from '@alpi/db'
+import type { FieldEntity } from '@alpi/shared'
 import { type Kysely, type RawBuilder, sql } from 'kysely'
 import type { ArchiveList } from './archive.ts'
 import {
@@ -27,7 +28,7 @@ import {
   recordId,
   updateTime,
 } from './entities.ts'
-import { fillAddedCurrencies } from './fields.ts'
+import { fillAddedCurrencies, type PdField, waitingMoneyState } from './fields.ts'
 import { queueDealHistory } from './history-state.ts'
 import { DEAL_PRODUCT_ENTITY, INCOMPLETE_LIST, LIST_ENTITY, PARTICIPANT_ENTITY } from './issues.ts'
 import { trashLinked as trashLead } from './leads.ts'
@@ -100,8 +101,10 @@ import { type CopyEntity, comesBack, projectIds, trashedBySync } from './trash-l
 //   оборвавшаяся до лидов, не оставляет устаревшего списка. Затем все лиды пишутся по версии: лид, ждавший контакт
 //   (PENDING_LINK), дописывается, лид из списка с копией в корзине возвращается (leads.ts).
 // - Деньги своих полей в валюте, которой не было в списке проекта (тикет crm-build/41), сверка дописывает,
-//   когда список стал другим, чем в прошлую сверку (fillNewCurrencies). Список прежний — служебная таблица
-//   не просматривается. Запросов к Pipedrive ради них нет.
+//   когда список стал другим, чем в прошлую сверку, отменили слияние записей или вернулся тип поля
+//   (fillNewCurrencies). Всё прежнее — служебная таблица не просматривается. Запросов к Pipedrive ради них
+//   нет. Опрос и сверка не идут одновременно (trySyncLock), поэтому значение, которое ждёт после сверки,
+//   ждёт валюту, добавленную позже неё.
 // - Итог — числа и суммы сделок по воронкам и этапам в обеих системах (pipeline-report.ts) —
 //   в `pipedrive_cursor.backfill_state` строки `reconcile` для отчёта тикета 21; у курсоров
 //   сущностей — `last_full_at`.
@@ -236,7 +239,7 @@ async function reconcileFiles(
   const { db, client, now, log } = opts
   // Список пропавших лидов прошлой сверки забирается и стирается до чтения Pipedrive: сверка,
   // оборвавшаяся до своей проверки лидов, не оставляет следующей устаревший список.
-  const missingBefore = await takeMissingLeads(db)
+  const before = await takeState(db)
   const { ctx } = await prepareContext({ db, client, now, log }, projects, files.lists)
   ctx.complete = true
   const failed: RecordFailure[] = []
@@ -265,7 +268,7 @@ async function reconcileFiles(
   entities.push(report('user', (await ctx.users()).result, (await ctx.list('users')).length))
   entities.push(report('dictionary', await entityDef('dictionary').write(ctx)))
   entities.push(report('field', await entityDef('field').write(ctx)))
-  const currencies = await fillNewCurrencies(db, ctx)
+  const currencies = await fillNewCurrencies(opts, ctx, before.currencies)
 
   // Лиды, которых нет ни в активных, ни в архивных две сверки подряд (удалены, в том числе
   // превращены в сделку), — в корзину до записи сделок: сделка из превращённого лида пишется этой
@@ -276,7 +279,7 @@ async function reconcileFiles(
       listedLeads.add(String((raw as { id?: unknown } | null)?.id))
     }
   }
-  const leads = await trashGoneLeads(opts, ctx.projects, listedLeads, missingBefore)
+  const leads = await trashGoneLeads(opts, ctx.projects, listedLeads, before.missingLeads)
   await saveMissingLeads(opts.db, leads.missing)
 
   /** Проект живой копии сделки по id Pipedrive (для задач и заметок). */
@@ -839,7 +842,7 @@ async function returnedContact(
 /**
  * Лиды, удалённые в Pipedrive: живые копии лидов (ссылка `lead`) в проектах зеркала `projects`,
  * которых нет в полных списках `present` (id активных и архивных) ни в этой, ни в прошлой сверке
- * (`before` — `leadsMissing` прошлой сверки, takeMissingLeads), — в корзину (leads.ts,
+ * (`before` — `leadsMissing` прошлой сверки, takeState), — в корзину (leads.ts,
  * trashLinked). Пропавший один раз только запоминается (`missing` — saveMissingLeads): неполный
  * список Pipedrive за одну ночь лид в корзину не уводит, а вернувшийся в список лид его копию из
  * корзины возвращает (writeLead).
@@ -885,23 +888,32 @@ async function trashGoneLeads(
   return { trashed, missing: [...missing] }
 }
 
+/** Что прошлая сверка оставила следующей в строке `reconcile`. */
+interface PreviousState {
+  /** Лиды, которых не было в списках Pipedrive (`leadsMissing`). */
+  missingLeads: ReadonlySet<string>
+  /** Проект → состояние его ждущих денег (`currencies`, fillNewCurrencies). */
+  currencies: Record<string, unknown>
+}
+
 /**
- * Лиды, которых не было в списках Pipedrive в прошлую сверку (`leadsMissing` строки `reconcile`):
- * прочитать и стереть. Список доверяется только сверке, дошедшей до проверки лидов сразу после
- * той, что его записала (saveMissingLeads).
+ * Читает состояние прошлой сверки и стирает `leadsMissing`: список доверяется только сверке, дошедшей до
+ * проверки лидов сразу после той, что его записала (saveMissingLeads).
  */
-async function takeMissingLeads(db: Kysely<Database>): Promise<Set<string>> {
+async function takeState(db: Kysely<Database>): Promise<PreviousState> {
   const row = await db
     .selectFrom('pipedrive_cursor')
     .select('backfill_state')
     .where('entity', '=', RECONCILE_STATE_ENTITY)
     .executeTakeFirst()
   const value = row?.backfill_state?.leadsMissing
+  const currencies = (row?.backfill_state?.currencies ?? {}) as Record<string, unknown>
   await sql`
     update pipedrive_cursor set backfill_state = backfill_state - 'leadsMissing'
     where entity = ${RECONCILE_STATE_ENTITY}
   `.execute(db)
-  return new Set(Array.isArray(value) ? value.filter((v) => typeof v === 'string') : [])
+  const missingLeads = Array.isArray(value) ? value.filter((v) => typeof v === 'string') : []
+  return { missingLeads: new Set(missingLeads), currencies }
 }
 
 /** Запомнить лиды, которых нет в списках Pipedrive (`leadsMissing`), сразу после проверки. */
@@ -919,34 +931,32 @@ async function mergeState(db: Kysely<Database>, entity: string, patch: Record<st
 }
 
 /**
- * Дописывает деньги своих полей в проектах, где список валют стал другим, чем в прошлую сверку
- * (`currencies` строки `reconcile`). Возвращает нынешние списки: проект → коды со временем добавления,
- * по которому видна валюта, удалённая и добавленная снова. Прошлого списка нет — проект просматривается.
- * Сверка оборвалась — списки не записаны, и следующая повторит.
+ * Дописывает деньги своих полей в проектах, где с прошлой сверки что-то изменилось (`before` — её
+ * состояния, waitingMoneyState). Возвращает нынешние состояния; прошлого нет — проект просматривается.
+ * Сбой в одном проекте остальных не держит: он в журнале, а состояние проекта не запоминается, и следующая
+ * сверка повторит. Сверка оборвалась — не запомнены все.
  */
 async function fillNewCurrencies(
-  db: Kysely<Database>,
+  { db, log }: ReconcileOptions,
   ctx: LoadContext,
+  before: Record<string, unknown>,
 ): Promise<Record<string, string>> {
-  const row = await db
-    .selectFrom('pipedrive_cursor')
-    .select('backfill_state')
-    .where('entity', '=', RECONCILE_STATE_ENTITY)
-    .executeTakeFirst()
-  const before = (row?.backfill_state?.currencies ?? {}) as Record<string, unknown>
+  const fields = new Map<FieldEntity, ReadonlyMap<string, PdField>>()
+  for (const entity of ['deal', 'contact', 'organization'] as const) {
+    fields.set(entity, await ctx.fields(entity))
+  }
   const now: Record<string, string> = {}
   for (const projectId of [...ctx.projects].sort()) {
-    const { rows } = await withProject(db, projectId, (trx) =>
-      sql<{ list: string | null }>`
-        select string_agg(code || ' ' || extract(epoch from created_at), ', ' order by code) as list
-        from project_currency where project_id = ${projectId}
-      `.execute(trx),
-    )
-    const list = rows[0]?.list ?? ''
-    now[projectId] = list
-    if (before[projectId] === list) continue
-    for (const entity of ['deal', 'contact', 'organization'] as const) {
-      await fillAddedCurrencies(db, projectId, entity, await ctx.fields(entity))
+    try {
+      const state = await waitingMoneyState(db, projectId, fields)
+      if (before[projectId] !== state) {
+        for (const [entity, own] of fields) await fillAddedCurrencies(db, projectId, entity, own)
+      }
+      now[projectId] = state
+    } catch (error) {
+      log(
+        `Сверка Pipedrive: деньги своих полей проекта ${projectId} не дописаны, повторит следующая сверка: ${(error as Error).message}`,
+      )
     }
   }
   return now
@@ -1141,7 +1151,7 @@ async function openIssueIds(db: Kysely<Database>, def: EntityDef): Promise<Set<n
  * Итог сверки — строка `reconcile` в `pipedrive_cursor` (`backfill_state`: время, числа по
  * сущностям, сделки по воронкам и этапам, лиды, которых нет в списках, — `leadsMissing`,
  * неудачные записи — `failed`: первые FAILED_IN_REPORT, сущность, id и код, для экрана
- * администратора тикета 21; списки валют — `currencies`, fillNewCurrencies), `last_full_at` — у неё и у
+ * администратора тикета 21; состояния ждущих денег — `currencies`, fillNewCurrencies), `last_full_at` — у неё и у
  * курсоров сущностей.
  */
 async function saveReport(

@@ -521,7 +521,11 @@ describe('уведомление о повторной заявке', () => {
       ]
       for (const values of gone) {
         const { id } = await dealElsewhere(phone, colleague)
-        await h.owner.updateTable('deal').set(values as never).where('id', '=', id).execute()
+        await h.owner
+          .updateTable('deal')
+          .set(values as never)
+          .where('id', '=', id)
+          .execute()
       }
       await dealElsewhere(phone, null)
       const [disabled, blind, outside] = [await h.signIn(), await h.signIn(), await h.signIn()]
@@ -581,6 +585,51 @@ describe('уведомление о повторной заявке', () => {
       // Свою убрали в корзину — чужая вместо неё не подставляется.
       expect((await admin.api('DELETE', `/v1/deals/${mine.id}`, { project })).status).toBe(204)
       expect((await list(colleague))[0]).toMatchObject({ deal: null, form: null })
+    })
+
+    it('чужую сделку заявки слили в созданную позже — о ней по-прежнему ни слова; в свою — форма видна', async () => {
+      const { phone, id } = await landing(owner)
+      const mine = await dealElsewhere(phone, colleague)
+      expect((await register({ phone, form: 'Таємна форма' })).deal_id).toBe(id)
+      const later = (await register({ phone: fakePhone() })).deal_id
+      const merge = (survivor: string, merged: string) =>
+        admin.api('POST', `/v1/deals/${survivor}/merge`, {
+          project,
+          body: { merge_deal_id: merged },
+        })
+      await json(await merge(later, id))
+      expect((await list(colleague))[0]).toMatchObject({ deal: { id: mine.id }, form: null })
+      await json(await merge(mine.id, later))
+      expect((await list(colleague))[0]).toMatchObject({
+        deal: { id: mine.id },
+        form: 'Таємна форма',
+      })
+    })
+
+    it('новую сделку слили в прежнюю сделку получателя — ссылка на неё, форма на месте', async () => {
+      const phone = fakePhone()
+      const mine = (await register({ phone })).deal_id
+      await setOwner(mine, colleague.id)
+      const always = await createSource('new_deal')
+      const created = await register({ phone, form: 'Нова форма' }, 201, always.key)
+      await json(
+        await admin.api('POST', `/v1/deals/${mine}/merge`, {
+          project,
+          body: { merge_deal_id: created.deal_id },
+        }),
+      )
+      expect((await list(colleague))[0]).toMatchObject({ deal: { id: mine }, form: 'Нова форма' })
+
+      // Новую слили в прежнюю сделку другого клиента: это всё ещё сделка, которую завела заявка.
+      const older = (await register({ phone: fakePhone() })).deal_id
+      const next = await register({ phone, form: 'Друга форма' }, 201, always.key)
+      await json(
+        await admin.api('POST', `/v1/deals/${older}/merge`, {
+          project,
+          body: { merge_deal_id: next.deal_id },
+        }),
+      )
+      expect((await list(colleague))[0]).toMatchObject({ deal: { id: older }, form: 'Друга форма' })
     })
 
     it('запросов к базе столько же, сколько бы сделок и ответственных ни было', async () => {
