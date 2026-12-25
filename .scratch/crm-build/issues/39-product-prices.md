@@ -1,7 +1,8 @@
 # Валюты проекта, часть 2 — цены товаров в любой валюте списка
 
 Type: task
-Status: open 2026-12-25T10:10Z
+Status: done 2026-12-25T14:32Z
+PR: #550
 Blocked by: 38
 Risk: high
 Source: пункт 34 списка, который владелец одобрил целиком 2026-12-24 (`.scratch/crm-mvp/spec.md`, 13.0.5). Устройство — решения управляющих сессий, не слова владельца
@@ -29,19 +30,27 @@ Source: пункт 34 списка, который владелец одобри
 
 - [ ] Одна миграция вперёд и назад, замер на полном объёме базы, загруженной кодом 6de299d2.
   - evidence: test-run pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51794289631, обновление, полный объём success: 6de299d2 → 0097, 3222 мс; одна 0097 — вперёд 94 мс, назад 72 мс; тесты 1–6: packages/db/src/product-prices.test.ts · linux - · b503633a8077f0bfd821226773ce5cbb08554ab1
+  - evidence: review pass · PR #550 · - - · ccb33a890d25a8777995b14e02b86b7a7501b65a
 - [ ] Отпечатки до и после равны: цены каталога, строки сделок, суммы сделок, ответы API.
   - evidence: test-run pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51794289631, обновление, полный объём success: отпечатки 2224 цен, строк и сумм сделок равны во всех копиях, 874 и 560 ответов API без отличий · linux - · b503633a8077f0bfd821226773ce5cbb08554ab1
+  - evidence: review pass · PR #550 · - - · ccb33a890d25a8777995b14e02b86b7a7501b65a
 - [ ] Тест на записях истории прежнего вида: просмотр, отмена правки человека, отмена изменений ключа API.
   - evidence: test-run pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51794289631, тесты 1–6 success: apps/api/src/products/prices.test.ts, describe «отмена правок, записанных до миграции 0097»; полный объём: отмена вернула 300 цен из 300 · linux - · b503633a8077f0bfd821226773ce5cbb08554ab1
+  - evidence: review pass · PR #550 · - - · ccb33a890d25a8777995b14e02b86b7a7501b65a
 - [ ] Тест: загрузка товаров из Pipedrive поверх перенесённых цен ничего не удваивает и не стирает.
   - evidence: test-run pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51794289631, тесты 1–6 success: apps/api/src/pipedrive-sync/dictionaries.test.ts, «цены, перенесённые миграцией 0097» · linux - · b503633a8077f0bfd821226773ce5cbb08554ab1
+  - evidence: review pass · PR #550 · - - · ccb33a890d25a8777995b14e02b86b7a7501b65a
 - [ ] Тест: чужой проект; архивная валюта; товар без цены в валюте сделки.
   - evidence: test-run pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51794289631, тесты 1–6 success: apps/api/src/products/prices.test.ts — чужой проект, архивная валюта, PRICE_REQUIRED · linux - · b503633a8077f0bfd821226773ce5cbb08554ab1
+  - evidence: review pass · PR #550 · - - · ccb33a890d25a8777995b14e02b86b7a7501b65a
 - [ ] Поломка «строка посчитана не по той валюте» роняет тест.
   - evidence: test-run pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51794289631, поломки 1–6 success: 53 из 53 · linux - · b503633a8077f0bfd821226773ce5cbb08554ab1
+  - evidence: review pass · PR #550 · - - · ccb33a890d25a8777995b14e02b86b7a7501b65a
 - [ ] Снимки карточки товара и строк сделки: 390 и 1440 px, обе темы.
   - evidence: screenshot pass · .scratch/crm-build/evidence/39-{product,product-zero,deal-lines}-{390,1440}-{light,dark}.png, прогон 51792464070 · linux dev · b5603793397c2f19985a0cc23c749f85f6ad2b28
+  - evidence: review pass · PR #550 · - - · ccb33a890d25a8777995b14e02b86b7a7501b65a
 - [ ] `pnpm verify` зелёный (CI).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51797063698 · ci - · ccb33a890d25a8777995b14e02b86b7a7501b65a
 
 ## Результат
 
