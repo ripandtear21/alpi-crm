@@ -1574,7 +1574,9 @@ describe('«Показати всі поля» (тикет crm-deals/31)', { tim
       // Первый запрос — тот, что отказан.
       const requests = api.calls.filter((call) => call.action === 'create')
       expect(requests).toHaveLength(2)
-      expect((requests[1]?.value as { contact: object }).contact).not.toHaveProperty('language')
+      const second = requests[1]?.value as { contact: object } | undefined
+      expect(second?.contact).toBeDefined()
+      expect(second?.contact).not.toHaveProperty('language')
     })
 
     it('основной контакт и уже выбранный не предлагаются; участника убирают до сохранения', async () => {
