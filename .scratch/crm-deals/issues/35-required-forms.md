@@ -1,7 +1,8 @@
 # Обязательные поля: организация нового контакта и заполнение при массовой смене этапа
 
 Type: task
-Status: open 2026-12-25T16:11Z
+Status: done 2026-12-25T21:46Z
+PR: #556
 Blocked by: 34
 Risk: high
 Source: решение управляющей сессии 2026-12-25 после сверки 36 пунктов, не слова владельца
@@ -32,22 +33,31 @@ Source: решение управляющей сессии 2026-12-25 после
 
 - [ ] Тест: новая сделка с новым контактом на этапе, которому нужна организация контакта; организация в корзине и другого проекта; ключ API; повтор по `Idempotency-Key`; имеющийся контакт не меняется.
   - evidence: test-run pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51812874671, все тесты success: apps/api/src/deals/stage-record-requirements.test.ts, apps/web/src/routes/deals/new-deal-dialog.test.tsx · linux - · 4f49da47c34fde2e586f065425a95d0efa271e1b
+  - evidence: review pass · PR #556 · - - · 606e236575bf5d5dc6dcfe885d7b0b6c3f47d31b
 - [ ] Тест: смена этапа и выигрыш заполняют только пустое; товары; права; отказ до запуска; отмена; сделка с тех пор изменена.
   - evidence: test-run pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51812874671, все тесты success: apps/api/src/deals/stage-record-requirements.test.ts, apps/web/src/routes/deals/list/bulk-dialog.test.tsx; три случая отмены, найденные проверкой, — пункт 3 · linux - · 4f49da47c34fde2e586f065425a95d0efa271e1b
+  - evidence: review pass · PR #556 · - - · 606e236575bf5d5dc6dcfe885d7b0b6c3f47d31b
 - [ ] Тест: после операции сменили этап, воронку или статус — отмена оставляет заполненное, даже если операция этого поля не писала; обычная отмена и отмена других операций (сумма, ответственный) — как раньше.
   - evidence: test-run pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51816265612, исходный прогон зелёный, 91 тест: apps/api/src/deals/stage-record-requirements.test.ts, «после операции сменили этап, воронку или статус: отмена оставляет заполненное» · linux - · 5947fbad224450ecfdd5ba1e6f162a4f478b8d2e
+  - evidence: review pass · PR #556 · - - · 606e236575bf5d5dc6dcfe885d7b0b6c3f47d31b
 - [ ] Тест: выигрыш сделок двух воронок — каждой только своё.
   - evidence: test-run pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51812874671, все тесты success: apps/api/src/deals/stage-record-requirements.test.ts, «выигрыш: сделки разных воронок и этапов» · linux - · 4f49da47c34fde2e586f065425a95d0efa271e1b
+  - evidence: review pass · PR #556 · - - · 606e236575bf5d5dc6dcfe885d7b0b6c3f47d31b
 - [ ] Тест: запросы без `fill` и `custom` работают как раньше.
   - evidence: test-run pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51812874671, все тесты success: apps/api/src/deals/stage-record-requirements.test.ts, «без `fill` — как раньше» у смены этапа и у выигрыша · linux - · 4f49da47c34fde2e586f065425a95d0efa271e1b
+  - evidence: review pass · PR #556 · - - · 606e236575bf5d5dc6dcfe885d7b0b6c3f47d31b
 - [ ] Намеренные поломки каждого правила роняют именно его тест.
   - evidence: test-run pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51812874671, поломки 1–4 success, 36 из 36, исходные тесты зелёные · linux - · 4f49da47c34fde2e586f065425a95d0efa271e1b
   - evidence: test-run pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51816265612, поломки 1–5 success, 53 из 53, исходные тесты зелёные · linux - · 5947fbad224450ecfdd5ba1e6f162a4f478b8d2e
+  - evidence: review pass · PR #556 · - - · 606e236575bf5d5dc6dcfe885d7b0b6c3f47d31b
 - [ ] Замер: смена этапа и выигрыш без `fill` не медленнее main больше чем на 20 %.
   - evidence: test-run pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51812874671, скорость без fill success, 1000 сделок, медиана main → тикет: смена этапа 4555 → 4486 мс, выигрыш 3853 → 3797 мс · linux - · 4f49da47c34fde2e586f065425a95d0efa271e1b
+  - evidence: review pass · PR #556 · - - · 606e236575bf5d5dc6dcfe885d7b0b6c3f47d31b
 - [ ] Снимки: окно «Нова угода» и обе массовые формы с обязательными полями, 390 и 1440 px, обе темы, uk и ru.
   - evidence: screenshot pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51815318063, снимки success, 40 файлов в артефакте shots-deals-35: окно новой сделки, смена этапа и выигрыш (начало и конец формы), 390 и 1440 px, обе темы, uk и ru, данные выдуманные · linux dev · e2ced1c49df2d3f3994348a2c93ab2f5a2e6e992
+  - evidence: review pass · PR #556 · - - · 606e236575bf5d5dc6dcfe885d7b0b6c3f47d31b
 - [ ] `pnpm verify` зелёный (CI).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51817354966 · ci - · 606e236575bf5d5dc6dcfe885d7b0b6c3f47d31b
 
 ## Результат
 
