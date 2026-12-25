@@ -1,7 +1,8 @@
 # Свой часовой пояс у сотрудника: экран
 
 Type: task
-Status: open 2026-12-25T00:00Z
+Status: done 2026-12-25T02:52Z
+PR: #531
 Risk: high
 Blocked by: 34
 Source: пункт 30 решения владельца 2026-12-24 (`.scratch/crm-mvp/spec.md`, 13.0.5); устройство — умолчания управляющей сессии, не слова владельца
@@ -32,18 +33,25 @@ Source: пункт 30 решения владельца 2026-12-24 (`.scratch/cr
 
 - [ ] Тест: Киев, Мадрид, Нью-Йорк и Токио; граница суток; обе даты перевода часов, в том числе разные недели перевода у Европы и США — показ и ввод.
   - evidence: test-run pass · `pnpm exec vitest run --project web` по изменённым разделам exit 0 с компьютером в UTC, Нью-Йорке и Токио, GitHub Actions, прогон 51709295554; весь vitest exit 0, прогон 51709337580; в них apps/web/src/format/zones.test.ts, apps/web/src/format/zone-places.test.tsx · linux - · 356c6efebb6a939601ddd4e9e66f075082f04531
+  - evidence: review pass · PR #531 · - - · c4500b9865f4365affab3f783f8d0ac152d5c3f7
 - [ ] Тест: человек без настройки — экран прежний.
   - evidence: test-run pass · `pnpm exec vitest run --project web` по изменённым разделам exit 0 с компьютером в UTC, Нью-Йорке и Токио, GitHub Actions, прогон 51709295554; весь vitest exit 0, прогон 51709337580; в них apps/web/src/format/personal-zone.test.tsx, apps/web/src/format/zone-places.test.tsx, apps/web/src/format/zone-tasks.test.tsx, apps/web/src/layout/time-zone-offer.test.tsx · linux - · 356c6efebb6a939601ddd4e9e66f075082f04531
+  - evidence: review pass · PR #531 · - - · c4500b9865f4365affab3f783f8d0ac152d5c3f7
 - [ ] Тест: одна задача со временем у двух людей — один момент; задача на день — одна дата. Повторное сохранение в повторный час осенью время не сдвигает.
   - evidence: test-run pass · `pnpm exec vitest run --project web` по изменённым разделам exit 0 с компьютером в UTC, Нью-Йорке и Токио, GitHub Actions, прогон 51709295554; весь vitest exit 0, прогон 51709337580; в них apps/web/src/format/zone-places.test.tsx · linux - · 356c6efebb6a939601ddd4e9e66f075082f04531
+  - evidence: review pass · PR #531 · - - · c4500b9865f4365affab3f783f8d0ac152d5c3f7
 - [ ] Тест: сервер и экран одинаково считают «сегодня» и «просрочено», когда часы компьютера в другом поясе.
   - evidence: test-run pass · сценарий e2e/personal-time-zone.spec.ts прошёл, GitHub Actions, прогон 51709337580 · linux - · 356c6efebb6a939601ddd4e9e66f075082f04531
+  - evidence: review pass · PR #531 · - - · c4500b9865f4365affab3f783f8d0ac152d5c3f7
 - [ ] Перечень мест экрана, где пояс берётся, — в «Результате»; место без явного пояса не собирается.
   - evidence: test-run pass · `pnpm typecheck` exit 0, GitHub Actions, прогон 51709337580; перечень мест — в «Результате» · linux - · 356c6efebb6a939601ddd4e9e66f075082f04531
+  - evidence: review pass · PR #531 · - - · c4500b9865f4365affab3f783f8d0ac152d5c3f7
 - [ ] Снимки настройки, предложения сменить пояс и задачи: 390 и 1440 px, обе темы. Данные выдуманные.
   - evidence: screenshot pass · 16 снимков .scratch/crm-build/evidence/35-*.png, 390 и 1440 px, обе темы, прогон 51699551420 · linux dev · 31bbcf3ef0e37ee66c49c4da860b649b74ab969d
+  - evidence: review pass · PR #531 · - - · c4500b9865f4365affab3f783f8d0ac152d5c3f7
 - [ ] `pnpm verify` зелёный (CI).
   - evidence: gate pass · `pnpm verify` по частям exit 0, GitHub Actions, прогон 51709337580, ci-ok: success · linux - · 356c6efebb6a939601ddd4e9e66f075082f04531
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51710937785 · ci - · c4500b9865f4365affab3f783f8d0ac152d5c3f7
 
 Проверка: линзы `correctness` и `simplification`, полное ревью ветки (риск высокий: сроки задач).
 
