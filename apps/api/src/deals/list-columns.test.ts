@@ -424,42 +424,12 @@ describe('колонки и выгрузка списка сделок', () => {
       }
     })
 
-    it('ключ API: по правам его роли', async () => {
-      const run = async (change: (p: ReturnType<typeof fullPermissions>) => void) => {
-        const permissions = fullPermissions()
-        change(permissions)
-        const key = await createApiKey(
-          s.h,
-          s.admin,
-          s.project,
-          await createRole(s.h, s.project, permissions),
-        )
-        const res = await key.api(
-          'GET',
-          `/v1/deals/export.csv?sort=title:asc&columns=${COLUMNS.join(',')}`,
-        )
-        return { status: res.status, text: await res.text() }
-      }
-      const full = await run(() => {})
-      expect(full.status).toBe(200)
-      for (const secret of SECRETS) expect(full.text).toContain(secret)
-      for (const change of [
-        (p: ReturnType<typeof fullPermissions>) => {
-          p.actions.contacts = []
-        },
-        (p: ReturnType<typeof fullPermissions>) => {
-          p.scopes.contacts = { read: 'own', write: 'own' }
-        },
-      ]) {
-        const { status, text } = await run(change)
-        expect(status).toBe(200)
-        expect(text).toContain('Номери 1,,,,')
-        for (const secret of SECRETS) expect(text).not.toContain(secret)
-      }
-      const closed = await run((p) => {
-        p.standalone = p.standalone.filter((right) => right !== 'export')
-      })
-      expect(closed.status).toBe(403)
+    it('ключу API выгрузка закрыта при любой роли', async () => {
+      const role = await createRole(s.h, s.project, fullPermissions())
+      const key = await createApiKey(s.h, s.admin, s.project, role)
+      const res = await key.api('GET', `/v1/deals/export.csv?columns=${COLUMNS.join(',')}`)
+      expect(res.status).toBe(403)
+      expect(await problemOf(res)).toEqual({ code: 'API_KEY_NOT_ALLOWED' })
     })
 
     it('контакт в корзине — пусто', async () => {
