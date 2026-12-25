@@ -57,7 +57,10 @@ export function mappingView(permissions: RolePermissions, mapping: Mapping): Int
   }
   const field = fieldRef(permissions, { id: field_id, group_id, name_uk, name_ru, type })
   if (field === null) return { id, key, field, hidden: true, problem: null }
-  return { id, key, field, hidden: false, problem: mappingProblem(mapping) }
+  // У скрытого и удалённого поля валюты в ответе нет: она сказала бы, что поле денежное. У поля, которое
+  // стало другого типа, она ничего не значит.
+  const money = type === 'money' && mapping.currency !== null ? { currency: mapping.currency } : {}
+  return { id, key, field, ...money, hidden: false, problem: mappingProblem(mapping) }
 }
 
 /** Значения, не попавшие в поля, для строк журнала `rows` — одним запросом описаний. */

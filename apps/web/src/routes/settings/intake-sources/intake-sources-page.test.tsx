@@ -679,6 +679,107 @@ describe('экран источников: настройка (тикет crm-in
     ])
   })
 
+  it('своё денежное поле (тикет crm-build/42): валюта — по желанию, у других полей её нет', async () => {
+    const api = await renderAt('/settings/intake-sources')
+    const [, budget, , fee] = api.fields
+    const { dialog } = await openDialog('Поля угоди')
+    const add = (n: number, key: string, field: string) => {
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Додати поле' }))
+      const row = within(dialog).getByRole('listitem', { name: `Відповідність ${n}` })
+      fireEvent.change(within(row).getByRole('combobox', { name: /Ключ у реєстрації/ }), {
+        target: { value: key },
+      })
+      pick(within(row).getByRole('combobox', { name: 'Поле угоди' }), field)
+      return row
+    }
+    const currencyIn = (row: HTMLElement) =>
+      within(row).queryByRole('combobox', { name: 'Валюта' }) as HTMLSelectElement | null
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Додати поле' }))
+    await within(dialog).findByRole('option', { name: 'Внесок' })
+    fireEvent.click(within(dialog).getByRole('button', { name: /Прибрати/ }))
+
+    const chosen = add(1, 'fee', 'Внесок')
+    const currency = currencyIn(chosen)
+    if (!currency) throw new Error('нет выбора валюты')
+    await within(currency).findByRole('option', { name: 'UAH' })
+    expect(currency.selectedOptions[0]?.textContent).toBe('Не вибрано')
+    expect(chosen.textContent).toContain('Без вибору таке число не записується.')
+    pick(currency, 'UAH')
+    const plain = add(2, 'fee2', 'Внесок')
+    expect(currencyIn(plain)?.value).toBe('')
+    expect(currencyIn(add(3, 'budget', 'Бюджет'))).toBeNull()
+    save(dialog)
+    const card = await screen.findByRole('article', { name: 'Лендинг вебінару' })
+    await waitFor(() => expect(card.textContent).toContain('fee → Внесок (UAH)'))
+    expect(card.textContent).not.toContain('fee2 → Внесок (')
+    expect(updates(api)).toEqual([
+      {
+        fieldsBefore: [],
+        fields: [
+          { key: 'fee', fieldId: fee?.id, currency: 'UAH' },
+          { key: 'fee2', fieldId: fee?.id },
+          { key: 'budget', fieldId: budget?.id },
+        ],
+      },
+    ])
+  })
+
+  it('сохранённая валюта своего поля: правка ключа её не теряет, к другому полю она не переходит, снять можно', async () => {
+    const api = fakeIntakeSourcesApi()
+    const [source] = api.sources
+    const [, , , fee] = api.fields
+    if (!source || !fee) throw new Error('нет поля')
+    const kept = { field: fee, currency: 'USD', hidden: false, problem: null }
+    source.fields = [
+      { id: 'map-1', key: 'a', ...kept },
+      { id: 'map-2', key: 'b', ...kept },
+      { id: 'map-3', key: 'c', ...kept },
+    ]
+    await renderAt('/settings/intake-sources', { api })
+    const { dialog } = await openDialog('Поля угоди')
+    const rows = within(dialog).getAllByRole('listitem')
+    const inRow = (n: number, name: string | RegExp) =>
+      within(rows[n] as HTMLElement).getByRole('combobox', { name }) as HTMLSelectElement
+    await within(inRow(1, 'Поле угоди')).findByRole('option', { name: 'Сума' })
+    await within(inRow(2, 'Валюта')).findByRole('option', { name: 'EUR' })
+    expect(inRow(0, 'Валюта').value).toBe('USD')
+    fireEvent.change(inRow(0, /Ключ у реєстрації/), { target: { value: 'a2' } })
+    expect(inRow(0, 'Валюта').value).toBe('USD')
+    // У суммы — валюта проекта по умолчанию, а не выбранная для другого поля.
+    pick(inRow(1, 'Поле угоди'), 'Сума')
+    expect(inRow(1, 'Валюта').value).toBe('EUR')
+    pick(inRow(2, 'Валюта'), 'Не вибрано')
+    save(dialog)
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(updates(api)).toEqual([
+      {
+        fieldsBefore: ['map-1', 'map-2', 'map-3'],
+        fields: [
+          { key: 'a2', fieldId: fee.id, currency: 'USD' },
+          { key: 'b', target: 'amount', currency: 'EUR' },
+          { key: 'c', fieldId: fee.id },
+        ],
+      },
+    ])
+  })
+
+  it('денежное поле, которое роль не меняет: валюта видна, но не выбирается', async () => {
+    const permissions = fullPermissions()
+    const api = fakeIntakeSourcesApi({ permissions })
+    const [source] = api.sources
+    const [, , , fee] = api.fields
+    if (!source || !fee) throw new Error('нет поля')
+    permissions.fieldGroups[fee.groupId] = 'read'
+    source.fields = [
+      { id: 'map-1', key: 'fee', field: fee, currency: 'USD', hidden: false, problem: null },
+    ]
+    await renderAt('/settings/intake-sources', { permissions, api })
+    const { dialog } = await openDialog('Поля угоди')
+    const currency = within(dialog).getByRole('combobox', { name: 'Валюта' }) as HTMLSelectElement
+    await waitFor(() => expect(currency.disabled).toBe(true))
+    expect(currency.value).toBe('USD')
+  })
+
   it('роль без «організації: створювати» организацию не направляет, прежнее соответствие видит, но не правит', async () => {
     const permissions = fullPermissions()
     permissions.actions.organizations = ['view', 'edit']

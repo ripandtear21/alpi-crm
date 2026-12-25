@@ -133,7 +133,7 @@ export function useCurrencyChoice(projectId: string): [CurrencyCode, (code: stri
 
 /**
  * Выбор валюты: действующие валюты проекта и та, что уже стоит у записи (`current`), даже архивная —
- * с пометкой.
+ * с пометкой. `emptyLabel` — пункт «не выбрана» там, где валюта необязательна.
  */
 export function CurrencySelect({
   projectId,
@@ -144,7 +144,7 @@ export function CurrencySelect({
   projectId: string
   value: CurrencyCode
   current?: CurrencyCode | undefined
-} & Omit<ComponentProps<typeof DirectorySelect>, 'options' | 'query' | 'value' | 'emptyLabel'>) {
+} & Omit<ComponentProps<typeof DirectorySelect>, 'options' | 'query' | 'value'>) {
   const { t } = useTranslation()
   const query = useCurrenciesQuery(projectId)
   const kept = [...new Set([current ?? '', value])].filter((code) => code !== '')

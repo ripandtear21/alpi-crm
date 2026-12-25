@@ -87,7 +87,7 @@
   margin-top: 2rem;
 }
 
-/* Поле сделки и под ним валюта суммы. */
+/* Поле сделки и под ним валюта: у суммы и у своего денежного поля. */
 .intake-sources__mapping-target {
   display: flex;
   flex-direction: column;

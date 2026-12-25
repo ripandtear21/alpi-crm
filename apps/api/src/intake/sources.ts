@@ -69,6 +69,8 @@ import { unlinkedViewsPage } from './unlinked-views.ts'
 // - Соответствие с полем самой сделки (`target`, тикет crm-intake/18) — то же правило: сумму, дату и
 //   метки направляет тот, кто меняет сделки, организацию — тот, кто может и создавать организации
 //   (mapsIntakeTarget).
+// - Валюта числа, в котором она не названа: у суммы обязательна, у своего денежного поля — по желанию
+//   (тикет crm-build/42), остальные поля её не принимают. Выбирается только действующая валюта проекта.
 // - Источник с воронкой, закрытой роли, — как несуществующий (тикет crm-build/33): его настройка и
 //   журнал называют скрытую воронку и её сделки. Сам приём воронками роли не ограничен.
 
@@ -172,7 +174,7 @@ async function sourceById(c: Ctx, id: string): Promise<IntakeSourceSummary> {
 /**
  * Подробности записи журнала: название, воронка, этап и куда идёт регистрация, без ключа.
  * Соответствия — ключами заявки и id полей: название скрытого поля в журнал проекта не попадает. Поле
- * самой сделки — его именем в API.
+ * самой сделки — его именем в API. Валюта — у всех, где она выбрана.
  */
 async function auditDetails(c: Ctx, source: IntakeSourceSummary) {
   const mappings = await selectMappings(c.get('db'), [source.id])
@@ -181,9 +183,11 @@ async function auditDetails(c: Ctx, source: IntakeSourceSummary) {
     pipeline: source.pipeline,
     stage: source.stage && { id: source.stage.id, name: source.stage.name },
     dealMode: source.dealMode,
-    fields: mappings.map(({ key, field_id: fieldId, target, currency }) =>
-      target === null ? { key, fieldId } : { key, target, ...(currency && { currency }) },
-    ),
+    fields: mappings.map(({ key, field_id: fieldId, target, currency }) => ({
+      key,
+      ...(target === null ? { fieldId } : { target }),
+      ...(currency && { currency }),
+    })),
   }
 }
 
@@ -311,8 +315,12 @@ function readFields(value: unknown): IntakeSourceFieldInput[] | null {
       }
       continue
     }
-    if (!isUuid(fieldId) || Object.keys(item).length !== 2) return null
-    fields.push({ key, fieldId: fieldId.toLowerCase() })
+    if (!isUuid(fieldId)) return null
+    const mapping = { key, fieldId: fieldId.toLowerCase() }
+    const size = Object.keys(item).length
+    if (currency === undefined && size === 2) fields.push(mapping)
+    else if (isCurrencyCode(currency) && size === 3) fields.push({ ...mapping, currency })
+    else return null
   }
   return fields
 }
@@ -401,11 +409,15 @@ async function checkFields(
   if (input.some((item) => 'target' in item && !mapsIntakeTarget(permissions, item.target))) {
     return refuse(403, 'PERMISSION_DENIED')
   }
-  // Правка строки приходит новой строкой вместо прежней: её валюта — не выбор, годится и архивная.
-  const replaced = before.filter((f) => !kept.includes(f.id)).map((f) => f.currency)
+  // Правка строки приходит новой строкой вместо прежней: её валюта у того же поля — не выбор, годится и
+  // архивная.
+  const replaced = before
+    .filter((f) => !kept.includes(f.id))
+    .map((f) => `${f.target ?? f.field?.id} ${f.currency}`)
   for (const item of input) {
     if (!('currency' in item)) continue
-    const same = replaced.indexOf(item.currency)
+    const to = 'target' in item ? item.target : item.fieldId
+    const same = replaced.indexOf(`${to} ${item.currency}`)
     if (same !== -1) {
       replaced.splice(same, 1)
       continue
@@ -437,7 +449,12 @@ async function checkFields(
     types.set(field.id, field.type)
   }
   const unknown = fieldIds.find((id) => !types.has(id))
-  return unknown === undefined ? ok(types) : refuse(422, 'FIELD_NOT_FOUND', { fieldId: unknown })
+  if (unknown !== undefined) return refuse(422, 'FIELD_NOT_FOUND', { fieldId: unknown })
+  // После проверки прав: тип поля, скрытого от роли, отказ не выдаёт.
+  const misplaced = input.some(
+    (item) => 'fieldId' in item && item.currency && types.get(item.fieldId) !== 'money',
+  )
+  return misplaced ? invalid('fields') : ok(types)
 }
 
 /**
@@ -475,7 +492,11 @@ async function saveFields(
             target: item.target,
             currency: item.target === 'amount' ? item.currency : null,
           }
-        : { field_id: item.fieldId, field_type: types.get(item.fieldId) ?? '' }
+        : {
+            field_id: item.fieldId,
+            field_type: types.get(item.fieldId) ?? '',
+            currency: item.currency ?? null,
+          }
     await db
       .insertInto('intake_source_field')
       .values({

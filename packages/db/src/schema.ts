@@ -1269,8 +1269,9 @@ export interface IntakeSourceTable {
 /**
  * Соответствие «ключ заявки → поле сделки» источника (migrations/0081_intake_source_settings.ts).
  * `field_id` null — поле удалили; `field_type` — тип поля, под который соответствие настроили.
- * `target` — поле самой сделки (0093_intake_deal_targets): тогда `field_id` и `field_type` пусты, а
- * `currency` есть только у суммы.
+ * `target` — поле самой сделки (0093_intake_deal_targets): тогда `field_id` и `field_type` пусты.
+ * `currency` — валюта числа, в котором она не названа: у суммы всегда, у своего поля — только с
+ * `field_type` «money» и по желанию (0099_intake_money_field_currency).
  */
 export interface IntakeSourceFieldTable {
   id: Generated<string>
