@@ -1,7 +1,8 @@
 # Свой часовой пояс у сотрудника: сервер
 
 Type: task
-Status: open 2026-12-24T22:40Z
+Status: done 2026-12-25T02:52Z
+PR: #530
 Risk: high
 Blocked by: 33
 Source: пункт 30 решения владельца 2026-12-24 (`.scratch/crm-mvp/spec.md`, 13.0.5); устройство — умолчания управляющей сессии, не слова владельца
@@ -40,31 +41,41 @@ Source: пункт 30 решения владельца 2026-12-24 (`.scratch/cr
 - [ ] Тест: Киев, Мадрид, Нью-Йорк и Токио; граница суток; обе даты перевода часов, в том числе разные недели перевода у Европы и США. Общий модуль сверен с PostgreSQL.
   - evidence: test-run pass · `pnpm vitest run` exit 0, GitHub Actions, прогон 51689500677, в нём packages/shared/src/time-zone/index.test.ts, apps/api/src/time-zone/postgres.test.ts, apps/api/src/time-zone/personal.test.ts · linux - · 944f37ac59d33b6a1785bcbb04f7eaee0fac9e8b
   - evidence: test-run pass · `pnpm vitest run` exit 0, GitHub Actions, прогон 51694891668, в нём packages/shared/src/time-zone/index.test.ts, apps/api/src/time-zone/postgres.test.ts, apps/api/src/time-zone/personal.test.ts · linux - · 669149dcfc3f1b646e4d6f2f0f0729d40e7d00ab
+  - evidence: review pass · PR #530 · - - · a93c8b4d15612a15d95ab7d8d181d09afdae4e44
 - [ ] Тест: человек без настройки — ответы, текст запроса и число запросов прежние; ключ API — прежние.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/time-zone/personal.test.ts` exit 0, GitHub Actions, прогон 51691132735 · linux - · 3691d2f72c4ba4ee9450e17dfdb34ce1551b0597
   - evidence: test-run pass · `pnpm vitest run` exit 0, GitHub Actions, прогон 51694891668, в нём apps/api/src/time-zone/personal.test.ts · linux - · 669149dcfc3f1b646e4d6f2f0f0729d40e7d00ab
+  - evidence: review pass · PR #530 · - - · a93c8b4d15612a15d95ab7d8d181d09afdae4e44
 - [ ] Тест: одна задача со временем у двух людей — один момент; задача на день — одна дата.
   - evidence: test-run pass · `pnpm vitest run` exit 0, GitHub Actions, прогон 51689500677, в нём apps/api/src/time-zone/personal.test.ts · linux - · 944f37ac59d33b6a1785bcbb04f7eaee0fac9e8b
   - evidence: test-run pass · `pnpm vitest run` exit 0, GitHub Actions, прогон 51694891668, в нём apps/api/src/time-zone/personal.test.ts · linux - · 669149dcfc3f1b646e4d6f2f0f0729d40e7d00ab
+  - evidence: review pass · PR #530 · - - · a93c8b4d15612a15d95ab7d8d181d09afdae4e44
 - [ ] Тест: напоминание и утренний список по одному разу при смене пояса в тот же день.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/notifications/morning-reminders.test.ts` exit 0, GitHub Actions, прогон 51691132735; напоминание к часу — reminders.test.ts, прогон 51689500677 · linux - · 3691d2f72c4ba4ee9450e17dfdb34ce1551b0597
   - evidence: test-run pass · `pnpm vitest run` exit 0, GitHub Actions, прогон 51694891668, в нём apps/api/src/notifications/morning-reminders.test.ts, apps/api/src/notifications/reminders.test.ts · linux - · 669149dcfc3f1b646e4d6f2f0f0729d40e7d00ab
+  - evidence: review pass · PR #530 · - - · a93c8b4d15612a15d95ab7d8d181d09afdae4e44
 - [ ] Тест: сервер считает «сегодня» и «просрочено» тем же общим модулем, что и экран; пояс процесса сервера день не решает.
   - evidence: test-run pass · `pnpm vitest run` exit 0, GitHub Actions, прогон 51689500677, в нём apps/api/src/time-zone/postgres.test.ts, apps/api/src/time-zone/personal.test.ts · linux - · 944f37ac59d33b6a1785bcbb04f7eaee0fac9e8b
   - evidence: test-run pass · `pnpm vitest run` exit 0, GitHub Actions, прогон 51694891668, в нём apps/api/src/time-zone/postgres.test.ts, apps/api/src/time-zone/personal.test.ts · linux - · 669149dcfc3f1b646e4d6f2f0f0729d40e7d00ab
+  - evidence: review pass · PR #530 · - - · a93c8b4d15612a15d95ab7d8d181d09afdae4e44
 - [ ] Тест: пояс сменили между страницами — строки не потеряны и не повторены.
   - evidence: test-run pass · `pnpm vitest run` exit 0, GitHub Actions, прогон 51689500677, в нём apps/api/src/time-zone/personal.test.ts · linux - · 944f37ac59d33b6a1785bcbb04f7eaee0fac9e8b
   - evidence: test-run pass · `pnpm vitest run` exit 0, GitHub Actions, прогон 51694891668, в нём apps/api/src/time-zone/personal.test.ts · linux - · 669149dcfc3f1b646e4d6f2f0f0729d40e7d00ab
+  - evidence: review pass · PR #530 · - - · a93c8b4d15612a15d95ab7d8d181d09afdae4e44
 - [ ] Тест: массовая операция и выгрузка считают в поясе запуска, когда настройку сменили после него.
   - evidence: test-run pass · `pnpm vitest run` exit 0, GitHub Actions, прогон 51689500677, в нём apps/api/src/time-zone/personal.test.ts · linux - · 944f37ac59d33b6a1785bcbb04f7eaee0fac9e8b
   - evidence: test-run pass · `pnpm vitest run` exit 0, GitHub Actions, прогон 51694891668, в нём apps/api/src/time-zone/personal.test.ts · linux - · 669149dcfc3f1b646e4d6f2f0f0729d40e7d00ab
+  - evidence: review pass · PR #530 · - - · a93c8b4d15612a15d95ab7d8d181d09afdae4e44
 - [ ] Перечень мест сервера, где пояс берётся, — в «Результате»; место без явного пояса не собирается.
   - evidence: commit pass · crm-build/34: Результат — где берётся пояс, скорость, решения; место без пояса не собирается — typecheck, прогон 51685816503 · - - · 5d2cbff810b0da0f591e56878dc9a1442a6edf3f
+  - evidence: review pass · PR #530 · - - · a93c8b4d15612a15d95ab7d8d181d09afdae4e44
 - [ ] Таблица скорости до и после.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/time-zone/speed.test.ts` exit 0, GitHub Actions, прогон 51689495131 · linux - · 944f37ac59d33b6a1785bcbb04f7eaee0fac9e8b
+  - evidence: review pass · PR #530 · - - · a93c8b4d15612a15d95ab7d8d181d09afdae4e44
 - [ ] `pnpm verify` зелёный (CI).
   - evidence: test-run pass · `pnpm verify` по частям exit 0, GitHub Actions, прогон 51689500677; итоговый коммит проверяет CI этого PR · linux - · 944f37ac59d33b6a1785bcbb04f7eaee0fac9e8b
   - evidence: test-run pass · `pnpm verify` по частям exit 0, GitHub Actions, прогон 51694891668; итоговый коммит проверяет CI этого PR · linux - · 669149dcfc3f1b646e4d6f2f0f0729d40e7d00ab
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51696770394 · ci - · a93c8b4d15612a15d95ab7d8d181d09afdae4e44
 
 Проверка: линзы `correctness` и `simplification`, полное ревью ветки (риск высокий: сроки задач).
 

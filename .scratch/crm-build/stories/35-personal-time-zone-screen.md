@@ -291,3 +291,36 @@ const COMPUTER_CLOCK = [
 3. Человек без личного пояса вернулся в окно. Сколько запросов настроек уйдёт?
    - Ответ: ни одного: `timeZone` равен null, а данные не устаревают сами.
    - Строки: `apps/web/src/format/format-provider.tsx:227-231`
+
+## 15. Что нашёл review и что осталось
+
+> VERIFIED
+>
+> Время задач переводится при показе и вводе, сроки не сдвигаются. Обе ошибки первого раунда (падение формы при недописанной дате, потеря времени при переносе в календаре) и найденная следом (удалённая задача открывалась из кэша как живая) исправлены, узкая перепроверка на 356c6efe — VERIFIED.
+> Act on: none
+> CI: прогон 51710937785 на c4500b98 — зелёный.
+>
+> Could not verify: Safari и Firefox не смотрели
+> Consider: `apps/web/src/components/task-form/task-dialog.tsx:78` — ответ 5xx закрывает открытую форму, как и раньше в main; `apps/web/src/query-timeout.ts:14` — ответ 404 повторяется три раза, удалённая задача видна ещё около 7 секунд
+> Noted: `apps/web/src/format/remembered-zone.ts:27` — отказ сервера в поясе запоминается на устройстве бессрочно; предложенный пояс хранится один на человека
+> Dismissed: none
+> Review depth: max — четыре проверяющих и две узкие перепроверки исправлений, scale 2026-12
+> Review tokens: not measured
+
+Code: `apps/web/src/components/task-form/task-dialog.tsx:78-78` · key lines: 78
+
+```tsx
+    if (loadFailed(task)) {
+```
+
+Code: `apps/web/src/query-timeout.ts:14-14` · key lines: 14
+
+```ts
+/** Текст отказа чтения: предел времени — свой, иначе `fallback` экрана. */
+```
+
+Code: `apps/web/src/format/remembered-zone.ts:27-27` · key lines: 27
+
+```ts
+const REFUSED = 'alpi.refused-time-zone'
+```
