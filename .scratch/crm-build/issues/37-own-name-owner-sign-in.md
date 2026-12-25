@@ -1,7 +1,8 @@
 # Своё имя, кнопка сброса входа и восстановление входа владельца системы
 
 Type: task
-Status: open 2026-12-25T04:50Z
+Status: done 2026-12-25T06:19Z
+PR: #538
 Blocked by: 36
 Risk: high
 Source: пункты 26 и 27 списка, который владелец одобрил целиком 2026-12-24 (`.scratch/crm-mvp/spec.md`, 13.0.5); остаток нашла сверка с кодом 2026-12-25. Границы — решение управляющей сессии, не слова владельца
@@ -30,15 +31,21 @@ Source: пункты 26 и 27 списка, который владелец од
 
 - [ ] Тест: администратор и владелец системы меняют своё имя; чужой администратор имя владельца — нет; менеджер — как раньше.
   - evidence: test-run pass · reset-sign-in.test.ts, «своё имя (тикет crm-build/37)»; GitHub run 51731138775, job «тесты» success · linux - · 7edb3a639e78cca7885fb15e50cb9e347011f19d
+  - evidence: review pass · PR #538 · - - · 9689863624620cbd6979f7a29e5d398f9eb9fe23
 - [ ] Тест: свой email и email владельца системы не меняются ни через экран, ни через API.
   - evidence: test-run pass · reset-sign-in.test.ts, «свой email не меняется ни отдельно, ни вместе с именем» и «владелец системы меняет своё имя…»; profile-page.test.tsx, поля email в окне нет; GitHub run 51731138775, job «тесты» success · linux - · 7edb3a639e78cca7885fb15e50cb9e347011f19d
+  - evidence: review pass · PR #538 · - - · 9689863624620cbd6979f7a29e5d398f9eb9fe23
 - [ ] Тест экрана: кнопок, которые всегда отвечают отказом, нет.
   - evidence: test-run pass · members-page.test.tsx, «кнопок нет: у себя и у владельца системы…»; GitHub run 51731138775, job «тесты» success · linux - · 7edb3a639e78cca7885fb15e50cb9e347011f19d
+  - evidence: review pass · PR #538 · - - · 9689863624620cbd6979f7a29e5d398f9eb9fe23
 - [ ] Тест команды: без подтверждения ничего не меняет; с ним сбрасывает только указанного человека и завершает сессии; секретов в выводе нет.
   - evidence: test-run pass · reset-owner-sign-in.test.ts; GitHub run 51731138775, job «тесты» success; команда в контейнере, job «команда в контейнере» success · linux - · 7edb3a639e78cca7885fb15e50cb9e347011f19d
+  - evidence: review pass · PR #538 · - - · 9689863624620cbd6979f7a29e5d398f9eb9fe23
 - [ ] Снимки: 390 и 1440 px, обе темы. Данные выдуманные.
   - evidence: screenshot pass · 8 снимков .scratch/crm-build/evidence/37-*.png, 390 и 1440 px, обе темы; данные выдуманные; GitHub run 51731138775, job «снимки» success · linux dev · 7edb3a639e78cca7885fb15e50cb9e347011f19d · scrub: 2026-12-25
+  - evidence: review pass · PR #538 · - - · 9689863624620cbd6979f7a29e5d398f9eb9fe23
 - [ ] `pnpm verify` зелёный (CI).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51736843837 · ci - · 9689863624620cbd6979f7a29e5d398f9eb9fe23
 
 ## Результат
 
