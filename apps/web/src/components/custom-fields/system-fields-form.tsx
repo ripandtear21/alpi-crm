@@ -487,8 +487,7 @@ export function useSystemFieldsForm({
           </span>
           <LabelSelect
             projectId={projectId}
-            permissions={permissions}
-            allowed
+            permissions="allowed"
             labelledBy={labelsId}
             {...(errors.labels ? { describedBy: `${labelsId}-error`, invalid: true } : {})}
             value={labelIds}

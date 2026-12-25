@@ -479,6 +479,7 @@ describe('перенос в другую воронку', () => {
       ],
     })
     const { group } = opened
+    expect(group.getByText(/Угодам із товарами суму не запишемо/)).toBeTruthy()
     enter(group.getByLabelText('Сума'), '700,5')
     enter(group.getByLabelText('Валюта'), 'UAH')
     typeWhole(group.getByLabelText('Очікувана дата закриття'), '2027-01-15')
@@ -562,6 +563,8 @@ describe('перенос в другую воронку', () => {
     )
     const options = within(group.getByLabelText('Відповідальний')).getAllByRole('option')
     expect(options.map((option) => (option as HTMLOptionElement).value)).toEqual(['', LIST_ME.id])
+    // Суммы этап не требует — о товарах говорить не о чем.
+    expect(group.queryByText(/Угодам із товарами/)).toBeNull()
     expect(group.queryByRole('combobox', { name: 'Організація' })).toBeNull()
     expect(group.getByText(/У кожної угоди своє: Організація\./)).toBeTruthy()
   })

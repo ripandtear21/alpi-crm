@@ -3,8 +3,8 @@ import {
   type BulkFillField,
   can,
   fieldName,
-  isBulkFillField,
   type PipelineSummary,
+  type RequirableSystemField,
 } from '@alpi/shared'
 import { useQuery } from '@tanstack/react-query'
 import { type ReactNode, useId, useState } from 'react'
@@ -31,7 +31,8 @@ import type { BulkSources } from './bulk-forms.tsx'
 // Обязательные поля нового этапа в окне массового переноса, кроме своих полей сделки (тикет
 // crm-fields/12): сумма с валютой, дата закрытия, организация, ответственный и метки — одним значением
 // на все сделки, где поле пусто. Любое можно не заполнять. Прочие поля у каждой сделки свои: окно только
-// называет их. Поле, закрытое для роли, — числом, без названия. Правила — из настройки воронки.
+// называет их. Поле, закрытое для роли, — числом, без названия. Сделкам с товарами сумму сервер не
+// запишет, об этом говорит подсказка под ней. Правила — из настройки воронки.
 
 /** `fill` параметров `deals.move` (apps/api/src/deals/deals.ts, readBulkFill). */
 type BulkFill = Partial<{
@@ -95,9 +96,9 @@ export function useMoveFill({
       system.includes(field) &&
       (field !== 'organizationId' || can(permissions, 'organizations', 'view')),
   )
-  const asked = new Set<BulkFillField>(fillable)
+  const asked = new Set<RequirableSystemField>(fillable)
   const own = [
-    ...system.filter((field) => !isBulkFillField(field) || !asked.has(field)).map(name),
+    ...system.filter((field) => !asked.has(field)).map(name),
     ...(rules.data?.custom ?? [])
       .filter(applies)
       .map((field) => tFields(`fill.record.${field.entity}`, { field: fieldName(field, locale) })),
@@ -142,27 +143,30 @@ export function useMoveFill({
   const inputs = (
     <>
       {asked.has('amount') && (
-        <div className="bulk-form__pair">
-          <Field label={name('amount')} error={errors.amount}>
-            <Input
-              inputMode="decimal"
-              value={amount}
-              onChange={(event) => {
-                setAmount(event.target.value)
-                forget('amount')
-              }}
-            />
-          </Field>
-          <Field label={tDeals('newDeal.currency')}>
-            <Select value={currency} onChange={(event) => setCurrency(event.target.value)}>
-              {DEAL_CURRENCIES.map((code) => (
-                <option key={code} value={code}>
-                  {code}
-                </option>
-              ))}
-            </Select>
-          </Field>
-        </div>
+        <>
+          <div className="bulk-form__pair">
+            <Field label={name('amount')} error={errors.amount}>
+              <Input
+                inputMode="decimal"
+                value={amount}
+                onChange={(event) => {
+                  setAmount(event.target.value)
+                  forget('amount')
+                }}
+              />
+            </Field>
+            <Field label={tDeals('newDeal.currency')}>
+              <Select value={currency} onChange={(event) => setCurrency(event.target.value)}>
+                {DEAL_CURRENCIES.map((code) => (
+                  <option key={code} value={code}>
+                    {code}
+                  </option>
+                ))}
+              </Select>
+            </Field>
+          </div>
+          <p className="ui-field__hint">{t('bulk.requiredAmountProducts')}</p>
+        </>
       )}
       {asked.has('expectedCloseDate') && (
         <Field label={name('expectedCloseDate')} error={errors.expectedCloseDate}>
@@ -211,8 +215,7 @@ export function useMoveFill({
           </span>
           <LabelSelect
             projectId={projectId}
-            permissions={permissions}
-            allowed
+            permissions="allowed"
             labelledBy={labelsId}
             value={labelIds}
             onChange={setLabelIds}

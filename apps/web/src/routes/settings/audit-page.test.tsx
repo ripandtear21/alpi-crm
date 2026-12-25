@@ -1,7 +1,7 @@
 import type { AuditEntry, ProjectAuditAction } from '@alpi/shared'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createMemoryHistory, RouterProvider } from '@tanstack/react-router'
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { I18nextProvider } from 'react-i18next'
 import { describe, expect, it } from 'vitest'
 import { sampleContact } from '../../components/contact-form/fake-contacts-api.ts'
@@ -23,6 +23,7 @@ import {
   type FakeDealMergesApi,
   fakeDealMergesApi,
 } from '../deals/$dealId/merge/fake-deal-merges-api.ts'
+import { accessOf } from './fake-access.ts'
 import { type FakeAuditApi, fakeAuditApi } from './fake-audit-api.ts'
 
 // Экран «Настройки → журнал» в настоящем дереве маршрутов (вошедший пользователь, подставные API).
@@ -77,7 +78,7 @@ async function rows(): Promise<string[]> {
 }
 
 describe('экран журнала', () => {
-  it('обязательные системные поля воронки (тикет crm-fields/11) — названиями', async () => {
+  it('обязательные поля воронки — названиями; закрытые для роли и свои поля записей — числом', async () => {
     const entry = (
       id: string,
       requiredFields: { field?: string; fieldId?: string; stageId: string | null }[],
@@ -93,25 +94,38 @@ describe('экран журнала', () => {
       entityName: null,
       details: { name: 'ALPI', before: { requiredFields: [] }, after: { requiredFields } },
     })
-    await renderAudit(
-      'uk',
-      fakeAuditApi({
-        first: [
-          entry('a1', [
-            { field: 'amount', stageId: '00000000-0000-4000-8000-0000000000ab' },
-            { field: 'contactEmail', stageId: null },
-            // Своё поле контакта (тикет crm-fields/12) — без названия.
-            { fieldId: '00000000-0000-4000-8000-0000000000ac', stageId: null },
-          ]),
-          entry('a2', []),
-        ],
-      }),
+    const first = [
+      entry('a1', [
+        { field: 'amount', stageId: '00000000-0000-4000-8000-0000000000ab' },
+        { field: 'contactEmail', stageId: null },
+        { field: 'participants', stageId: null },
+        { field: 'contactJobTitle', stageId: null },
+        { field: 'organizationAddress', stageId: null },
+        // Своё поле контакта (тикет crm-fields/12) — без названия.
+        { fieldId: '00000000-0000-4000-8000-0000000000ac', stageId: null },
+      ]),
+      entry('a2', []),
+    ]
+    const own = '1 власне поле контакту чи організації'
+    await renderAudit('uk', fakeAuditApi({ first }))
+    await waitFor(async () =>
+      expect((await rows())[0]).toContain(
+        `ALPI: обов’язкові поля угоди: Сума, Email контакту, Учасники, Посада контакту, Адреса організації, ${own}`,
+      ),
     )
-    const texts = await rows()
-    expect(texts[0]).toContain(
-      'ALPI: обов’язкові поля угоди: Сума, Email контакту, 1 власне поле контакту чи організації',
+    expect((await rows())[1]).toContain('ALPI: обов’язкових полів угоди немає')
+    cleanup()
+
+    // Без права смотреть контакты: поля тикета 11 названы, как раньше, прочие поля контакта — числом.
+    const access = accessOf('admin')
+    access.permissions.actions.contacts = []
+    await renderAudit('uk', fakeAuditApi({ first, access }))
+    await waitFor(async () =>
+      expect((await rows())[0]).toContain(
+        `ALPI: обов’язкові поля угоди: Сума, Email контакту, Адреса організації, 2 поля, недоступні вашій ролі, ${own}`,
+      ),
     )
-    expect(texts[1]).toContain('ALPI: обов’язкових полів угоди немає')
+    expect((await rows())[0]).not.toContain('Посада контакту')
   })
 
   it("слияние сделок (тикет crm-intake/02): запись с «Скасувати об'єднання», откат из журнала", async () => {

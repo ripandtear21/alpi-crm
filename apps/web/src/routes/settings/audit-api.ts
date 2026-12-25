@@ -1,5 +1,6 @@
-import type { AuditActor, AuditPage, ProjectAuditAction } from '@alpi/shared'
+import type { AuditActor, AuditPage, ProjectAccess, ProjectAuditAction } from '@alpi/shared'
 import { projectHeaders } from '../../components/project-switcher/projects-api.ts'
+import { projectAccess } from './roles-api.ts'
 
 // Запросы журнала проекта к API (apps/api/src/audit/routes.ts). Все — в контексте проекта.
 
@@ -13,6 +14,8 @@ export interface AuditApi {
   page(projectId: string, filter: AuditFilter): Promise<AuditPage<ProjectAuditAction>>
   /** Пользователи, у которых есть записи в журнале проекта: для фильтра. */
   actors(projectId: string): Promise<AuditActor[]>
+  /** Права пользователя: поля закрытых для него разделов журнал не называет. */
+  access(projectId: string): Promise<ProjectAccess>
 }
 
 /** Отказ API с кодом ответа (`PERMISSION_DENIED`…). */
@@ -50,5 +53,6 @@ export function createAuditApi(fetchImpl: typeof fetch = (...args) => fetch(...a
       return get(projectId, `/audit${query}`)
     },
     actors: (projectId) => get(projectId, '/audit/actors'),
+    access: projectAccess(fetchImpl),
   }
 }

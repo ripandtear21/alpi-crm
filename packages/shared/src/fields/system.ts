@@ -85,8 +85,6 @@ export const BULK_FILL_FIELDS = [
   'labels',
 ] as const satisfies readonly RequirableSystemField[]
 export type BulkFillField = (typeof BULK_FILL_FIELDS)[number]
-export const isBulkFillField = (field: RequirableSystemField): field is BulkFillField =>
-  BULK_FILL_FIELDS.some((item) => item === field)
 
 /** Правило воронки: поле обязательно с этапа `stageId`; null — только при выигрыше. */
 export interface SystemFieldRule {

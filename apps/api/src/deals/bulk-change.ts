@@ -50,7 +50,7 @@ import {
   dealLabelIds,
   type Result,
 } from './store.ts'
-import { hasAmount } from './system-requirements.ts'
+import { hasAmount, hasDealRow } from './system-requirements.ts'
 
 // Массовые действия, которые меняют сделку так же, как её карточка (тикет crm-deals/29): выиграть,
 // проиграть, открыть заново, метка, своё поле, сумма с валютой, ожидаемая дата закрытия, задача,
@@ -226,18 +226,29 @@ async function fillProblem(
   return problemFrom(await lockLabels(input, labels))
 }
 
-/** Что из `fill` записать сделке `row`: только пустые у неё поля. */
+/**
+ * Что из `fill` записать сделке `row`: только пустые у неё поля. Сделке со строками товаров сумма не
+ * пишется: цены строк — в валюте сделки, и новая валюта молча сменила бы их (deals/lines.ts). Сумма
+ * обязательна — такая сделка остаётся на месте, с этим полем в журнале ошибок.
+ */
 async function emptyFields(
   ctx: DealContext,
   row: DealRow,
   { fields, labels = [] }: DealFill,
 ): Promise<DealFill> {
   const { amount, currency, expectedCloseDate, organizationId, ownerId } = fields
+  const sum =
+    amount != null &&
+    currency &&
+    !hasAmount(row) &&
+    !(await hasDealRow(ctx.db, 'deal_product', row.id))
+      ? { amount, currency }
+      : {}
   const labelled =
     labels.length > 0 && ((await dealLabelIds(ctx.db, [row.id])).get(row.id) ?? []).length > 0
   return {
     fields: {
-      ...(amount != null && currency && !hasAmount(row) ? { amount, currency } : {}),
+      ...sum,
       ...(expectedCloseDate && row.expected_close_date === null ? { expectedCloseDate } : {}),
       ...(organizationId && row.organization_id === null ? { organizationId } : {}),
       ...(ownerId && row.owner_id === null ? { ownerId } : {}),

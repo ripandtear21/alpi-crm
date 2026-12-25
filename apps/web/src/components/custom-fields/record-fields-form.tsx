@@ -17,7 +17,7 @@ import { useContactsApi } from '../organization-form/contacts-api-context.tsx'
 import { projectQueryKey } from '../project-switcher/current-project.tsx'
 import { ValueListSelect } from '../value-lists/value-lists-api.tsx'
 import { fieldsQueryKey } from './custom-field-groups.tsx'
-import { type CustomValues, useCustomFieldsApi } from './custom-fields-api.tsx'
+import { type CustomValues, customOf, useCustomFieldsApi } from './custom-fields-api.tsx'
 import type { FieldMember } from './field-editor.tsx'
 import { type FieldDraft, isEmptyFieldValue } from './field-values.ts'
 import { type Choice, OrganizationChoice } from './record-choice.tsx'
@@ -49,8 +49,6 @@ const MAX_LENGTH: Partial<Record<RecordCode, number>> = {
   organizationAddress: 500,
   organizationWebsite: 500,
 }
-
-const NO_VALUES: CustomValues = {}
 
 export function useRecordFieldsForm({
   projectId,
@@ -107,7 +105,7 @@ export function useRecordFieldsForm({
   const waiting = needed && picked != null && chosen.data === undefined
   const ready = needed && picked !== null && !waiting
   const record = picked == null ? undefined : chosen.data
-  const values = (record?.custom as CustomValues | undefined) ?? NO_VALUES
+  const values = customOf(record ?? {})
   const asked = ready ? codes.filter((code) => isEmptyFieldValue(record?.[NAMES[code]])) : []
   const ownAsked = ready ? own.filter((field) => isEmptyFieldValue(values[field.code])) : []
   const fields = (definitions.data ?? []).filter((field) =>

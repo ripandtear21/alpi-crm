@@ -2,6 +2,7 @@ import type { ContactTable, Database, OrganizationTable } from '@alpi/db'
 import {
   can,
   closedWithout,
+  FIELD_ENTITY_RESOURCE,
   fieldGroupAccess,
   hasStandalone,
   isRequirableSystemField,
@@ -14,6 +15,7 @@ import {
 import { type Kysely, type Selectable, sql } from 'kysely'
 import { contactScopePredicate } from '../contacts/scope.ts'
 import { customValue } from '../fields/values.ts'
+import { type OwnRequiredField, ownFieldOf, requiredRules } from '../pipelines/required-rules.ts'
 import type { StageTarget } from './stage-requirements.ts'
 import type { DealContext, DealRow } from './store.ts'
 
@@ -53,26 +55,12 @@ export type PlacedDeal = Pick<
   hasParticipants?: boolean
 }
 
-/** Своё поле контакта или организации, обязательное в `target`. */
-interface OwnField {
-  entity: RequiredRecord
-  code: string
-  nameUk: string
-  nameRu: string | null
-  groupId: string
-}
-
 /** Поля воронки, обязательные в `target`, в порядке показа. */
 async function requiredFields(
   db: Kysely<Database>,
   target: StageTarget,
-): Promise<{ system: RequirableSystemField[]; own: OwnField[] }> {
-  const rows = await db
-    .selectFrom('system_field_required_stage as r')
-    .leftJoin('field_definition as f', 'f.id', 'r.field_id')
-    .leftJoin('field_group as g', 'g.id', 'f.group_id')
-    .select(['r.field', 'f.entity', 'f.code', 'f.name_uk', 'f.name_ru', 'f.group_id'])
-    .where('r.pipeline_id', '=', target.pipelineId)
+): Promise<{ system: RequirableSystemField[]; own: OwnRequiredField[] }> {
+  const rows = await requiredRules(db, target.pipelineId)
     .where('f.archived_at', 'is', null)
     .where('f.purge_requested_at', 'is', null)
     .where(
@@ -84,21 +72,11 @@ async function requiredFields(
               and (rs.position, rs.created_at, rs.id) <= (ts.position, ts.created_at, ts.id)
           )`,
     )
-    .orderBy('f.entity')
-    .orderBy('g.position')
-    .orderBy('g.created_at')
-    .orderBy('f.position')
-    .orderBy('f.created_at')
-    .orderBy('f.id')
     .execute()
   const required = new Set(rows.map((row) => row.field).filter(isRequirableSystemField))
   return {
     system: REQUIRABLE_SYSTEM_FIELDS.filter((field) => required.has(field)),
-    own: rows.flatMap(({ entity, code, name_uk, name_ru, group_id }) =>
-      (entity === 'contact' || entity === 'organization') && code && name_uk && group_id
-        ? [{ entity, code, nameUk: name_uk, nameRu: name_ru, groupId: group_id }]
-        : [],
-    ),
+    own: rows.flatMap((row) => ownFieldOf(row) ?? []),
   }
 }
 
@@ -117,22 +95,31 @@ async function hasContactKey(
   return row !== undefined
 }
 
-/** Есть ли у сделки хоть одна строка `table`; `before` — у ещё не записанной. */
-async function hasRow(
+type DealRows = 'deal_product' | 'deal_label_link' | 'deal_participant'
+
+/** Есть ли у сделки `dealId` хоть одна строка `table`. */
+export async function hasDealRow(
   db: Kysely<Database>,
-  table: 'deal_product' | 'deal_label_link' | 'deal_participant',
-  deal: PlacedDeal,
-  before: boolean | undefined,
+  table: DealRows,
+  dealId: string,
 ): Promise<boolean> {
-  if (deal.id === null) return before === true
   const row = await db
     .selectFrom(table)
     .select('deal_id')
-    .where('deal_id', '=', deal.id)
+    .where('deal_id', '=', dealId)
     .limit(1)
     .executeTakeFirst()
   return row !== undefined
 }
+
+/** То же у сделки после действия; `before` — у ещё не записанной. */
+const hasRow = (
+  db: Kysely<Database>,
+  table: DealRows,
+  deal: PlacedDeal,
+  before: boolean | undefined,
+): boolean | Promise<boolean> =>
+  deal.id === null ? before === true : hasDealRow(db, table, deal.id)
 
 /** Заполнена ли сумма: 0 — только если её указали явно. */
 export const hasAmount = (deal: Pick<DealRow, 'amount' | 'amount_entered'>): boolean =>
@@ -192,6 +179,10 @@ interface RequiredContact extends ContactFields {
   readable: boolean
   writable: boolean
 }
+/** То же об организации: охвата у неё нет, менять нельзя только ту, что в корзине. */
+interface RequiredOrganization extends OrganizationFields {
+  writable: boolean
+}
 type ContactFields = Pick<
   Selectable<ContactTable>,
   'last_name' | 'job_title' | 'birthday' | 'language' | 'organization_id' | 'owner_id' | 'custom'
@@ -203,7 +194,7 @@ type OrganizationFields = Pick<
 
 interface DealRecords {
   contact?: RequiredContact | undefined
-  organization?: OrganizationFields | undefined
+  organization?: RequiredOrganization | undefined
 }
 
 const hasText = (value: unknown): boolean => value !== undefined && value !== null && value !== ''
@@ -239,24 +230,25 @@ function requiredContact(ctx: DealContext, id: string): Promise<RequiredContact 
 const requiredOrganization = (
   db: Kysely<Database>,
   id: string,
-): Promise<OrganizationFields | undefined> =>
+): Promise<RequiredOrganization | undefined> =>
   db
     .selectFrom('organization')
     .select(['address', 'website', 'owner_id', 'custom'])
+    .select((eb) => [eb('deleted_at', 'is', null).$castTo<boolean>().as('writable')])
     .where('id', '=', id)
     .executeTakeFirst()
 
 /** Записи сделки, чьи поля требует этап. */
 async function requiredRecords(
   ctx: DealContext,
-  { system, own }: { system: readonly RequirableSystemField[]; own: readonly OwnField[] },
+  { system, own }: { system: readonly RequirableSystemField[]; own: readonly OwnRequiredField[] },
   deal: PlacedDeal,
 ): Promise<DealRecords> {
   // Телефон и email — тоже поля контакта, но им самого контакта читать незачем (isFillable прочтёт охват).
   const needs = (entity: RequiredRecord) =>
     own.some((field) => field.entity === entity) ||
     system.some(
-      (field) => field !== 'participants' && closedWithout(field) === RECORD_RESOURCE[entity],
+      (field) => field !== 'participants' && closedWithout(field) === FIELD_ENTITY_RESOURCE[entity],
     )
   const { primary_contact_id: contactId, organization_id: organizationId } = deal
   return {
@@ -269,25 +261,22 @@ async function requiredRecords(
   }
 }
 
-const RECORD_RESOURCE = { contact: 'contacts', organization: 'organizations' } as const
-
 /** Видит ли действующий поля контакта или организации сделки: право смотреть и охват чтения. */
 const recordVisible = (
   { permissions }: DealContext,
   entity: RequiredRecord,
   { contact }: DealRecords,
 ): boolean =>
-  can(permissions, RECORD_RESOURCE[entity], 'view') &&
+  can(permissions, FIELD_ENTITY_RESOURCE[entity], 'view') &&
   (entity === 'organization' || contact === undefined || contact.readable)
 
 /** Может ли действующий менять запись: у сделки её ещё нет — ту, что он выберет. */
 const recordWritable = (
   { permissions }: DealContext,
   entity: RequiredRecord,
-  { contact }: DealRecords,
+  records: DealRecords,
 ): boolean =>
-  can(permissions, RECORD_RESOURCE[entity], 'edit') &&
-  (entity === 'organization' || contact === undefined || contact.writable)
+  can(permissions, FIELD_ENTITY_RESOURCE[entity], 'edit') && records[entity]?.writable !== false
 
 /** Закрыто ли от действующего само требование: тогда его не называют. */
 function isHidden(ctx: DealContext, field: RequirableSystemField, records: DealRecords): boolean {
@@ -297,24 +286,12 @@ function isHidden(ctx: DealContext, field: RequirableSystemField, records: DealR
   return !recordVisible(ctx, resource === 'contacts' ? 'contact' : 'organization', records)
 }
 
-/** Может ли действующий менять контакт: право «контакты: изменять» и охват изменения. */
-async function contactWritable(ctx: DealContext, contactId: string): Promise<boolean> {
-  const row = await ctx.db
-    .selectFrom('contact')
-    .select('id')
-    .where('id', '=', contactId)
-    .where('deleted_at', 'is', null)
-    .where((eb) => contactScopePredicate(eb, ctx.permissions.scopes.contacts.write, ctx.viewer))
-    .executeTakeFirst()
-  return row !== undefined
-}
-
-function isFillable(
+async function isFillable(
   ctx: DealContext,
   field: RequirableSystemField,
   deal: PlacedDeal,
   records: DealRecords,
-): boolean | Promise<boolean> {
+): Promise<boolean> {
   const { permissions } = ctx
   switch (field) {
     // Сумму и дату меняет каждый, кому доступно само действие.
@@ -334,9 +311,11 @@ function isFillable(
     case 'contactPhone':
     case 'contactEmail':
       if (!can(permissions, 'contacts', 'edit')) return false
-      return deal.primary_contact_id === null
-        ? can(permissions, 'contacts', 'view')
-        : contactWritable(ctx, deal.primary_contact_id)
+      if (deal.primary_contact_id === null) return can(permissions, 'contacts', 'view')
+      return (
+        (records.contact ?? (await requiredContact(ctx, deal.primary_contact_id)))?.writable ===
+        true
+      )
     // Метку ставит и создание сделки, участника — только право её менять.
     case 'labels':
       return can(permissions, 'deals', 'edit') || can(permissions, 'deals', 'create')

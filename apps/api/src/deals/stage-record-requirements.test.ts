@@ -13,6 +13,7 @@ import { sql } from 'kysely'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import type { BulkAction, BulkActionRegistry } from '../bulk/registry.ts'
 import type { BulkJobSummary } from '../bulk/routes.ts'
+import type { UndoProgress, UndoStartedResponse } from '../history/routes.ts'
 import {
   type ApiHarness,
   ORIGIN,
@@ -581,6 +582,32 @@ describe('требования этапа к меткам, участникам,
     })
   })
 
+  it('контакт и организация в корзине: поля названы, но заполнить их нельзя', async () => {
+    const at = await place(
+      'contactPhone',
+      'contactJobTitle',
+      'organizationAddress',
+      ofContact,
+      ofOrganization,
+    )
+    const [person, firm] = [await contact(), await organization()]
+    const id = await deal(at, { primary_contact_id: person, organization_id: firm })
+    const missing = (fillable: boolean) => [
+      { code: 'contactPhone' as const, fillable },
+      { code: 'contactJobTitle' as const, fillable },
+      { code: 'organizationAddress' as const, fillable },
+      own(ofContact, fillable),
+      own(ofOrganization, fillable),
+    ]
+    await refused(toStage(id, at.stages[1]), missing(true))
+    const trashed = { deleted_at: new Date() }
+    await h.owner.updateTable('contact').set(trashed).where('id', '=', person).execute()
+    await h.owner.updateTable('organization').set(trashed).where('id', '=', firm).execute()
+    await refused(toStage(id, at.stages[1]), missing(false))
+    const forced = await toStage(id, at.stages[1], { organizationAddress: 'вул. Тестова, 5' })
+    expect(await json(forced, 404)).toMatchObject({ code: 'ORGANIZATION_NOT_FOUND' })
+  })
+
   it('архивное своё поле не требуется, а правило остаётся; вернулось поле — вернулось и требование', async () => {
     const field = await ownField('contact')
     const at = await place(field)
@@ -931,6 +958,59 @@ describe('требования этапа к меткам, участникам,
     })
   })
 
+  it('своё поле окончательно удаляют, пока сохраняется настройка: она сохранена, правила на нём нет', async () => {
+    const field = await ownField('contact')
+    const at = await place(field, 'labels')
+    const now = new Date()
+    await h.owner
+      .updateTable('field_definition')
+      .set({ archived_at: now, purge_requested_at: now })
+      .where('id', '=', field.id)
+      .execute()
+    const waiting = async () => {
+      const { rows } = await sql<{ count: string }>`
+        select count(*) from pg_stat_activity
+        where datname = current_database() and wait_event_type = 'Lock'
+      `.execute(h.owner)
+      return Number(rows[0]?.count) > 0
+    }
+    const rules = [{ field: 'amount', stageId: null }]
+    let pending: Promise<Response> | undefined
+    // Удаление поля ещё не закончено, когда начинается сохранение: оно должно его дождаться.
+    await h.owner.transaction().execute(async (trx) => {
+      await trx.deleteFrom('field_definition').where('id', '=', field.id).execute()
+      pending = call('PUT', `/pipelines/${at.id}/required-fields`, { rules, custom: [] })
+      const deadline = Date.now() + 10_000
+      while (!(await waiting())) {
+        if (Date.now() > deadline) throw new Error('сохранение не встало в ожидание блокировки')
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      }
+    })
+    expect(await json(pending as Promise<Response>)).toEqual({ rules, custom: [], hiddenStages: [] })
+  })
+
+  it('взял сделку из очереди в карточке: отмена этой правки вернёт её и без «передачи сделок»', async () => {
+    const user = await member((permissions) => without(permissions.standalone, 'transfer_deals'))
+    const id = await deal(await place())
+    const ownerOf = async () => (await view(id)).ownerId
+    await json(as(user)('POST', `/deals/${id}/owner`, { ownerId: user.id }))
+    expect(await ownerOf()).toBe(user.id)
+    const { operation_id: operation } = await h.owner
+      .selectFrom('change_log')
+      .select('operation_id')
+      .where('entity_id', '=', id)
+      .where('field', '=', 'ownerId')
+      .executeTakeFirstOrThrow()
+    const started = await json<UndoStartedResponse>(
+      as(user)('POST', `/history/operations/${operation}/undo`),
+      202,
+    )
+    await ops.run(started.bulkJobId)
+    const report = await json<UndoProgress>(as(user)('GET', `/history/undos/${started.undoId}`))
+    expect(report.counts.records).toEqual({ reverted: 1, skipped: 0 })
+    expect(await ownerOf()).toBeNull()
+  })
+
   describe('массовый перенос заполняет пустое', () => {
     const FIELDS = ['amount', 'expectedCloseDate', 'organizationId', 'ownerId', 'labels'] as const
 
@@ -1031,6 +1111,70 @@ describe('требования этапа к меткам, участникам,
         expected_close_date: null,
       })
       expect(await read(known)).toMatchObject({ stage_id: at.stages[1], owner_id: admin.id })
+    })
+
+    it('сделка со строками товаров: ни суммы, ни валюты; сумма обязательна — остаётся, в журнале `amount`', async () => {
+      const { from, at, fill, params } = await scene()
+      const product = await h.owner
+        .insertInto('product')
+        .values({ project_id: project, name: `Товар ${++counter}` })
+        .returning('id')
+        .executeTakeFirstOrThrow()
+      const withLine = async (currency: string) => {
+        const id = await deal(from, { currency })
+        const line = { productId: product.id, quantity: 1, unitPrice: 100 }
+        await json(call('POST', `/deals/${id}/products`, line), 201)
+        return id
+      }
+      const pricesOf = async (id: string) =>
+        (
+          await h.owner
+            .selectFrom('deal_product')
+            .select('unit_price')
+            .where('deal_id', '=', id)
+            .execute()
+        ).map((row) => Number(row.unit_price))
+      const [other, same] = [await withLine('EUR'), await withLine('UAH')]
+      const plain = await deal(from)
+      const before = await Promise.all([other, same].map(read))
+
+      const job = await ops.bulk(admin, 'deals.move', [other, same, plain], params)
+      const refusal = { code: 'STAGE_REQUIREMENTS_MISSING' }
+      expect(job.errors).toHaveLength(2)
+      expect(job.errors).toEqual(
+        expect.arrayContaining(
+          [other, same].map((recordId) => expect.objectContaining({ recordId, ...refusal })),
+        ),
+      )
+      for (const error of job.errors) {
+        expect(error.message).toContain(': amount')
+        expect(error.message).not.toContain('amount,')
+      }
+      // Не записано ничего: этап, сумма, валюта, цены строк и прочие поля — прежние.
+      expect(await Promise.all([other, same].map(read))).toEqual(before)
+      expect(await Promise.all([other, same].map(pricesOf))).toEqual([[100], [100]])
+      expect(await read(plain)).toMatchObject({
+        stage_id: at.stages[1],
+        amount: '700.50',
+        currency: 'UAH',
+      })
+
+      // Этап суммы не требует: сделка переезжает, прочее заполнено, сумма и валюта — прежние.
+      const free = await place()
+      const moved = await ops.bulk(admin, 'deals.move', [other], {
+        pipelineId: free.id,
+        stageId: free.stages[1],
+        fill,
+      })
+      expect(moved.errors).toEqual([])
+      expect(await read(other)).toMatchObject({
+        stage_id: free.stages[1],
+        amount: '0.00',
+        currency: 'EUR',
+        organization_id: fill.organizationId,
+        labels: [label],
+      })
+      expect(await pricesOf(other)).toEqual([100])
     })
 
     it('чужой ответственный без «передачи сделок» — отказ только сделкам очереди; себя ставит каждый', async () => {

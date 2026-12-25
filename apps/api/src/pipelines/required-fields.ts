@@ -2,10 +2,10 @@ import type { Database } from '@alpi/db'
 import {
   can,
   closedWithout,
+  FIELD_ENTITY_RESOURCE,
   isRequirableSystemField,
   type PipelineRequiredFields,
   REQUIRABLE_SYSTEM_FIELDS,
-  type RecordFieldRule,
   type RequirableSystemField,
   type RolePermissions,
   type SystemFieldRule,
@@ -15,6 +15,7 @@ import { recordInRequest } from '../audit/record.ts'
 import { fieldVisible } from '../fields/access.ts'
 import { routePipeline } from './access.ts'
 import { type Ctx, fail, invalid, readBody, UUID } from './directory.ts'
+import { type OwnRequiredField, ownFieldOf, requiredRules } from './required-rules.ts'
 
 // Поля, обязательные с этапа воронки, кроме своих полей сделки (тикеты crm-fields/11 и 12;
 // .scratch/crm-mvp/spec.md, 13.0.5, пункты 14 и 33). `GET /v1/pipelines/:id/required-fields` — право
@@ -35,58 +36,19 @@ interface StoredRule {
   field: string
   stageId: string | null
   /** Своё поле контакта или организации; null — системное. */
-  own: (Omit<RecordFieldRule, 'stageId'> & { groupId: string; live: boolean }) | null
+  own: OwnRequiredField | null
 }
 
 /** Правила воронки: системные — в порядке полей, за ними свои — по записям, группам и полям. */
 async function loadRules(db: Kysely<Database>, pipelineId: string): Promise<StoredRule[]> {
-  const rows = await db
-    .selectFrom('system_field_required_stage as r')
-    .leftJoin('field_definition as f', 'f.id', 'r.field_id')
-    .leftJoin('field_group as g', 'g.id', 'f.group_id')
-    .select([
-      'r.field',
-      'r.stage_id',
-      'f.id',
-      'f.entity',
-      'f.code',
-      'f.name_uk',
-      'f.name_ru',
-      'f.group_id',
-      'f.archived_at',
-      'f.purge_requested_at',
-    ])
-    .where('r.pipeline_id', '=', pipelineId)
-    .orderBy('f.entity')
-    .orderBy('g.position')
-    .orderBy('g.created_at')
-    .orderBy('f.position')
-    .orderBy('f.created_at')
-    .orderBy('f.id')
-    .execute()
+  const rows = await requiredRules(db, pipelineId).execute()
   const system: StoredRule[] = REQUIRABLE_SYSTEM_FIELDS.flatMap((field) => {
     const row = rows.find((r) => r.field === field)
     return row ? [{ field, stageId: row.stage_id, own: null }] : []
   })
   const own = rows.flatMap((row): StoredRule[] => {
-    const { id, entity, code, name_uk, group_id } = row
-    if (!id || !code || !name_uk || !group_id) return []
-    if (entity !== 'contact' && entity !== 'organization') return []
-    return [
-      {
-        field: row.field,
-        stageId: row.stage_id,
-        own: {
-          fieldId: id,
-          entity,
-          code,
-          nameUk: name_uk,
-          nameRu: row.name_ru,
-          groupId: group_id,
-          live: row.archived_at === null && row.purge_requested_at === null,
-        },
-      },
-    ]
+    const field = ownFieldOf(row)
+    return field ? [{ field: row.field, stageId: row.stage_id, own: field }] : []
   })
   return [...system, ...own]
 }
@@ -100,10 +62,9 @@ function systemVisible(permissions: RolePermissions, field: RequirableSystemFiel
 /** Видит ли роль своё поле контакта или организации: раздел и группу поля. */
 const ownVisible = (
   permissions: RolePermissions,
-  field: Pick<RecordFieldRule, 'entity'> & { groupId: string },
+  field: Pick<OwnRequiredField, 'entity' | 'groupId'>,
 ): boolean =>
-  can(permissions, field.entity === 'contact' ? 'contacts' : 'organizations', 'view') &&
-  fieldVisible(permissions, field)
+  can(permissions, FIELD_ENTITY_RESOURCE[field.entity], 'view') && fieldVisible(permissions, field)
 
 const ruleVisible = (permissions: RolePermissions, { field, own }: StoredRule): boolean =>
   own === null
@@ -212,6 +173,20 @@ async function unusableField(
   return index < 0 ? undefined : index
 }
 
+/**
+ * Удаление своих полей, на которых стоят правила воронки, ждёт конца запроса: сохранение пишет эти
+ * правила заново. Поле уже удаляют (fields/purge.ts) — ждём мы, и его правила в списке уже нет.
+ */
+const holdRuleFields = (db: Kysely<Database>, pipelineId: string) =>
+  db
+    .selectFrom('field_definition as f')
+    .innerJoin('system_field_required_stage as r', 'r.field_id', 'f.id')
+    .select('f.id')
+    .where('r.pipeline_id', '=', pipelineId)
+    .orderBy('f.id')
+    .forKeyShare('f')
+    .execute()
+
 /** Правила для журнала действий: своё поле — id, без названия. */
 const audited = (rules: readonly StoredRule[]) =>
   rules.map(({ field, stageId, own }) =>
@@ -248,6 +223,7 @@ export async function putRequiredFields(c: Ctx) {
   const wrong = await unusableField(db, permissions, input.custom ?? [])
   if (wrong !== undefined) return invalid(c, `custom.${wrong}.fieldId`)
 
+  await holdRuleFields(db, pipeline.id)
   const before = await loadRules(db, pipeline.id)
   // Правила, которых роль не видит или не прислала, остаются.
   const kept = before.filter(
