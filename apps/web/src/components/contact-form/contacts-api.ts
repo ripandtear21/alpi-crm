@@ -74,6 +74,13 @@ export interface ContactRecord {
   updatedAt: string
 }
 
+/** У кого ещё есть основной номер контакта — по ответу на создание или правку; null — ни у кого. */
+export const primaryPhoneMatch = ({
+  phones,
+  phoneMatches,
+}: Pick<ContactRecord, 'phones' | 'phoneMatches'>): PhoneMatch | null =>
+  phoneMatches?.find((match) => match.phone === phones[0]) ?? null
+
 /** Организация (OrganizationView в apps/api/src/organizations/organizations.ts). */
 export interface OrganizationRecord {
   id: string

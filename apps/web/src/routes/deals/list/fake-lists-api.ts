@@ -16,6 +16,7 @@ import {
   parseCustomRef,
   type RolePermissions,
 } from '@alpi/shared'
+import type { PhoneMatch } from '../../../components/contact-form/contacts-api.ts'
 import {
   type FakeFilterMenuApi,
   fakeFilterMenuApi,
@@ -206,6 +207,8 @@ export interface FakeListsApi extends ListsApi {
   bulkStep: number
   /** Следующий вызов, меняющий данные, отклоняется этим отказом. */
   failNext: Error | null
+  /** У кого ещё есть телефон, который запишут в ячейке списка сделок; null — ни у кого. */
+  phoneMatch: Omit<PhoneMatch, 'phone'> | null
   /** `Idempotency-Key` запуска массовой операции: повторы и потерянный ответ. */
   idempotency: FakeIdempotency
   /**
@@ -458,6 +461,7 @@ export function fakeListsApi(
     pageSize: 50,
     bulkStep: 1000,
     failNext: null,
+    phoneMatch: null,
     idempotency: fakeIdempotency(ListsApiError),
     stageRequirements: {},
 
@@ -764,6 +768,8 @@ export function fakeListsApi(
           }
         }
       }
+      const phone = value(change.phone)
+      return phone && api.phoneMatch ? { ...api.phoneMatch, phone } : null
     },
     async trash(_projectId, type) {
       return { items: api.trashItems.filter((item) => item.type === type), nextCursor: null }

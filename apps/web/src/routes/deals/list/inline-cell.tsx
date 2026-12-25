@@ -23,6 +23,8 @@ import {
   type ContactInput,
   ContactsApiError,
   type OrganizationInput,
+  type PhoneMatch,
+  primaryPhoneMatch,
 } from '../../../components/contact-form/contacts-api.ts'
 import { visibleInPipeline } from '../../../components/custom-fields/custom-field-groups.tsx'
 import {
@@ -50,6 +52,10 @@ import { LabelPicker } from '../../../components/deal-labels/label-picker.tsx'
 import { EditIcon } from '../../../components/filter-menu/filter-menu-icons.tsx'
 import { RecordPicker } from '../../../components/filter-menu/record-picker.tsx'
 import { useContactsApi } from '../../../components/organization-form/contacts-api-context.tsx'
+import {
+  PhoneIncompleteHint,
+  PhoneMatchText,
+} from '../../../components/phone-field/phone-field.tsx'
 import { projectQueryKey } from '../../../components/project-switcher/current-project.tsx'
 import { ValueListSelect } from '../../../components/value-lists/value-lists-api.tsx'
 import { useOfflineText } from '../../../offline.ts'
@@ -114,12 +120,15 @@ const sameDraft = (a: FieldDraft, b: FieldDraft) => JSON.stringify(a) === JSON.s
 export function InlineCell({
   label,
   editor,
+  note,
   onFailed,
   children,
 }: {
   /** Подпись поля — имя редактора и кнопки «Змінити «…»». */
   label: string
   editor: CellEditor
+  /** Под значением — подсказка о нём; пока ячейку правят, её нет. */
+  note?: ReactNode
   /** Отказ сохранения: текст — в live-область списка; ответ снимает именно это сообщение. */
   onFailed: (error: unknown) => () => void
   children: ReactNode
@@ -191,7 +200,7 @@ export function InlineCell({
     const openByClick = (event: MouseEvent<HTMLDivElement>) => {
       if (!(event.target as Element).closest('a, button, input, label')) open()
     }
-    return (
+    const value = (
       // biome-ignore lint/a11y/useKeyWithClickEvents: с клавиатуры ячейку открывает кнопка-карандаш
       // biome-ignore lint/a11y/noStaticElementInteractions: то же — это только крупная цель мыши
       <div className="list-cell" onClick={openByClick}>
@@ -209,6 +218,12 @@ export function InlineCell({
           <EditIcon />
         </Button>
       </div>
+    )
+    return (
+      <>
+        {value}
+        {note}
+      </>
     )
   }
 
@@ -268,6 +283,44 @@ const textInput =
       onChange={(event) => set(event.target.value)}
     />
   )
+
+/** Телефон контакта в ячейке (тикет crm-deals/33): под полем — «Схоже, номер неповний», как в форме. */
+const phoneInput = (label: string): CellEditor['input'] => {
+  const input = textInput(label, 'tel')
+  return (draft, set) => (
+    <span className="list-cell__phone">
+      {input(draft, set)}
+      <PhoneIncompleteHint value={asText(draft)} />
+    </span>
+  )
+}
+
+/** Ответ сервера на правку телефона в ячейке: чей номер и у кого он ещё есть. */
+interface PhoneNote {
+  contactId: string
+  match: PhoneMatch | null
+}
+
+/**
+ * У кого ещё есть телефон, записанный в ячейке (тикет crm-deals/33), — по id строки списка.
+ * Показан, пока в строке те же контакт и номер: у сделки могли сменить контакт.
+ */
+function usePhoneNotes() {
+  const [saved, setSaved] = useState<Record<string, PhoneNote>>({})
+  return {
+    keep: (rowId: string, contactId: string, match: PhoneMatch | null) =>
+      setSaved((current) => ({ ...current, [rowId]: { contactId, match } })),
+    note: (rowId: string, contactId: string | null, phone: string | null | undefined) => {
+      const last = saved[rowId]
+      if (!last?.match || last.contactId !== contactId || last.match.phone !== phone) return null
+      return (
+        <div className="list-cell__note">
+          <PhoneMatchText match={last.match} />
+        </div>
+      )
+    },
+  }
+}
 
 /**
  * Организация или контакт сделки в ячейке: поиск записи, «×» — убрать (''). Выбор сам не сохраняет:
@@ -379,6 +432,9 @@ const RELATED_INPUTS: Record<
   'organization.address': { record: 'organization', change: 'address', type: 'text' },
   'organization.website': { record: 'organization', change: 'website', type: 'url' },
 }
+
+/** Телефон основного контакта в списке сделок. */
+const PHONE_COLUMN = 'contact.phone'
 
 const RELATED_VALUE: Record<string, (row: DealRow) => string | null | undefined> = {
   'contact.phone': (row) => row.contactPhone,
@@ -526,6 +582,7 @@ export function useDealInlineEdit({
   })
 
   const customEditor = useCustomCellEditor(members)
+  const phoneNotes = usePhoneNotes()
 
   /** Организация или контакт сделки: поиск записи, «×» — убрать (null). */
   const recordEditor = (
@@ -694,11 +751,12 @@ export function useDealInlineEdit({
       if (id === null || !can(permissions, resource, 'edit')) return null
       return {
         initial: RELATED_VALUE[key]?.(row) ?? '',
-        input: textInput(label, relatedInput.type),
+        input: key === PHONE_COLUMN ? phoneInput(label) : textInput(label, relatedInput.type),
         save: async (draft) => {
-          await api.updateRelated(projectId, relatedInput.record, id, {
+          const match = await api.updateRelated(projectId, relatedInput.record, id, {
             [relatedInput.change]: asText(draft),
           })
+          if (key === PHONE_COLUMN) phoneNotes.keep(row.id, id, match)
           await refresh()
         },
       }
@@ -731,6 +789,9 @@ export function useDealInlineEdit({
       <InlineCell
         label={label}
         editor={editor}
+        note={
+          key === PHONE_COLUMN && phoneNotes.note(row.id, row.primaryContactId, row.contactPhone)
+        }
         onFailed={(error) => onFailed(failText(label, error))}
       >
         {shown}
@@ -845,6 +906,7 @@ export function useRecordInlineEdit({
   const customEditor = useCustomCellEditor(
     owners.map((owner) => ({ userId: owner.id, name: owner.name, disabled: false })),
   )
+  const phoneNotes = usePhoneNotes()
   const record = entity === 'contacts' ? 'contact' : 'organization'
 
   /** После сохранения: строки списка и карточка записи — заново с сервера. */
@@ -881,7 +943,8 @@ export function useRecordInlineEdit({
 
   function contactEditor(key: string, row: ContactRow, label: string): CellEditor | null {
     const save = async (input: ContactInput) => {
-      await contactsApi.updateContact(projectId, row.id, input)
+      const saved = await contactsApi.updateContact(projectId, row.id, input)
+      if (input.phones) phoneNotes.keep(row.id, row.id, primaryPhoneMatch(saved))
       await refresh()
     }
     if (key === 'name') {
@@ -937,7 +1000,7 @@ export function useRecordInlineEdit({
       const list = key === 'phone' ? 'phones' : 'emails'
       return {
         initial: row[key] ?? '',
-        input: textInput(label, key === 'phone' ? 'tel' : 'email'),
+        input: key === 'phone' ? phoneInput(label) : textInput(label, 'email'),
         save: async (draft) => {
           // В строке только основной телефон или email, а PUT заменяет список целиком: остальные
           // берутся из записи прямо перед записью, чтобы правка ячейки их не потеряла.
@@ -1038,6 +1101,11 @@ export function useRecordInlineEdit({
       <InlineCell
         label={label}
         editor={editor}
+        note={
+          entity === 'contacts' &&
+          key === 'phone' &&
+          phoneNotes.note(row.id, row.id, (row as ContactRow).phone)
+        }
         onFailed={(error) => onFailed(failText(label, error))}
       >
         {shown}

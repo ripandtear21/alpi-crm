@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { createListsApi, replaceFirst } from './lists-api.ts'
+import { createListsApi, type RelatedCellChange, replaceFirst } from './lists-api.ts'
 
 // Запросы правки из ячейки списка сделок (тикет crm-pipedrive-look/17): тела запросов и то, что
 // правка основного телефона или email контакта не теряет остальные.
@@ -10,7 +10,8 @@ interface Sent {
   body: unknown
 }
 
-function recorder(contact: { phones: string[]; emails: string[] }) {
+/** `answer` — ответ на запись. */
+function recorder(contact: { phones: string[]; emails: string[] }, answer: object = {}) {
   const sent: Sent[] = []
   const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const method = init?.method ?? 'GET'
@@ -19,7 +20,7 @@ function recorder(contact: { phones: string[]; emails: string[] }) {
       url: String(input),
       body: typeof init?.body === 'string' ? JSON.parse(init.body) : undefined,
     })
-    return new Response(JSON.stringify(method === 'GET' ? contact : {}), {
+    return new Response(JSON.stringify(method === 'GET' ? contact : answer), {
       status: 200,
       headers: { 'content-type': 'application/json' },
     })
@@ -46,6 +47,27 @@ describe('правка из ячейки списка сделок: запрос
         body: { phones: ['+380503333333', '+380672222222'] },
       },
     ])
+  })
+
+  // Тикет crm-deals/33.
+  it('телефон контакта: ответ — у кого ещё есть новый основной номер, о других номерах молчит', async () => {
+    const match = (phone: string) => ({
+      phone,
+      contacts: [{ id: 'c2', firstName: 'Павло', lastName: null }],
+      hasMore: false,
+      outOfScope: null,
+    })
+    const saved = {
+      phones: ['+380503333333', '+380672222222'],
+      emails: [],
+      phoneMatches: [match('+380672222222'), match('+380503333333')],
+    }
+    const update = (answer: object, change: RelatedCellChange) =>
+      recorder({ phones: [], emails: [] }, answer).api.updateRelated('p1', 'contact', 'c1', change)
+    expect(await update(saved, { phone: '+380503333333' })).toEqual(match('+380503333333'))
+    const other = { ...saved, phoneMatches: [match('+380672222222')] }
+    expect(await update(other, { phone: '+380503333333' })).toBeNull()
+    expect(await update(saved, { email: 'work@example.test' })).toBeNull()
   })
 
   it('адрес организации и своё поле — без чтения записи; пусто — null', async () => {
