@@ -102,6 +102,9 @@ const ATTACHED_TO = {
   organization_id: 'uuid_or_null',
 } as const
 
+/** У файла запись — ещё и задача (тикет crm-pipedrive-sync/46). */
+const FILE_ATTACHED_TO = { ...ATTACHED_TO, task_id: 'uuid_or_null' } as const
+
 export const EVENT_CATALOG = {
   'deal.created': {
     entity: 'deal',
@@ -260,18 +263,18 @@ export const EVENT_CATALOG = {
   'file.created': {
     entity: 'file',
     summary:
-      'Добавлен файл или ссылка на файл; deal_id, contact_id, organization_id — запись, к которой он прикреплён (заполнен один), название читайте через API',
-    facts: { file_id: 'uuid', ...ATTACHED_TO },
+      'Добавлен файл или ссылка на файл; deal_id, contact_id, organization_id, task_id — запись, к которой он прикреплён (заполнен один), название читайте через API',
+    facts: { file_id: 'uuid', ...FILE_ATTACHED_TO },
   },
   'file.trashed': {
     entity: 'file',
     summary: 'Файл удалён: через API он больше не доступен',
-    facts: { file_id: 'uuid', ...ATTACHED_TO },
+    facts: { file_id: 'uuid', ...FILE_ATTACHED_TO },
   },
   'file.restored': {
     entity: 'file',
     summary: 'Файл возвращён из корзины и снова доступен через API',
-    facts: { file_id: 'uuid', ...ATTACHED_TO },
+    facts: { file_id: 'uuid', ...FILE_ATTACHED_TO },
   },
   'registration.created': {
     entity: 'registration',

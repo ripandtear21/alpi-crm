@@ -7,6 +7,7 @@ import { fieldVisible } from '../fields/access.ts'
 import { requestAccess } from '../middleware/permissions.ts'
 import { requestViewer } from '../roles/scope.ts'
 import { taskReadPredicate } from '../tasks/scope.ts'
+import { attachedTask } from '../trash/attached.ts'
 import { selectListValues, VALUE_LISTS } from '../value-lists/value-lists.ts'
 
 // Названия записей строк отчёта отката (тикет crm-build/16) и записей с ошибкой массовой операции
@@ -60,6 +61,7 @@ export async function recordsInTrash(
       .get('db')
       .selectFrom(type as 'note')
       .select(['id', 'deal_id', 'contact_id', 'organization_id'])
+      .select(attachedTask(type))
       .where('id', 'in', ids)
       .where('deleted_at', 'is not', null)
       .execute()
@@ -68,6 +70,7 @@ export async function recordsInTrash(
         deal: row.deal_id,
         contact: row.contact_id,
         organization: row.organization_id,
+        task: row.task_id,
       }
       for (const [entityType, entityId] of Object.entries(parents)) {
         if (entityId !== null) {

@@ -113,6 +113,7 @@ const migrationNames = [
   '0091_next_task_window',
   '0092_personal_time_zone',
   '0093_intake_deal_targets',
+  '0094_file_task',
 ]
 
 /**
@@ -507,6 +508,7 @@ describe('схема и изоляция проектов', () => {
         const down = await createMigrator(scratch).migrateTo('0021_webhook_events')
         expect(down.error).toBeUndefined()
         expect(down.results?.map((r) => [r.migrationName, r.direction, r.status])).toEqual([
+          ['0094_file_task', 'Down', 'Success'],
           ['0093_intake_deal_targets', 'Down', 'Success'],
           ['0092_personal_time_zone', 'Down', 'Success'],
           ['0091_next_task_window', 'Down', 'Success'],
@@ -659,6 +661,7 @@ describe('схема и изоляция проектов', () => {
           ['0091_next_task_window', 'Success'],
           ['0092_personal_time_zone', 'Success'],
           ['0093_intake_deal_targets', 'Success'],
+          ['0094_file_task', 'Success'],
         ])
       } finally {
         await scratch.destroy()
@@ -3579,6 +3582,7 @@ describe('схема и изоляция проектов', () => {
           ['0091_next_task_window', 'Success'],
           ['0092_personal_time_zone', 'Success'],
           ['0093_intake_deal_targets', 'Success'],
+          ['0094_file_task', 'Success'],
         ])
         const { rows } = await sql<{
           pipedrive_mirror: boolean

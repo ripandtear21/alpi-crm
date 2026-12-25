@@ -31,7 +31,7 @@ import type { WebhookDeliveryOptions } from './events/deliver.ts'
 import { type FieldsDeps, NO_FIELD_JOBS } from './fields/common.ts'
 import { fieldsRoutes } from './fields/fields.ts'
 import { fieldGroupsRoutes } from './fields/groups.ts'
-import { isFileUpload } from './files/files.ts'
+import { filesRoutes, isFileUpload } from './files/files.ts'
 import { UNDO_REGISTRY } from './history/bulk-undo/registry.ts'
 import { historyRoutes } from './history/routes.ts'
 import type { UndoRegistry } from './history/undo/registry.ts'
@@ -228,6 +228,7 @@ function v1Routes({
       // Задачи (тикет crm-tasks/04): и сессией, и ключом API; восстановление и окончательное
       // удаление из корзины — только сессией.
       .route('/tasks', tasksRoutes())
+      .route('/tasks', filesRoutes('task', storage))
       // Колокольчик (тикет crm-tasks/11): свои уведомления и минуты напоминания; только сессией.
       .route('/notifications', notificationsRoutes())
       // Настройки вида (тикет crm-filters/24): «Сортувати за» канбана за пользователем в

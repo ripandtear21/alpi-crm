@@ -458,7 +458,7 @@ describe('файл: сделка вернулась во время перено
   it('пока копировалось содержимое — тоже', async () => {
     const { base, ctx, left } = await reading('race_during')
     const back = sql`
-      update deal set deleted_at = null where id = ${left.dealId}::uuid
+      update deal set deleted_at = null where id = ${left.record.id}::uuid
     `
     const { storage } = ctx
     ctx.storage = {

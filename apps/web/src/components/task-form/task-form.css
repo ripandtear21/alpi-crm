@@ -170,6 +170,31 @@
   overflow-wrap: anywhere;
 }
 
+/* Файлы задачи: строки, как у файлов «Історії» (timeline.css). */
+.task-form__files {
+  display: grid;
+  gap: var(--s-2);
+  min-width: 0;
+}
+
+.task-form__files > .task-form__label {
+  margin: 0;
+}
+
+.task-form__file-list {
+  display: grid;
+  gap: var(--s-2);
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.task-form__file-list > li {
+  border-bottom: 1px solid var(--line);
+  min-width: 0;
+  padding-bottom: var(--s-2);
+}
+
 .task-form__error {
   color: var(--danger);
   font-size: var(--fs-small);

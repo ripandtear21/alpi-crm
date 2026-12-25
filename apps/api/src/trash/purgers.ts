@@ -6,7 +6,7 @@ import { lockDealChains } from '../deals/store.ts'
 import { deleteContentAfterCommit, rememberRemoved } from '../files/content.ts'
 import { removeOrphanObjects } from '../files/orphans.ts'
 import { detachOrganization } from '../organizations/detach.ts'
-import { heldInTrash } from '../pipedrive-sync/left-records.ts'
+import { heldInTrash, tasksWithCrmFiles } from '../pipedrive-sync/left-records.ts'
 import { inSavepoint, sqlState } from '../roles/roles.ts'
 import type { FileStorage } from '../storage/storage.ts'
 import { trashedBySomeone } from './mark.ts'
@@ -244,23 +244,18 @@ async function purgeRows(
   }
 }
 
-/** Очистка таблицы, строки которой стираются обычным DELETE роли приложения. */
-function rowPurger(table: 'note' | 'task'): TrashPurger {
-  return {
-    purgeExpired: (trx, cutoff, failed) =>
-      purgeRows(trx, failed, async () => {
-        const rows = await trx
-          .deleteFrom(table)
-          .where('deleted_at', '<', cutoff)
-          .returning('id')
-          .execute()
-        return rows.length
-      }),
-  }
-}
-
 /** Заметки в корзине (тикет crm-history/02): строки стираются обычным DELETE роли приложения. */
-export const NOTE_PURGER: TrashPurger = rowPurger('note')
+export const NOTE_PURGER: TrashPurger = {
+  purgeExpired: (trx, cutoff, failed) =>
+    purgeRows(trx, failed, async () => {
+      const rows = await trx
+        .deleteFrom('note')
+        .where('deleted_at', '<', cutoff)
+        .returning('id')
+        .execute()
+      return rows.length
+    }),
+}
 
 /**
  * Файлы в корзине (тикет crm-history/02): строка и объект в хранилище `storage`. После фиксации —
@@ -289,9 +284,23 @@ export function filePurger(storage: FileStorage): TrashPurger {
 
 /**
  * Задачи в корзине (тикет crm-tasks/04): строки стираются обычным DELETE роли приложения, люди
- * задачи — каскадом, история — триггером task_history_purge (migrations/0036_tasks.ts).
+ * задачи и её файлы (migrations/0094) — каскадом, история — триггером task_history_purge
+ * (migrations/0036_tasks.ts). Копия, которую убрала синхронизация, с файлом, приложенным в CRM, ждёт
+ * человека (тикет crm-pipedrive-sync/46).
  */
-export const TASK_PURGER: TrashPurger = rowPurger('task')
+export const TASK_PURGER: TrashPurger = {
+  purgeExpired: (trx, cutoff, failed) =>
+    purgeRows(trx, failed, async () => {
+      const held = await tasksWithCrmFiles(trx, cutoff)
+      const rows = await trx
+        .deleteFrom('task')
+        .where('deleted_at', '<', cutoff)
+        .$if(held.length > 0, (qb) => qb.where('id', 'not in', held))
+        .returning('id')
+        .execute()
+      return rows.length
+    }),
+}
 
 /** Ключ крючка pipedrive_unmapped в реестре корзины (последний, после всех записей). */
 export const PIPEDRIVE_UNMAPPED_PURGE = 'pipedrive_unmapped'

@@ -66,8 +66,11 @@ import type { SyncedUser } from './users.ts'
 // - Запись — к живой копии сделки (и сделки лида), иначе контакта, иначе организации, в
 //   проекте зеркала, где эта копия есть (несколько — ALPI, chooseProject); первая ссылка решает,
 //   как у заметок: её копии нет — отказ PENDING_LINK, повтор следующим запуском. Файл без них, но
-//   с заметкой (`note_id`) — к записи заметки. Только задача или товар — не переносится
-//   (`no_target`: в CRM файлы есть только у сделок, контактов и организаций).
+//   с заметкой (`note_id`) — к записи заметки. Только задача (`activity_id`) — к самой задаче (тикет
+//   46), её копии нет — тот же отказ. Только товар — не переносится (`no_target`).
+// - Прежний код и файлы одной задачи помечал `no_target`. Каждый помеченный запрашивается по id ещё один
+//   раз (runFiles); проверенные этим кодом помнит `checked`. Прежний код этого поля не знает и теряет
+//   его, а отметки понимает: после возврата на него и обратно неперенесённые файлы спросят снова.
 // - Путь на диске — только ключ хранилища `<id проекта>/<id файла CRM>` (objectKey); имя из
 //   Pipedrive в путь не попадает.
 // - Скачивание — только `GET /v1/files/{id}/download` клиентом с токеном в заголовке (client.ts:
@@ -104,11 +107,11 @@ import type { SyncedUser } from './users.ts'
 //   полстраницы, продолжение — на страницу раньше), место — в
 //   `pipedrive_cursor.backfill_state` строки FILES_STATE_ENTITY. Предел — доля суток
 //   (PIPEDRIVE_SYNC_BACKGROUND_SHARE) за вычетом расхода истории тех же суток.
-// - Файлы сделки, которая переехала в другой проект, переезжают за ней (moveFile; тикет 41): каждый
-//   запуск начинается с них, до счёта доли — Pipedrive не спрашивается. Содержимое копируется внутри
-//   хранилища под новый ключ, прежняя копия файла уходит в корзину. Файлы, загруженные в CRM (без ссылки
-//   `file`), остаются у прежней копии сделки. Автор файла остаётся; имя показывается, только если он
-//   участник нового проекта (memberName).
+// - Файлы сделки и задачи, которая переехала в другой проект, переезжают за ней (moveFile; тикеты 41 и
+//   46): каждый запуск начинается с них, до счёта доли — Pipedrive не спрашивается. Содержимое
+//   копируется внутри хранилища под новый ключ, прежняя копия файла уходит в корзину. Файлы,
+//   загруженные в CRM (без ссылки `file`), остаются у прежней копии. Автор файла остаётся; имя
+//   показывается, только если он участник нового проекта (memberName).
 // - Файл, который удалили в CRM, — и картинка заметки — не переезжает и заново не скачивается ни в одном
 //   проекте (REMOVED): удалённый ключом лежит в корзине с автором, а у стёртого строки нет, и удаление
 //   помнит ссылка (removed_version, files/content.ts). Удалённые до этой отметки помнит только свой проект.
@@ -157,6 +160,7 @@ const fileSchema = z.object({
   org_id: optionalIdSchema,
   lead_id: z.string().max(100).nullish(),
   note_id: optionalIdSchema,
+  activity_id: optionalIdSchema,
   file_name: z.string().nullish(),
   name: z.string().nullish(),
   file_size: z.number().nonnegative().nullish(),
@@ -176,6 +180,8 @@ export interface PdFile {
   personPipedriveId: number | null
   organizationPipedriveId: number | null
   notePipedriveId: number | null
+  /** Задача (`activity_id`). */
+  activityPipedriveId: number | null
   /** Имя для показа (readFileName), не путь. */
   name: string
   /** Размер по списку Pipedrive; null — не сообщён. */
@@ -203,6 +209,7 @@ export function toPdFile(raw: unknown): PdFile | null {
     personPipedriveId: pd.person_id,
     organizationPipedriveId: pd.org_id,
     notePipedriveId: pd.note_id,
+    activityPipedriveId: pd.activity_id,
     name: readFileName(pd.file_name ?? pd.name ?? undefined) ?? `pipedrive-${pd.id}`,
     size: pd.file_size ?? null,
     remote,
@@ -233,14 +240,15 @@ function externalLink(
 // ─── Куда пишется файл ───────────────────────────────────────────────────────────────────────
 
 /** Вид записи Pipedrive, к которой привязан файл (и у чьей строки `pipedrive_unmapped` ссылка). */
-type ParentType = 'deal' | 'lead' | 'contact' | 'organization' | 'note'
+type ParentType = 'deal' | 'lead' | 'contact' | 'organization' | 'note' | 'task'
 
-type TargetColumn = 'deal_id' | 'contact_id' | 'organization_id'
+type TargetColumn = 'deal_id' | 'contact_id' | 'organization_id' | 'task_id'
 
 const COLUMN_TABLE = {
   deal_id: 'deal',
   contact_id: 'contact',
   organization_id: 'organization',
+  task_id: 'task',
 } as const satisfies Record<TargetColumn, string>
 
 /** Запись CRM файла: проект, столбец и id записи, и запись Pipedrive для записи-ссылки. */
@@ -295,7 +303,7 @@ async function liveCopy(
 }
 
 /** Столбцы записи заметки (`note`): к чему она привязана. */
-type NoteRecordColumns = Record<TargetColumn, string | null>
+type NoteRecordColumns = Record<Exclude<TargetColumn, 'task_id'>, string | null>
 
 /** Живая заметка Pipedrive `pdNoteId` в проектах зеркала: проект и её запись. */
 async function noteTarget(ctx: FilesContext, pdNoteId: number): Promise<FileTarget | null> {
@@ -326,12 +334,14 @@ function recordOfNote(
 }
 
 /**
- * Своя запись файла `pd` (не заметка): сделка, сделка лида, контакт, организация — первая ссылка,
- * что есть у файла; нет ни одной — null.
+ * Своя запись файла `pd` (не заметка и не задача): сделка, сделка лида, контакт, организация — первая
+ * ссылка, что есть у файла; нет ни одной — null.
  */
-function ownRecord(
-  pd: PdFile,
-): { type: Exclude<ParentType, 'note'>; column: TargetColumn; pdId: number | string } | null {
+function ownRecord(pd: PdFile): {
+  type: Exclude<ParentType, 'note' | 'task'>
+  column: TargetColumn
+  pdId: number | string
+} | null {
   const refs = [
     { type: 'deal', column: 'deal_id', pdId: pd.dealPipedriveId },
     { type: 'lead', column: 'deal_id', pdId: pd.leadPipedriveId },
@@ -344,8 +354,8 @@ function ownRecord(
 
 /**
  * Запись CRM файла `pd`: сделка, сделка лида, контакт, организация — первая ссылка, что есть у
- * файла, решает (её копии нет — PENDING_LINK); без них — запись заметки; ни к чему (только задача
- * или товар) — null.
+ * файла, решает (её копии нет — PENDING_LINK); без них — запись заметки, без неё — задача (её копии
+ * нет — тоже PENDING_LINK); ни к чему (только товар) — null.
  */
 export async function fileTarget(ctx: FilesContext, pd: PdFile): Promise<FileTarget | null> {
   const own = ownRecord(pd)
@@ -354,8 +364,12 @@ export async function fileTarget(ctx: FilesContext, pd: PdFile): Promise<FileTar
     if (copy === null) throw new FileRefused('PENDING_LINK')
     return { ...copy, column: own.column, parent: { type: own.type, pdId: String(own.pdId) } }
   }
-  if (pd.notePipedriveId !== null) return noteTarget(ctx, pd.notePipedriveId)
-  return null
+  const ofNote = pd.notePipedriveId === null ? null : await noteTarget(ctx, pd.notePipedriveId)
+  if (ofNote !== null || pd.activityPipedriveId === null) return ofNote
+  const task = await liveCopy(ctx, 'task', pd.activityPipedriveId)
+  if (task === null) throw new FileRefused('PENDING_LINK')
+  const parent = { type: 'task', pdId: String(pd.activityPipedriveId) } as const
+  return { ...task, column: 'task_id', parent }
 }
 
 /**
@@ -621,6 +635,7 @@ async function writeFile(
         deal_id: target.column === 'deal_id' ? target.recordId : null,
         contact_id: target.column === 'contact_id' ? target.recordId : null,
         organization_id: target.column === 'organization_id' ? target.recordId : null,
+        task_id: target.column === 'task_id' ? target.recordId : null,
         name: pd.name,
         content_type: stored?.contentType ?? null,
         size: stored?.size ?? null,
@@ -704,32 +719,50 @@ export async function transferFile(
   return outcome
 }
 
-// ─── Переезд за сделкой ──────────────────────────────────────────────────────────────────────
+// ─── Переезд за сделкой и задачей ────────────────────────────────────────────────────────────
 
-/** Файл Pipedrive у копии сделки, которую убрала в корзину синхронизация. */
+/** Записи, которые Pipedrive переносит в другой проект вместе с файлами, и столбец их файлов. */
+const MOVING = { deal: 'deal_id', task: 'task_id' } as const
+
+type MovingType = keyof typeof MOVING
+
+/** Файл Pipedrive у копии сделки или задачи, которую убрала в корзину синхронизация. */
 export interface LeftFile {
   projectId: string
   id: string
   pipedriveId: number
-  dealId: string
-  dealPipedriveId: number
+  /** Прежняя копия записи: вид, id в CRM и в Pipedrive. */
+  record: { type: MovingType; id: string; pipedriveId: number }
   name: string
   authorId: string
   createdAt: Date
   content: Omit<Stored, 'id'> | { externalUrl: string }
 }
 
-/** Живые файлы Pipedrive у копий сделок, которые убрала синхронизация, — в проекте транзакции. */
+/** Живые файлы Pipedrive у копий сделок и задач, которые убрала синхронизация, — в проекте транзакции. */
 export async function leftFiles(
   trx: Transaction<Database>,
   projectId: string,
 ): Promise<LeftFile[]> {
+  return [
+    ...(await leftFilesOf(trx, projectId, 'deal')),
+    ...(await leftFilesOf(trx, projectId, 'task')),
+  ]
+}
+
+async function leftFilesOf(
+  trx: Transaction<Database>,
+  projectId: string,
+  type: MovingType,
+): Promise<LeftFile[]> {
+  // Столбцы запроса у сделки и задачи одинаковые: тип запроса — по сделке.
+  const table = `${type as 'deal'} as r` as const
   const rows = await trx
     .selectFrom('file as f')
-    .innerJoin('deal as d', 'd.id', 'f.deal_id')
+    .innerJoin(table, 'r.id', `f.${MOVING[type] as 'deal_id'}` as const)
     .select([
       'f.id as id',
-      'd.id as dealId',
+      'r.id as recordId',
       'f.name as name',
       'f.content_type as contentType',
       'f.size as size',
@@ -739,10 +772,10 @@ export async function leftFiles(
       'f.created_at as createdAt',
     ])
     .where('f.deleted_at', 'is', null)
-    .where(trashedBySync('deal', 'd'))
+    .where(trashedBySync(type, 'r'))
     .execute()
   if (rows.length === 0) return []
-  const deals = await pipedriveIds(trx, 'deal', [...new Set(rows.map((row) => row.dealId))])
+  const records = await pipedriveIds(trx, type, [...new Set(rows.map((row) => row.recordId))])
   const links = await trx
     .selectFrom('external_link')
     .select(['external_id', 'entity_id'])
@@ -756,19 +789,19 @@ export async function leftFiles(
     .execute()
   const files = new Map(links.map((l) => [l.entity_id, Number(l.external_id)]))
   return rows.flatMap((row) => {
-    const { id, dealId, name, authorId, key, contentType, externalUrl } = row
+    const { id, recordId, name, authorId, key, contentType, externalUrl } = row
     const pipedriveId = files.get(id)
-    const dealPipedriveId = deals.get(dealId)
+    const recordPipedriveId = records.get(recordId)
     const content =
       externalUrl !== null
         ? { externalUrl }
         : key !== null && contentType !== null
           ? { key, contentType, size: Number(row.size) }
           : null
-    if (!pipedriveId || !dealPipedriveId || authorId === null || content === null) return []
+    if (!pipedriveId || !recordPipedriveId || authorId === null || content === null) return []
     const createdAt = new Date(row.createdAt)
-    const file = { projectId, id, pipedriveId, dealId, dealPipedriveId }
-    return [{ ...file, name, authorId, createdAt, content }]
+    const record = { type, id: recordId, pipedriveId: recordPipedriveId }
+    return [{ projectId, id, pipedriveId, record, name, authorId, createdAt, content }]
   })
 }
 
@@ -787,13 +820,14 @@ async function copyContent(
 }
 
 /**
- * Файл `left` — к живой копии его сделки в другом проекте; сделка нигде не живёт или уже вернулась в этот
- * проект — null. Там файл уже есть (переезд оборвался или сделка вернулась) — из корзины синхронизации он
+ * Файл `left` — к живой копии его записи в другом проекте; запись нигде не живёт или уже вернулась в этот
+ * проект — null. Там файл уже есть (переезд оборвался или запись вернулась) — из корзины синхронизации он
  * выходит, а удалённый в CRM остаётся удалённым. Прежняя копия уходит в корзину последней: обрыв
  * посередине повторит следующий запуск.
  */
 export async function moveFile(ctx: FilesContext, left: LeftFile): Promise<'moved' | null> {
-  const copy = await liveCopy(ctx, 'deal', left.dealPipedriveId)
+  const { record } = left
+  const copy = await liveCopy(ctx, record.type, record.pipedriveId)
   if (copy === null || copy.projectId === left.projectId) return null
   const removed = (await removedInCrm(ctx, [left.pipedriveId])).size > 0
   const there =
@@ -807,7 +841,7 @@ export async function moveFile(ctx: FilesContext, left: LeftFile): Promise<'move
       return true
     }))
   if (!there) {
-    const target = { ...copy, column: 'deal_id' as const }
+    const target = { ...copy, column: MOVING[record.type] }
     const content =
       'key' in left.content ? await copyContent(ctx, copy, left.content) : left.content
     const outcome = await writeFile(ctx, target, left, content, left.authorId)
@@ -815,13 +849,13 @@ export async function moveFile(ctx: FilesContext, left: LeftFile): Promise<'move
     if (outcome === 'no_target' || outcome === 'no_mirror') return null
   }
   return withSyncProject(ctx.db, left.projectId, async (trx) => {
-    // Сделка могла вернуться, пока файл копировался: тогда здесь он снова на месте. Блокировка держит её
+    // Запись могла вернуться, пока файл копировался: тогда здесь он снова на месте. Блокировка держит её
     // в корзине до конца транзакции.
     const gone = await trx
-      .selectFrom('deal')
+      .selectFrom(record.type)
       .select('id')
-      .where('id', '=', left.dealId)
-      .where(trashedBySync('deal', 'deal'))
+      .where('id', '=', record.id)
+      .where(trashedBySync(record.type, record.type))
       .forShare()
       .executeTakeFirst()
     if (!gone) return null
@@ -862,12 +896,17 @@ export interface FilesState {
   spent: number
   /**
    * Файлы, пройденные без переноса и без отказа (id → исход): удалены в Pipedrive (`deleted`),
-   * Pipedrive их больше не отдаёт (`not_found`), не к чему привязать — только задача или товар
-   * (`no_target`; запись, ушедшая в корзину за время скачивания, — отказ PENDING_LINK, не сюда).
-   * Входят в `done`; картинки заметок `deleted` и `not_found` больше не запрашиваются. Перенос
-   * файла позже (восстановлен в Pipedrive) снимает его отсюда.
+   * Pipedrive их больше не отдаёт (`not_found`), не к чему привязать — только товар (`no_target`;
+   * запись, ушедшая в корзину за время скачивания, — отказ PENDING_LINK, не сюда). Входят в `done`;
+   * картинки заметок `deleted` и `not_found` больше не запрашиваются. Перенос файла позже
+   * (восстановлен в Pipedrive) снимает его отсюда.
    */
   settled: Record<string, SettledOutcome>
+  /**
+   * Файлы `no_target`, которые проверил код, знающий про файлы задач (тикет 46). Остальные `no_target`
+   * поставил прежний код: их запрашивают снова.
+   */
+  checked: string[]
   /**
    * Картинки заметок, чужие для заметки (`not_note_file`): пары `<проект>:<id файла>`. В этом
    * проекте не запрашиваются снова; отказы скачивания (`failures`) — отдельно, по id файла.
@@ -898,6 +937,7 @@ const stateSchema = z.object({
   day: z.string().nullable().catch(null),
   spent: z.number().nonnegative().catch(0),
   settled: z.record(z.string(), z.enum(['deleted', 'not_found', 'no_target'])).catch({}),
+  checked: z.array(z.string()).catch([]),
   foreignImages: z.array(z.string()).catch([]),
   done: z.number().int().nonnegative().catch(0),
   total: z.number().int().nonnegative().catch(0),
@@ -1003,8 +1043,8 @@ export interface FilesResult {
    */
   status: 'done' | 'budget' | 'redirect' | 'no-mirror' | 'no-load'
   /**
-   * Исходы по файлам (FileOutcome), `moved` — переехал за сделкой в другой проект, `bad` — запись списка
-   * не той формы и без id.
+   * Исходы по файлам (FileOutcome), `moved` — переехал за сделкой или задачей в другой проект, `bad` —
+   * запись списка не той формы и без id.
    */
   files: Record<string, number>
   /** Файлы, которые не удалось перенести: id Pipedrive и код. */
@@ -1076,9 +1116,10 @@ async function* pendingNotes(db: Kysely<Database>, projectId: string): AsyncGene
 }
 
 /**
- * Фоновый перенос файлов: файлы переехавших сделок (без Pipedrive и вне доли), картинки заметок, повтор
- * отказов, новые файлы (`/v1/recents`), затем проход списка от новых к старым, пока не израсходована доля
- * суток (за вычетом истории). Только проекты зеркала и после первичной загрузки.
+ * Фоновый перенос файлов: файлы переехавших сделок и задач (без Pipedrive и вне доли), картинки заметок,
+ * повтор отказов, файлы с прежним исходом `no_target`, новые файлы (`/v1/recents`), затем проход списка
+ * от новых к старым, пока не израсходована доля суток (за вычетом истории). Только проекты зеркала и
+ * после первичной загрузки.
  */
 export async function runFiles(opts: FilesJobOptions): Promise<FilesResult> {
   const { db, log } = opts
@@ -1196,12 +1237,15 @@ export async function runFiles(opts: FilesJobOptions): Promise<FilesResult> {
         const { [key]: _done, ...failures } = s.failures
         const { [key]: _was, ...settled } = s.settled
         if (isSettled(outcome)) settled[key] = outcome
+        const checked = s.checked.filter((id) => id !== key)
+        if (outcome === 'no_target') checked.push(key)
         const downloaded = outcome === 'downloaded'
         if (downloaded) closed.host = s.redirectHost
         return {
           ...finish(s, null),
           failures,
           settled,
+          checked,
           lastGoodFile: downloaded ? id : s.lastGoodFile,
           redirectHost: downloaded ? null : s.redirectHost,
         }
@@ -1388,6 +1432,15 @@ export async function runFiles(opts: FilesJobOptions): Promise<FilesResult> {
         if ((failures[key]?.attempts ?? 0) >= HISTORY_MAX_ATTEMPTS || key in settled) continue
         await attempt(id, undefined, () => fromRemoteLink(id, projectId))
       }
+    }
+
+    // Файлы, которые прежний код пропустил как `no_target` (тикет 46): по id, один раз. Не уместились в
+    // долю суток — остальные помечены и ждут следующего запуска.
+    const skipped = await filesState(db)
+    const checked = new Set(skipped.checked)
+    for (const [key, outcome] of Object.entries(skipped.settled)) {
+      const id = Number(key)
+      if (outcome === 'no_target' && !checked.has(key)) await attempt(id, undefined, () => byId(id))
     }
 
     // 3. Новые и изменённые файлы с прошлого запуска; первый запуск — всё старое пройдёт проход.

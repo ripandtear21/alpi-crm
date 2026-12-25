@@ -39,7 +39,8 @@ import '../deals/list/lists.css'
 //
 // Заметки и файлы (тикет crm-history/02; в корзину их кладут откат операции и ключ API) — свои
 // вкладки со ссылкой на запись, к которой они относятся. Вкладки видны, если роль видит хотя бы
-// один вид записей; какие именно заметки и файлы показать, решает сервер по их записи.
+// один вид записей; какие именно заметки и файлы показать, решает сервер по их записи. Файлы бывают и у
+// задачи (тикет crm-pipedrive-sync/46): своего адреса у неё нет, поэтому она названа без ссылки.
 
 const TYPES: TrashType[] = ['deal', 'contact', 'organization', 'task', 'note', 'file']
 
@@ -98,8 +99,10 @@ function TrashBody({ api, projectId }: { api: ListsApi; projectId: string }) {
   }
   const sees = (type: TrashRecordType) => can(permissions, RESOURCE_OF[type], 'view')
   const visible = TYPES.filter((type) => {
-    if (type === 'note' || type === 'file') return RECORD_TYPES.some(sees)
-    if (type === 'task') return can(permissions, 'tasks', 'view')
+    const tasks = can(permissions, 'tasks', 'view')
+    if (type === 'task') return tasks
+    if (type === 'note') return RECORD_TYPES.some(sees)
+    if (type === 'file') return tasks || RECORD_TYPES.some(sees)
     return sees(type)
   })
   return (
@@ -313,5 +316,7 @@ function RecordLink({ record }: { record: NonNullable<TrashItem['record']> }) {
           {label}
         </Link>
       )
+    case 'task':
+      return label
   }
 }

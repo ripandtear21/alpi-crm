@@ -271,6 +271,36 @@ describe('что осталось у прежней копии', () => {
     }
   })
 
+  it('файл, приложенный в CRM к задаче из Pipedrive, считается и держит копию (тикет 46)', async () => {
+    const { activities } = base.fake.state
+    const time = new Date(Date.UTC(2026, 0, 11, hours++)).toISOString()
+    activities.set(3041, { ...activities.get(3001), id: 3041, deal_id: 1041, update_time: time })
+    await runPoll(syncOptions(base))
+    const alpi = projectOf(base, 'alpi')
+    const task = await idOf(base, 'alpi', 'task', 3041)
+    await sql`
+      insert into file (id, project_id, task_id, name, external_url, author_id)
+      values (gen_random_uuid(), ${alpi}::uuid, ${task}::uuid, ${SECRET}, 'https://example.com/a',
+        ${admin.id})
+    `.execute(h.owner)
+    await go('franch', 1041)
+    expect(await linkOf(base, 'franch', 'task', 3041)).not.toBeNull()
+    expect((await lineOf(1041))?.left).toEqual({ ...NOTHING, files: 1 })
+
+    const copy = await idOf(base, 'alpi', 'deal', 1041)
+    await sql`
+      update task set deleted_at = now() - interval '31 days' where id = ${task}::uuid
+    `.execute(h.owner)
+    const kept = async () =>
+      (await sql`select 1 from file where task_id = ${task}::uuid`.execute(h.owner)).rows.length
+    await purge(copy)
+    expect(await kept()).toBe(1)
+    expect((await close(admin, 'alpi', await lineIdOf(1041))).status).toBe(204)
+    await purge(copy)
+    expect(await exists('deal', 'id', copy)).toBe(false)
+    expect(await kept()).toBe(0)
+  })
+
   it('созданное в CRM и там же удалённое не считается', async () => {
     await make(1015, 'notes', 'tasks', 'files')
     const deal = await idOf(base, 'alpi', 'deal', 1015)

@@ -40,6 +40,7 @@ import {
   withStartTime,
 } from './task-draft.ts'
 import { useTaskErrorText } from './task-errors.ts'
+import { TaskFiles } from './task-files.tsx'
 import type { Task, TaskAnchor, TaskLinks, TaskOwner, TaskTypeSummary } from './tasks-api.ts'
 import { tasksQueryKey, useTasksApi } from './tasks-api-context.tsx'
 import { useCompleteTask } from './use-complete-task.ts'
@@ -54,6 +55,7 @@ import './task-form.css'
 // одного типа), время — одной строкой [дата][час] – [час][дата] под подписью «Час» (у самих
 // полей — только доступные имена), «Важливість», «Показувати як» и «Тривалість» — узкими полями
 // одним рядом.
+// Файлы сохранённой задачи (тикет crm-pipedrive-sync/46) — под заметкой (task-files.tsx).
 // Дата необязательна (тикет crm-tasks/16): «Без дати» снимает её вместе со временем, снятая отметка
 // возвращает прежние дату и время; до сохранения они остаются в черновике.
 // Дата и время — часами того, кто вводит (тикет crm-build/35). Пояса форма запоминает при открытии:
@@ -448,6 +450,7 @@ function TaskFormBody({
             onChange={(event) => set('note', event.target.value)}
           />
         </Field>
+        {task && <TaskFiles projectId={projectId} task={task} currentUserId={currentUserId} />}
         <Field label={t('form.owner')}>
           <Select value={draft.ownerId} onChange={(event) => set('ownerId', event.target.value)}>
             {ownerOptions.map((owner) => (

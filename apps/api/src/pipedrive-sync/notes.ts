@@ -373,7 +373,7 @@ async function moveTextHistory(
 /** Живая (не в корзине) запись проекта транзакции по ссылке Pipedrive; нет — null. */
 export async function liveRecord(
   trx: Transaction<Database>,
-  linkType: 'deal' | 'lead' | 'contact' | 'organization',
+  linkType: 'deal' | 'lead' | 'contact' | 'organization' | 'task',
   pipedriveId: number | string,
 ): Promise<string | null> {
   const id = await findLinked(trx, linkType, pipedriveId)

@@ -159,6 +159,7 @@ describe('поля из Pipedrive (0079_fields_from_pipedrive)', () => {
         external_url: null,
         author_api_key_id: null,
         deleted_by_api_key_id: null,
+        task_id: null,
       })),
     )
   })

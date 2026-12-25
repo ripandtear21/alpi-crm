@@ -161,6 +161,7 @@ describe('список разделов зеркала', () => {
       'DELETE /v1/tasks/:id',
       'POST /v1/deals/:id/notes',
       'POST /v1/contacts/:id/files',
+      'POST /v1/tasks/:id/files',
       'PUT /v1/products/:id',
       'POST /v1/deals/:id/products',
       'POST /v1/pipelines/:id/stages',

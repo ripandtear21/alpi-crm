@@ -156,7 +156,7 @@ const NO_DEALS = new Set([
   'GET /v1/pipedrive-sync/status',
   'GET /v1/pipedrive-sync/issues',
   'POST /v1/pipedrive-sync/issues/:id/close',
-  // Заметки и файлы контакта и организации: сделок в ответе нет, доступ — по самой записи.
+  // Заметки контакта и организации: сделок в ответе нет, доступ — по самой записи.
   ...['contacts', 'organizations'].flatMap((records) => [
     `GET /v1/${records}/:id/notes`,
     `POST /v1/${records}/:id/notes`,
@@ -169,6 +169,9 @@ const NO_DEALS = new Set([
     `DELETE /v1/${records}/:id/notes/:noteId/permanent`,
     `PUT /v1/${records}/:id/notes/:noteId/pin`,
     `DELETE /v1/${records}/:id/notes/:noteId/pin`,
+  ]),
+  // Файлы контакта, организации и задачи (тикет crm-pipedrive-sync/46) — тоже без сделок.
+  ...['contacts', 'organizations', 'tasks'].flatMap((records) => [
     `GET /v1/${records}/:id/files`,
     `POST /v1/${records}/:id/files`,
     `POST /v1/${records}/:id/files/link`,

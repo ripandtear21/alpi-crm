@@ -1,4 +1,4 @@
-import { isNoteEmpty, needsFileWarning, type RolePermissions } from '@alpi/shared'
+import { isNoteEmpty, type RolePermissions } from '@alpi/shared'
 import {
   type QueryKey,
   useInfiniteQuery,
@@ -7,29 +7,14 @@ import {
   useQueryClient,
 } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
-import {
-  type ChangeEvent,
-  createContext,
-  type FormEvent,
-  type ReactNode,
-  useContext,
-  useEffect,
-  useId,
-  useMemo,
-  useRef,
-  useState,
-} from 'react'
+import { createContext, type FormEvent, type ReactNode, useContext, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import type { Format } from '../../format/format.ts'
 import { useFormat } from '../../format/format-provider.tsx'
 import { valueText } from '../../format/value-text.ts'
-import { useOfflineText } from '../../offline.ts'
 import { TaskTypeIcon } from '../../routes/settings/task-types-page.tsx'
 import { Button } from '../../ui/button.tsx'
 import { cx } from '../../ui/cx.ts'
-import { ExternalLink, httpsUrl } from '../../ui/external-link.tsx'
 import { Progress } from '../../ui/feedback.tsx'
-import { Field, Input } from '../../ui/field.tsx'
 import { Menu, type MenuItem } from '../../ui/menu.tsx'
 import { PhoneList } from '../../ui/phone-number.tsx'
 import { Tabs } from '../../ui/tabs.tsx'
@@ -41,9 +26,9 @@ import { uploadNoteImage } from '../note-editor/note-image.ts'
 import { projectQueryKey, useProjectCode } from '../project-switcher/current-project.tsx'
 import { TaskForm } from '../task-form/task-form.tsx'
 import { useValueList, ValueName } from '../value-lists/value-lists-api.tsx'
+import { ConfirmDelete, FileLine, FilePicker, useErrorText } from './file-parts.tsx'
 import { rawValue } from './raw-value.ts'
 import {
-  MAX_FILE_BYTES,
   MAX_PINNED_NOTES,
   type Note,
   type TimelineApi,
@@ -233,18 +218,6 @@ function useNoteImages({ api, projectId, entity, id }: TimelineRecord): NoteImag
   )
 }
 
-/** Текст отказа API по его коду; незнакомый — «Не вдалося виконати дію». */
-export function useErrorText() {
-  const { t } = useTranslation('timeline')
-  const offlineText = useOfflineText()
-  return (error: unknown) => {
-    const offline = offlineText(error)
-    if (offline) return offline
-    const code = error instanceof TimelineApiError ? error.code : ''
-    return t(`errors.${code}`, { defaultValue: t('errors.unknown') })
-  }
-}
-
 // ---- Панель ввода -------------------------------------------------------------------------
 
 function Composer(props: TimelineProps & { onAdded: () => void }) {
@@ -342,39 +315,12 @@ function FileForm({
   id,
   onAdded,
 }: TimelineProps & { onAdded: () => void }) {
-  const { t } = useTranslation('timeline')
-  const errorText = useErrorText()
-  const [tooLarge, setTooLarge] = useState<string | null>(null)
-  const upload = useMutation({
-    mutationFn: (file: File) => api.uploadFile(projectId, entity, id, file),
-    onSuccess: onAdded,
-  })
-  const pick = (event: ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0]
-    // Тот же файл можно выбрать снова после отказа.
-    event.target.value = ''
-    if (!file) return
-    upload.reset()
-    // Больше предела — отказ до отправки: 25 МБ не уходят в сеть ради ответа 413.
-    if (file.size > MAX_FILE_BYTES) {
-      setTooLarge(t('file.tooLarge', { name: file.name }))
-      return
-    }
-    setTooLarge(null)
-    upload.mutate(file)
-  }
-  const error = tooLarge ?? (upload.isError ? errorText(upload.error) : null)
   return (
     <div className="timeline__form">
-      <Field label={t('file.pick')} hint={t('file.hint')} error={error ?? undefined}>
-        <Input
-          type="file"
-          className="timeline__file-input"
-          onChange={pick}
-          disabled={upload.isPending}
-        />
-      </Field>
-      {upload.isPending && <Progress label={t('file.uploading')} />}
+      <FilePicker
+        upload={(file) => api.uploadFile(projectId, entity, id, file)}
+        onAdded={onAdded}
+      />
     </div>
   )
 }
@@ -477,10 +423,17 @@ function TimelineRow(
           <NoteBody {...props} note={item.note} canChange={canChange(own, props)} />
         )}
         {item.kind === 'file' && item.file && (
-          <FileBody
-            {...props}
+          <FileLine
             file={item.file}
-            canDelete={own ? props.canWrite : props.canDeleteOthers}
+            download={() =>
+              props.api.downloadFile(props.projectId, props.entity, props.id, item.id)
+            }
+            onDelete={
+              (own ? props.canWrite : props.canDeleteOthers)
+                ? () => props.api.deleteFile(props.projectId, props.entity, props.id, item.id)
+                : null
+            }
+            onDeleted={props.onChanged}
           />
         )}
         {item.kind === 'change' && item.change && (
@@ -750,57 +703,6 @@ function OwnerName({
   if (id === currentUser.id && currentUser.name !== undefined) return currentUser.name
   if (permissions && !people.settled) return '…'
   return listedName ?? t('values.owner')
-}
-
-/**
- * Подтверждение удаления на месте: «Так, видалити» и «Скасувати». Фокус встаёт на подтверждение —
- * кнопка или пункт меню, которые его открыли, к этому времени уже скрыты.
- */
-function ConfirmDelete({
-  busy,
-  onConfirm,
-  onCancel,
-}: {
-  busy: boolean
-  onConfirm: () => void
-  onCancel: () => void
-}) {
-  const { t } = useTranslation('timeline')
-  const confirm = useRef<HTMLButtonElement>(null)
-  useEffect(() => {
-    confirm.current?.focus()
-  }, [])
-  return (
-    <span className="timeline__confirm">
-      <Button ref={confirm} size="sm" variant="danger" busy={busy} onClick={onConfirm}>
-        {t('confirmDelete')}
-      </Button>
-      <Button size="sm" variant="quiet" onClick={onCancel}>
-        {t('cancel')}
-      </Button>
-    </span>
-  )
-}
-
-/** Кнопка удаления с подтверждением на месте: первое нажатие спрашивает, второе удаляет. */
-function DeleteButton({
-  label,
-  onConfirm,
-  busy,
-}: {
-  label: string
-  onConfirm: () => void
-  busy: boolean
-}) {
-  const [asking, setAsking] = useState(false)
-  if (!asking) {
-    return (
-      <Button size="sm" variant="quiet" onClick={() => setAsking(true)}>
-        {label}
-      </Button>
-    )
-  }
-  return <ConfirmDelete busy={busy} onConfirm={onConfirm} onCancel={() => setAsking(false)} />
 }
 
 /** Булавка закреплённой заметки: одноцветный inline SVG цвета текста, как значки редактора. */
@@ -1168,99 +1070,6 @@ function NoteBody(
               onCancel={() => setAsking(false)}
             />
           )}
-        </div>
-      )}
-      {error && (
-        <p className="ui-notice" role="alert">
-          {errorText(error)}
-        </p>
-      )}
-    </>
-  )
-}
-
-function formatSize(bytes: number, format: Format): string {
-  const size = (value: number) => format.formatNumber(value, { maximumFractionDigits: 1 })
-  if (bytes < 1024) return `${bytes} B`
-  if (bytes < 1024 * 1024) return `${size(bytes / 1024)} KB`
-  return `${size(bytes / 1024 / 1024)} MB`
-}
-
-function FileBody({
-  api,
-  projectId,
-  entity,
-  id,
-  item,
-  file,
-  canDelete,
-  onChanged,
-}: TimelineProps & {
-  item: TimelineItem
-  file: NonNullable<TimelineItem['file']>
-  canDelete: boolean
-  onChanged: () => void
-}) {
-  const { t } = useTranslation('timeline')
-  const format = useFormat()
-  const errorText = useErrorText()
-  const download = useMutation({
-    mutationFn: () => api.downloadFile(projectId, entity, id, item.id),
-    onSuccess: (blob) => {
-      const url = URL.createObjectURL(blob)
-      const link = document.createElement('a')
-      link.href = url
-      link.download = file.name
-      link.click()
-      URL.revokeObjectURL(url)
-    },
-  })
-  const remove = useMutation({
-    mutationFn: () => api.deleteFile(projectId, entity, id, item.id),
-    onSuccess: onChanged,
-  })
-  const error = download.error ?? remove.error
-  const warningId = useId()
-  // Файл-ссылка: открывается сам внешний адрес, в CRM скачивать нечего.
-  const external = file.url ? httpsUrl(file.url) : null
-  const risky =
-    !file.url && needsFileWarning({ name: file.name, contentType: file.contentType ?? '' })
-  return (
-    <>
-      {file.url ? (
-        <p className="timeline__file timeline__file--link">
-          <span>
-            <span aria-hidden="true">🔗 </span>
-            {external ? <ExternalLink href={external.href}>{file.name}</ExternalLink> : file.name}
-          </span>
-          {external && <span className="timeline__file-site">{external.hostname}</span>}
-        </p>
-      ) : (
-        <p className="timeline__file">
-          <Button
-            size="sm"
-            variant="quiet"
-            aria-describedby={risky ? warningId : undefined}
-            busy={download.isPending}
-            onClick={() => download.mutate()}
-          >
-            {file.name}
-          </Button>
-          <span className="timeline__file-size">{formatSize(file.size ?? 0, format)}</span>
-        </p>
-      )}
-      {risky && (
-        <p id={warningId} className="timeline__file-warning">
-          {t('file.warning')}
-        </p>
-      )}
-      {canDelete && (
-        <div className="timeline__actions">
-          <DeleteButton
-            label={t('file.delete')}
-            busy={remove.isPending}
-            onConfirm={() => remove.mutate()}
-          />
         </div>
       )}
       {error && (
