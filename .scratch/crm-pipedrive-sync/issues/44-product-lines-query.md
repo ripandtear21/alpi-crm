@@ -1,7 +1,8 @@
 # Запись строк товаров не перебирает все строки проекта
 
 Type: task
-Status: open 2026-12-24T22:45Z
+Status: done 2026-12-24T23:38Z
+PR: #528
 Blocked by: 41
 Source: замер crm-pipedrive-sync/37 на полном объёме; решение управляющей сессии, не слова владельца
 
@@ -34,15 +35,21 @@ Source: замер crm-pipedrive-sync/37 на полном объёме; реш�
 
 - [ ] План запроса до и после под ролью приложения на полном объёме.
   - evidence: test-run pass · 100 %, планы до и после под ролью приложения: `node bench.ts products 1` exit 0, GitHub Actions 51678580126 · linux - · b11ae4c918a511addd5ea27a2ea0841f6daf56d3
+  - evidence: review pass · PR #528 · - - · b27286b203da8060143c756ccf70bf3bc9f5e11d
 - [ ] Запись товаров на полном объёме измерена до и после на одной машине, причина оставшегося времени названа; база после записи та же.
   - evidence: test-run pass · 100 %, до и после на одной машине, 166,7 и 72,6 с, база та же: `node bench.ts products 1` exit 0, GitHub Actions 51678580126 · linux - · b11ae4c918a511addd5ea27a2ea0841f6daf56d3
+  - evidence: review pass · PR #528 · - - · b27286b203da8060143c756ccf70bf3bc9f5e11d
 - [ ] Загрузка 10 % с нуля до и после правки даёт одинаковые базы.
   - evidence: test-run pass · 10 % с нуля, 19 отпечатков совпали: `node bench.ts digests` exit 0, GitHub Actions 51678580126 · linux - · b11ae4c918a511addd5ea27a2ea0841f6daf56d3
+  - evidence: review pass · PR #528 · - - · b27286b203da8060143c756ccf70bf3bc9f5e11d
 - [ ] Тест: запись товаров одной сделки читает её строки, а не строки проекта; с прежними запросами он падает.
   - evidence: test-run pass · `pnpm vitest run deal-products-plan.test.ts` exit 0, с прежними запросами падает, GitHub Actions 51682421222 · linux - · 5956680b57ddd362819a635cc621c3b4922507ec
+  - evidence: review pass · PR #528 · - - · b27286b203da8060143c756ccf70bf3bc9f5e11d
 - [ ] Прежние тесты товаров, загрузки и сверки зелёные без изменения ожиданий.
   - evidence: test-run pass · `pnpm vitest run` тестов товаров, загрузки, опроса и сверки exit 0, 212 тестов, GitHub Actions 51682421222 · linux - · 5956680b57ddd362819a635cc621c3b4922507ec
+  - evidence: review pass · PR #528 · - - · b27286b203da8060143c756ccf70bf3bc9f5e11d
 - [ ] `pnpm verify` зелёный (CI).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51686197322 · ci - · b27286b203da8060143c756ccf70bf3bc9f5e11d
 
 Проверка: один проверяющий, линза `correctness`.
 

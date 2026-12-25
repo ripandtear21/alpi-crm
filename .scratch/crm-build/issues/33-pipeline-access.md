@@ -1,7 +1,8 @@
 # Доступ к воронке по роли
 
 Type: task
-Status: open 2026-12-24T19:25Z
+Status: done 2026-12-24T23:38Z
+PR: #518
 Risk: high
 Blocked by: crm-deals/30
 Source: пункт 32 решения владельца 2026-12-24 (`.scratch/crm-mvp/spec.md`, 13.0.5); устройство — умолчания управляющей сессии, не слова владельца
@@ -42,17 +43,23 @@ Source: пункт 32 решения владельца 2026-12-24 (`.scratch/cr
 - [ ] Тест проходит по всем маршрутам API, где есть сделка, двумя ролями: скрытой сделки, её суммы, названия, id и числа нет ни в одном ответе. Новый маршрут, не внесённый в список, делает тест красным.
   - evidence: test-run pass · `pnpm vitest run` exit 0, GitHub Actions, прогон 51668530480, 24 пути, среди них apps/api/src/deals/pipeline-access.test.ts · linux - · d5d703becb280c08612ab329c28c2cc90a6a9f83
   - evidence: test-run pass · `pnpm vitest run` exit 0, GitHub Actions, прогон 51677008545, 274 файла, среди них apps/api/src/deals/pipeline-access.test.ts; поломки — прогон 51677009039 · linux - · 14c16ffbab897dc931890697d3381d83af3153e0
+  - evidence: review pass · PR #518 · - - · 6b5a02e2cb2f2e02e22d62402e307c5b783a2466
 - [ ] Тесты: 404 по прямой ссылке, перенос, копия, массовые действия, задача без названия сделки, контакт, ключ API, уведомления, несколько проектов с разными ролями.
   - evidence: test-run pass · `pnpm vitest run` exit 0, GitHub Actions, прогон 51668530480, 24 пути, среди них apps/api/src/deals/pipeline-access.test.ts, apps/api/src/deals/pipeline-access-actions.test.ts · linux - · d5d703becb280c08612ab329c28c2cc90a6a9f83
   - evidence: test-run pass · `pnpm vitest run` exit 0, GitHub Actions, прогон 51677008545, 274 файла, среди них apps/api/src/deals/pipeline-access.test.ts, apps/api/src/deals/pipeline-access-actions.test.ts · linux - · 14c16ffbab897dc931890697d3381d83af3153e0
+  - evidence: review pass · PR #518 · - - · 6b5a02e2cb2f2e02e22d62402e307c5b783a2466
 - [ ] Роль со старыми данными (без нового ключа) видит все воронки.
   - evidence: test-run pass · `pnpm vitest run` exit 0, GitHub Actions, прогон 51668530480, 24 пути, среди них packages/shared, apps/api/src/deals/pipeline-access-actions.test.ts · linux - · d5d703becb280c08612ab329c28c2cc90a6a9f83
   - evidence: test-run pass · `pnpm vitest run` exit 0, GitHub Actions, прогон 51677008545, 274 файла, среди них packages/shared, apps/api/src/deals/pipeline-access-actions.test.ts · linux - · 14c16ffbab897dc931890697d3381d83af3153e0
+  - evidence: review pass · PR #518 · - - · 6b5a02e2cb2f2e02e22d62402e307c5b783a2466
 - [ ] Таблица скорости до и после.
   - evidence: commit pass · crm-build/33: индекс сделок по воронке (0090), предел поиска 5000 видимых, таблица скорости · - - · 5859db21
+  - evidence: review pass · PR #518 · - - · 6b5a02e2cb2f2e02e22d62402e307c5b783a2466
 - [ ] Снимки роли и создания воронки: 390 и 1440 px, обе темы. Данные выдуманные.
   - evidence: screenshot pass · .scratch/crm-build/evidence/33-*.png, 8 файлов, экраны собраны Vite на GitHub Actions · linux dev · 2cb8110acbf295c832c6bb26f04f6b41663854f9
+  - evidence: review pass · PR #518 · - - · 6b5a02e2cb2f2e02e22d62402e307c5b783a2466
 - [ ] `pnpm verify` зелёный (CI).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51679258950 · ci - · 6b5a02e2cb2f2e02e22d62402e307c5b783a2466
 
 Проверка: линзы `correctness` и `simplification`, полное ревью ветки (риск высокий: доступ к данным).
 
