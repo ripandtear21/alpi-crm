@@ -120,6 +120,16 @@ async function rowCounts(): Promise<Record<string, number>> {
   return counts
 }
 
+/** Строк в таблице сделок по статистике базы и когда её собрали командой, а не автоочисткой. */
+async function dealStatistics() {
+  const { rows } = await sql<{ tuples: number; collected: string | null }>`
+    select c.reltuples::int as tuples, s.last_analyze::text as collected
+    from pg_class c join pg_stat_user_tables s on s.relid = c.oid
+    where c.oid = 'public.deal'::regclass
+  `.execute(owner)
+  return rows[0]
+}
+
 /** Строки сущности CRM со ссылкой Pipedrive в проекте. */
 async function linked(projectId: string, entityType: string): Promise<string[]> {
   const rows = await owner
@@ -222,6 +232,8 @@ describe('pipedrive-sync load', () => {
     expect(await mirror(alpi)).toBe(false)
     expect(await mirror(franch)).toBe(false)
     expect(run.output).toContain('Проверка --dry-run: всё записанное откатилось')
+    // В базе ничего нового: статистику собирать незачем.
+    expect((await dealStatistics())?.collected).toBeNull()
     // Итог посчитан внутри транзакции: записанное видно, хотя потом откатилось.
     expect(run.output).toContain('Сделки: Pipedrive 50, CRM 50')
     const report = readFileSync(join(archive, 'load-2026-12-14.md'), 'utf8')
@@ -306,6 +318,10 @@ describe('pipedrive-sync load', () => {
     expect(productRequests.map((r) => r.query.get('deal_ids'))).toEqual([
       '1001,1002,1003,1004,1005',
     ])
+  })
+
+  it('после load статистика базы свежая', async () => {
+    expect(await dealStatistics()).toEqual({ tuples: DEALS.length, collected: expect.any(String) })
   })
 
   it('событий CRM нет: webhook_event и change_log пусты', async () => {
@@ -475,6 +491,8 @@ describe('pipedrive-sync load', () => {
       expect.stringMatching(/^Не записано, deals: PENDING_LINK — 1 \(id 1052\)\. /),
     ])
     expect(run.exit).toBe(1)
+    // Остальное записано: статистика нужна и такой загрузке.
+    expect(run.output).toContain('Статистика базы собрана')
     const byId = run.fake.requests.filter((r) => /^\/api\/v2\/persons\/\d+$/.test(r.path))
     // 996 и 999 живы в CRM, а в списке их нет: загрузка проверяет их по id (тикет 39).
     const unlisted = ['/api/v2/persons/996', '/api/v2/persons/999']
@@ -604,6 +622,27 @@ describe('pipedrive-sync load', () => {
     expect(endless.exit).toBe(1)
     expect(endless.output).toContain('Слишком много страниц: GET /v1/notes')
     expect(endless.fake.requests.filter((r) => r.path === '/v1/notes')).toHaveLength(LOAD_MAX_PAGES)
+  })
+})
+
+describe('статистика базы не собралась', () => {
+  it('код выхода и итог load прежние, причина — в выводе', async () => {
+    const healthy = await load()
+    expect(healthy.output).toContain('Статистика базы собрана')
+    // ANALYZE считает выражение индекса и падает вместе с его функцией.
+    const brokenKey = (body: string) =>
+      sql`create or replace function broken_key(int) returns int immutable language plpgsql
+        as ${sql.lit(`begin ${body}; end`)}`.execute(owner)
+    await brokenKey('return $1')
+    await sql`create table broken as select 1 as v`.execute(owner)
+    await sql`create index on broken (broken_key(v))`.execute(owner)
+    await brokenKey("raise exception 'вигадана помилка'")
+    const run = await load()
+    await sql`drop table broken`.execute(owner)
+    expect(run.output).toContain('Статистика базы не собрана: вигадана помилка')
+    expect(run.exit).toBe(healthy.exit)
+    expect(run.errors).toEqual(healthy.errors)
+    expect(run.output).toContain('Сделки: Pipedrive 50')
   })
 })
 

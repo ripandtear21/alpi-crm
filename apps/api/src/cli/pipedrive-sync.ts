@@ -45,7 +45,7 @@ import { chmod, mkdir, rm, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
-import { assertRestrictedRole, createDb, type Database } from '@alpi/db'
+import { analyzeDatabase, assertRestrictedRole, createDb, type Database } from '@alpi/db'
 import type { Kysely } from 'kysely'
 import { MIN_FREE_MB_WRONG, readMinFreeMb } from '../config.ts'
 import { createPipedriveClient, PipedriveError } from '../pipedrive-filters/client.ts'
@@ -461,6 +461,8 @@ async function runLoadCommand(
     let file = ''
     // --dry-run: та же запись одной транзакцией, которая откатывается (withDryRun).
     const result = await withLoadLock(serviceDb, () => (dryRun ? withDryRun(db, load) : load(db)))
+    // Последние записи загрузки в статистику базы ещё не попали (тикет crm-build/44).
+    if (!dryRun) await analyzeDatabase(serviceDb, (message) => out.log(redact(message)))
     out.log(`Итог: ${redact(file)}`)
     if (dryRun) out.log('Проверка --dry-run: всё записанное откатилось, зеркало не включалось')
     for (const line of loadSummary(result)) out.log(`  ${redact(line)}`)
