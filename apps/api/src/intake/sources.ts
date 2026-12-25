@@ -1,6 +1,7 @@
 import type { Database } from '@alpi/db'
 import {
   can,
+  FIELD_MONEY_CURRENCIES,
   fieldGroupAccess,
   INTAKE_FIELD_KEYS,
   type IntakeSourceField,
@@ -11,9 +12,11 @@ import {
   type IntakeSourceUpdateInput,
   type IntakeSourceWithKey,
   isIntakeDealMode,
+  isIntakeDealTarget,
   MAX_INTAKE_FIELD_KEY_LENGTH,
   MAX_INTAKE_SOURCE_FIELDS,
   MAX_INTAKE_SOURCE_NAME_LENGTH,
+  mapsIntakeTarget,
   parseRegistration,
   type RolePermissions,
 } from '@alpi/shared'
@@ -62,6 +65,9 @@ import { unlinkedViewsPage } from './unlinked-views.ts'
 //   и сохраняется, пока его не уберут; новое — только с полем, которое роль видит и
 //   сама может менять: иначе источником можно было бы писать туда, куда самому нельзя. Список заменяется
 //   целиком, поэтому с ним приходят id прежних: в базе уже другие — 409, чужая правка не пропадает.
+// - Соответствие с полем самой сделки (`target`, тикет crm-intake/18) — то же правило: сумму, дату и
+//   метки направляет тот, кто меняет сделки, организацию — тот, кто может и создавать организации
+//   (mapsIntakeTarget).
 // - Источник с воронкой, закрытой роли, — как несуществующий (тикет crm-build/33): его настройка и
 //   журнал называют скрытую воронку и её сделки. Сам приём воронками роли не ограничен.
 
@@ -164,7 +170,8 @@ async function sourceById(c: Ctx, id: string): Promise<IntakeSourceSummary> {
 
 /**
  * Подробности записи журнала: название, воронка, этап и куда идёт регистрация, без ключа.
- * Соответствия — ключами заявки и id полей: название скрытого поля в журнал проекта не попадает.
+ * Соответствия — ключами заявки и id полей: название скрытого поля в журнал проекта не попадает. Поле
+ * самой сделки — его именем в API.
  */
 async function auditDetails(c: Ctx, source: IntakeSourceSummary) {
   const mappings = await selectMappings(c.get('db'), [source.id])
@@ -173,7 +180,9 @@ async function auditDetails(c: Ctx, source: IntakeSourceSummary) {
     pipeline: source.pipeline,
     stage: source.stage && { id: source.stage.id, name: source.stage.name },
     dealMode: source.dealMode,
-    fields: mappings.map((mapping) => ({ key: mapping.key, fieldId: mapping.field_id })),
+    fields: mappings.map(({ key, field_id: fieldId, target, currency }) =>
+      target === null ? { key, fieldId } : { key, target, ...(currency && { currency }) },
+    ),
   }
 }
 
@@ -282,7 +291,7 @@ function readFields(value: unknown): IntakeSourceFieldInput[] | null {
   const fields: IntakeSourceFieldInput[] = []
   for (const item of value as unknown[]) {
     if (typeof item !== 'object' || item === null) return null
-    const { id, key, fieldId } = item as Record<string, unknown>
+    const { id, key, fieldId, target, currency } = item as Record<string, unknown>
     if (id !== undefined) {
       if (!isUuid(id) || Object.keys(item).length !== 1) return null
       fields.push({ id: id.toLowerCase() })
@@ -290,6 +299,18 @@ function readFields(value: unknown): IntakeSourceFieldInput[] | null {
     }
     if (typeof key !== 'string' || key.trim() === '') return null
     if (key.length > MAX_INTAKE_FIELD_KEY_LENGTH) return null
+    if (target !== undefined) {
+      const known = FIELD_MONEY_CURRENCIES.find((code) => code === currency)
+      if (!isIntakeDealTarget(target)) return null
+      if (target === 'amount') {
+        if (known === undefined || Object.keys(item).length !== 3) return null
+        fields.push({ key, target, currency: known })
+      } else {
+        if (Object.keys(item).length !== 2) return null
+        fields.push({ key, target })
+      }
+      continue
+    }
     if (!isUuid(fieldId) || Object.keys(item).length !== 2) return null
     fields.push({ key, fieldId: fieldId.toLowerCase() })
   }
@@ -377,7 +398,10 @@ async function checkFields(
   if (new Set(kept).size !== kept.length || !kept.every((id) => before.some((f) => f.id === id))) {
     return invalid('fields')
   }
-  const fieldIds = input.flatMap((item) => ('id' in item ? [] : [item.fieldId]))
+  if (input.some((item) => 'target' in item && !mapsIntakeTarget(permissions, item.target))) {
+    return refuse(403, 'PERMISSION_DENIED')
+  }
+  const fieldIds = input.flatMap((item) => ('fieldId' in item ? [item.fieldId] : []))
   const fields =
     fieldIds.length === 0
       ? []
@@ -430,6 +454,15 @@ async function saveFields(
         .execute()
       continue
     }
+    const field =
+      'target' in item
+        ? {
+            field_id: null,
+            field_type: null,
+            target: item.target,
+            currency: item.target === 'amount' ? item.currency : null,
+          }
+        : { field_id: item.fieldId, field_type: types.get(item.fieldId) ?? '' }
     await db
       .insertInto('intake_source_field')
       .values({
@@ -437,8 +470,7 @@ async function saveFields(
         intake_source_id: sourceId,
         position,
         key: item.key,
-        field_id: item.fieldId,
-        field_type: types.get(item.fieldId) ?? '',
+        ...field,
       })
       .execute()
   }

@@ -1909,6 +1909,12 @@ describe('pnpm seed', () => {
         .values({ project_id: alpi, name: 'Ручна мітка', color: 'gray', position: 99 })
         .returning('id')
         .executeTakeFirstOrThrow()
+      const seedSource = await h.owner
+        .selectFrom('intake_source')
+        .select(['id', 'created_by'])
+        .where('project_id', '=', alpi)
+        .limit(1)
+        .executeTakeFirstOrThrow()
       // Ручная сделка (выигранная) с меткой seed и ручной меткой.
       const stage = await h.owner
         .selectFrom('stage')
@@ -1940,7 +1946,10 @@ describe('pnpm seed', () => {
             project_id: alpi,
             deal_id: handDeal.id,
             label_id: labelId,
-            created_by: admin.id,
+            // Метку seed поставила заявка источника seed (тикет crm-intake/18).
+            ...(labelId === kept.id
+              ? { created_by_intake_source_id: seedSource.id }
+              : { created_by: admin.id }),
           })),
         )
         .execute()
@@ -1967,6 +1976,15 @@ describe('pnpm seed', () => {
           .map((l) => l.label_id)
           .sort(),
       ).toEqual([kept.id, handLabel.id].sort())
+      // Источника seed больше нет: автор его метки — тот, кто завёл источник.
+      expect(
+        await h.owner
+          .selectFrom('deal_label_link')
+          .select(['created_by', 'created_by_intake_source_id'])
+          .where('deal_id', '=', handDeal.id)
+          .where('label_id', '=', kept.id)
+          .execute(),
+      ).toEqual([{ created_by: seedSource.created_by, created_by_intake_source_id: null }])
       expect(await projectId('franch')).toBe(franch)
       expect((await projectLabels(franch)).map((l) => l.id)).toEqual([franchHand.id])
       expect(await projectLabelLinks(franch)).toEqual([])

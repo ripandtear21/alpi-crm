@@ -1,17 +1,21 @@
 import {
   can,
+  type FieldMoneyCurrency,
   type FieldType,
+  type IntakeDealTarget,
   type IntakeFieldIssue,
   type IntakeFieldRef,
   type IntakeSourceField,
   type RolePermissions,
+  seesIntakeTarget,
 } from '@alpi/shared'
 import { type FieldViewer, groupVisible } from '../fields/access.ts'
 import { mappingProblem, type StoredFieldIssue, type selectMappings } from './deal-fields.ts'
 
 // Поля сделки в настройке источника и в журнале входящих (тикет crm-intake/16) — глазами роли. Поле
 // из группы, скрытой от роли, не называется: виден только ключ заявки, который и так есть в теле
-// запроса. Причина тоже скрыта: «варианта нет» выдала бы, что это за поле.
+// запроса. Причина тоже скрыта: «варианта нет» выдала бы, что это за поле. Так же поле самой сделки,
+// которого роль не видит (тикет crm-intake/18): организация — без права смотреть организации.
 
 /** Описания полей сделки читает тот, кто видит сделки (как `GET /v1/fields`). */
 export const seesDealFields = (permissions: RolePermissions) => can(permissions, 'deals', 'view')
@@ -41,6 +45,15 @@ type Mapping = Awaited<ReturnType<typeof selectMappings>>[number]
 /** Соответствие источника для ответа API. */
 export function mappingView(permissions: RolePermissions, mapping: Mapping): IntakeSourceField {
   const { id, key, field_id, group_id, name_uk, name_ru, type } = mapping
+  if (mapping.target !== null) {
+    const target = mapping.target as IntakeDealTarget
+    if (!seesIntakeTarget(permissions, target)) {
+      return { id, key, field: null, hidden: true, problem: null }
+    }
+    const currency = mapping.currency as FieldMoneyCurrency | null
+    const money = currency === null ? {} : { currency }
+    return { id, key, field: null, target, ...money, hidden: false, problem: null }
+  }
   if (field_id === null || group_id === null || name_uk === null || type === null) {
     return { id, key, field: null, hidden: false, problem: 'field_deleted' }
   }
@@ -65,7 +78,12 @@ export async function fieldIssuesFor(
           .execute()
   const byId = new Map(fields.map((field) => [field.id, field]))
   return rows.map((issues) =>
-    issues.map(({ key, fieldId, reason }) => {
+    issues.map(({ key, fieldId, target, reason }) => {
+      if (target !== undefined) {
+        return seesIntakeTarget(permissions, target)
+          ? { key, field: null, target, reason }
+          : { key, field: null, reason: null }
+      }
       const field = fieldId === null ? undefined : byId.get(fieldId)
       // Поля больше нет: в какой группе оно было, не узнать, поэтому прежняя причина не отдаётся.
       if (!field) return { key, field: null, reason: 'field_deleted' }

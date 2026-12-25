@@ -1,7 +1,8 @@
 # Передача записей участника: закрытые сделки и выполненные задачи
 
 Type: task
-Status: open 2026-12-25T04:50Z
+Status: done 2026-12-25T06:19Z
+PR: #537
 Blocked by: None
 Risk: high
 Source: пункт 25 списка, который владелец одобрил целиком 2026-12-24 (`.scratch/crm-mvp/spec.md`, 13.0.5); остаток нашла сверка с кодом 2026-12-25. Галочка и её умолчание — решение управляющей сессии, не слова владельца
@@ -30,15 +31,21 @@ Source: пункт 25 списка, который владелец одобри
 
 - [ ] Тест: без галочки — прежний результат; с галочкой переданы закрытые сделки и выполненные задачи, статус, даты и суммы те же.
   - evidence: test-run pass · transfer.test.ts, «без closedKinds — прежняя передача» и «с галочкой передаются; статус, даты, сумма и этап те же»; GitHub run 51727600055, job «тесты» success · linux - · 217aed8e5a8917821857c5f5990c6d87d144f203
+  - evidence: review pass · PR #537 · - - · 4d97ead6102d44ebb8a8b8f811f5b155742f9978
 - [ ] Тест: отмена возвращает всё; роль без доступа к воронке не видит числа и не передаёт её сделки.
   - evidence: test-run pass · transfer.test.ts, «…отмена возвращает всё»; pipeline-access-actions.test.ts, «передача закрытых сделок и выполненных задач: чужая воронка не видна и не тронута»; GitHub run 51727600055, job «тесты» success · linux - · 217aed8e5a8917821857c5f5990c6d87d144f203
+  - evidence: review pass · PR #537 · - - · 4d97ead6102d44ebb8a8b8f811f5b155742f9978
 - [ ] Тест: отчёты и списки по датам закрытия не меняются, кроме ответственного.
   - evidence: test-run pass · transfer.test.ts, «списки по датам выигрыша и проигрыша те же, меняется только ответственный»; отчётов на сервере нет; GitHub run 51727600055, job «тесты» success · linux - · 217aed8e5a8917821857c5f5990c6d87d144f203
+  - evidence: review pass · PR #537 · - - · 4d97ead6102d44ebb8a8b8f811f5b155742f9978
 - [ ] Передача 10 тыс. закрытых сделок измерена, время в «Результате».
   - evidence: test-run pass · 10 тыс. закрытых сделок: передача 22,8 с, отмена 72,2 с; с 10 тыс. выполненных задач 39,1 и 253,7 с; GitHub run 51723621368, job «замер» success · linux - · 29c773c14a3e55a4816f32a619eac49131585c96
+  - evidence: review pass · PR #537 · - - · 4d97ead6102d44ebb8a8b8f811f5b155742f9978
 - [ ] Снимки окна: 390 и 1440 px, обе темы. Данные выдуманные.
   - evidence: screenshot pass · 7 снимков .scratch/crm-build/evidence/36-*.png, 390 и 1440 px, обе темы; данные выдуманные; GitHub run 51727600055, job «снимки» success · linux dev · 217aed8e5a8917821857c5f5990c6d87d144f203 · scrub: 2026-12-25
+  - evidence: review pass · PR #537 · - - · 4d97ead6102d44ebb8a8b8f811f5b155742f9978
 - [ ] `pnpm verify` зелёный (CI).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51728570345 · ci - · 4d97ead6102d44ebb8a8b8f811f5b155742f9978
 
 ## Результат
 

@@ -1,7 +1,8 @@
 # Телефон в ячейке списка: подсказка о неполном и об общем номере
 
 Type: task
-Status: open 2026-12-25T03:20Z
+Status: done 2026-12-25T06:19Z
+PR: #535
 Blocked by: None
 Source: пункты 3 и 4 списка, который владелец одобрил целиком 2026-12-24 (`.scratch/crm-mvp/spec.md`, 13.0.5); остаток нашла сверка с кодом 2026-12-25. Способ — решение управляющей сессии, не слова владельца
 
@@ -29,14 +30,18 @@ Source: пункты 3 и 4 списка, который владелец одо
 - [ ] Тест: неполный номер в ячейке обоих списков — подсказка видна, сохранение проходит с первого раза.
   - evidence: test-run pass · inline-cell.test.tsx и contacts-list-page.test.tsx, «неполный номер: подсказка под полем, Enter сохраняет с первого раза»; GitHub run 51718024181, job «тесты и поломки» success, без подсказки оба теста красные · linux - · 54769d6551c0bc48c5547124a74b0a70652ab06b
   - evidence: test-run pass · после замечаний проверки: и Enter сразу после набора в обоих списках; GitHub run 51719708947, job «тесты и поломки» success, 15 поломок пойманы · linux - · 9d33d7a43e61dffa638dfc8d4c3f4716926ac7a3
+  - evidence: review pass · PR #535 · - - · b99652cd070260cb624ffe1e0814ffd1acd6b681
 - [ ] Тест: номер другого клиента в ячейке обоих списков — сохранён, сообщение со ссылкой; клиент вне доступа не назван.
   - evidence: test-run pass · inline-cell.test.tsx и contacts-list-page.test.tsx, «номер другого клиента: записан…» и «номер клиента вне доступа: назван только менеджер, ссылки нет»; GitHub run 51718024181, job «тесты и поломки» success · linux - · 54769d6551c0bc48c5547124a74b0a70652ab06b
   - evidence: test-run pass · после замечаний проверки: и имя клиента уходит, когда его номер исправили в соседней строке; GitHub run 51719708947, job «тесты и поломки» success · linux - · 9d33d7a43e61dffa638dfc8d4c3f4716926ac7a3
   - evidence: test-run pass · имя клиента остаётся, пока номер у него есть, в том числе вторым или в другом виде; GitHub run 51721017118, job «тесты и поломки» success, 17 поломок пойманы · linux - · c6b7551ebfb8834b40f1c34d7e986507c2ebf604
+  - evidence: review pass · PR #535 · - - · b99652cd070260cb624ffe1e0814ffd1acd6b681
 - [ ] Снимки обоих случаев: 390 и 1440 px, обе темы. Данные выдуманные.
   - evidence: screenshot pass · 16 снимков .scratch/crm-deals/evidence/33-*.png, 390 и 1440 px, обе темы; данные выдуманные; GitHub run 51718024181, job «снимки» success · linux dev · 54769d6551c0bc48c5547124a74b0a70652ab06b · scrub: 2026-12-25
   - evidence: screenshot pass · 24 снимка .scratch/crm-deals/evidence/33-*.png, и после сохранения; 390 и 1440 px, обе темы, данные выдуманные; GitHub run 51719271693, job «снимки» success · linux dev · d907faf498f8520398e21845aedb43f56f8b2691 · scrub: 2026-12-25
+  - evidence: review pass · PR #535 · - - · b99652cd070260cb624ffe1e0814ffd1acd6b681
 - [ ] `pnpm verify` зелёный (CI).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51721512662 · ci - · b99652cd070260cb624ffe1e0814ffd1acd6b681
 
 ## Результат
 

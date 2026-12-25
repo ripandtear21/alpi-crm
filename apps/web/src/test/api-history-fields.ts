@@ -44,6 +44,7 @@ const WRITERS = [
   'duplicates/routes.ts',
   'fields/values.ts',
   'history/bulk-undo/deal-fields.ts',
+  'intake/deal-targets.ts',
   'intake/process.ts',
   'merge/contact-registry.ts',
   'merge/contacts.ts',
