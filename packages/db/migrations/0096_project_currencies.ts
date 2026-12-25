@@ -88,8 +88,7 @@ export async function up(db: Kysely<unknown>): Promise<void> {
         where (l.entity_type in ('deal', 'contact', 'organization')
             and (l.field = 'currency' or l.field like 'custom.%'))
           -- Цену, которую стёрли, может вернуть отмена правок ключа API (products.ts, productHistory).
-          or (l.entity_type = 'product' and l.field in ('priceEur', 'priceUah', 'priceUsd')
-            and v.value <> 'null'::jsonb)
+          or (l.entity_type = 'product' and l.field in ('priceEur', 'priceUah', 'priceUsd'))
     `,
   )
 
