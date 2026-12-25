@@ -1,7 +1,14 @@
 import { instantOf } from '@alpi/shared'
 import { useTranslation } from 'react-i18next'
 import { useZones } from './format-provider.tsx'
-import { clocksDiffer, type TaskTimes, type Zones, zoneOffset } from './zones.ts'
+import {
+  clocksDiffer,
+  type TaskTimes,
+  type Zones,
+  zoneName,
+  zoneOffset,
+  zoneTitle,
+} from './zones.ts'
 import './zone-mark.css'
 
 // Подпись пояса рядом со временем (тикет crm-build/35): «GMT+1», в подсказке — чей это пояс и как он
@@ -24,7 +31,7 @@ export function useZoneHint(): (whose: Whose, at?: Date) => string | undefined {
   const zones = useZones()
   return (whose, at = new Date()) => {
     if (!clocksDiffer(zones, at)) return undefined
-    return `${t(`zone.${whose}`, { zone: zones[whose] })} (${zoneOffset(zones[whose], at)})`
+    return t(`zone.${whose}`, { zone: zoneTitle(zones[whose], at) })
   }
 }
 
@@ -46,7 +53,7 @@ export function ZoneMark({
   if (!clocksDiffer(shown, at) && shown.viewer === current.viewer) return null
   const zone = shown[whose]
   return (
-    <abbr className="zone-mark" title={t(`zone.${whose}`, { zone })}>
+    <abbr className="zone-mark" title={t(`zone.${whose}`, { zone: zoneName(zone) })}>
       {zoneOffset(zone, at)}
     </abbr>
   )

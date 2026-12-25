@@ -6,7 +6,6 @@ import {
   type UserPreferencesUpdate,
 } from '@alpi/shared'
 import {
-  keepPreviousData,
   type QueryClient,
   type QueryKey,
   skipToken,
@@ -24,9 +23,11 @@ import {
   useState,
 } from 'react'
 import { useTranslation } from 'react-i18next'
+import { PROJECT_QUERY_ROOT } from '../components/project-switcher/current-project.tsx'
 import { applyServerLanguage, DEFAULT_LANGUAGE, isLanguage } from '../i18n/index.ts'
 import { createFormat, type Format } from './format.ts'
 import type { PreferencesApi } from './preferences-api.ts'
+import { rememberedZone, rememberZone, watchRememberedZone } from './remembered-zone.ts'
 import { type Zones, zonesOf } from './zones.ts'
 
 // Поставщик личных настроек в каркасе (тикет crm-pipedrive-look/04): `GET /api/me/preferences`
@@ -46,8 +47,19 @@ import { type Zones, zonesOf } from './zones.ts'
 // Часовые пояса экрана — отсюда же (тикет crm-build/35, хук `useZones()`): пояс проекта и личный. Все
 // моменты `useFormat()` — в поясе смотрящего; день проекта (дата продажи, окно отката) —
 // `useProjectFormat()`.
+//
+// Личный пояс — не как формат: по нему сервер считает «сегодня» и понимает введённое время, поэтому
+// выбор действует, только когда сервер его сохранил. До ответа сервера — пояс, запомненный в этом
+// браузере (remembered-zone.ts). Другая вкладка узнаёт о смене по записи в localStorage, другое
+// устройство — при возврате в окно; спрашивает сервер только тот, кто пояс уже выбирал. Сменился
+// пояс — списки проекта перечитываются: их отбирал и считал сервер.
 
 const NEXT_TASK_FIELDS = ['nextTaskPrompt', 'nextTaskDays'] as const
+const ZONE_FIELDS = ['timeZone', 'timeZoneOffered'] as const
+/** Поля, которые меняют и на другом устройстве: после сохранения главнее ответ сервера. */
+const SHARED_FIELDS = [...NEXT_TASK_FIELDS, ...ZONE_FIELDS] as const
+
+type SharedPreferences = Pick<UserPreferences, (typeof SHARED_FIELDS)[number]>
 
 export type NextTaskPreferences = Pick<UserPreferences, (typeof NEXT_TASK_FIELDS)[number]>
 
@@ -64,6 +76,15 @@ function nextTaskOf(source: Partial<UserPreferences> | undefined): Partial<NextT
   return {
     ...(source?.nextTaskPrompt === undefined ? {} : { nextTaskPrompt: source.nextTaskPrompt }),
     ...(source?.nextTaskDays === undefined ? {} : { nextTaskDays: source.nextTaskDays }),
+  }
+}
+
+/** Только общие для всех устройств поля; нет ни одного — пусто. */
+function sharedOf(source: Partial<UserPreferences> | undefined): Partial<SharedPreferences> {
+  return {
+    ...nextTaskOf(source),
+    ...(source?.timeZone === undefined ? {} : { timeZone: source.timeZone }),
+    ...(source?.timeZoneOffered === undefined ? {} : { timeZoneOffered: source.timeZoneOffered }),
   }
 }
 
@@ -94,9 +115,9 @@ interface PreferencesContextValue {
   /** Настройки с сервера и поверх них выбор в этом окне; до ответа и выбора — пусто. */
   preferences: Partial<UserPreferences>
   /**
-   * Выбор действует в окне сразу; `PUT` — в фоне. Обещание: `true` — сохранено или сохранять
-   * некуда (нет клиента настроек), `false` — сервер отказал (выбор действует в окне до
-   * перезагрузки). Не отклоняется.
+   * Выбор действует в окне сразу (часовой пояс — когда сервер его сохранил); `PUT` — в фоне.
+   * Обещание: `true` — сохранено или сохранять некуда (нет клиента настроек), `false` — сервер
+   * отказал (выбор, кроме пояса, действует в окне до перезагрузки). Не отклоняется.
    */
   save(change: UserPreferencesUpdate): Promise<boolean>
   /**
@@ -109,12 +130,15 @@ interface PreferencesContextValue {
   zones: Zones
 }
 
-/** Выбор пользователя в этом окне: поля, которые он менял сам. `language: null` — снять выбор. */
+/**
+ * Выбор пользователя в этом окне: поля, которые он менял сам. `language: null` — снять выбор.
+ * Часового пояса здесь нет: он действует после ответа сервера.
+ */
 function withChange(
   chosen: Partial<UserPreferences>,
   change: UserPreferencesUpdate,
 ): Partial<UserPreferences> {
-  const { language, ...formats } = change
+  const { language, timeZone: _zone, timeZoneOffered: _offered, ...formats } = change
   const next: Partial<UserPreferences> = { ...chosen, ...formats }
   if (language === null) delete next.language
   else if (language !== undefined) next.language = language
@@ -146,6 +170,8 @@ async function storeSaved(
   if (change.timeFormat) changed.timeFormat = saved.timeFormat
   if (change.nextTaskPrompt !== undefined) changed.nextTaskPrompt = saved.nextTaskPrompt
   if (change.nextTaskDays !== undefined) changed.nextTaskDays = saved.nextTaskDays
+  if (change.timeZone !== undefined) changed.timeZone = saved.timeZone
+  if (change.timeZoneOffered !== undefined) changed.timeZoneOffered = saved.timeZoneOffered
   queryClient.setQueriesData<UserPreferences>(
     { queryKey: ['preferences', userId], predicate: (query) => others(query.queryKey) },
     (old) => old && { ...old, ...changed },
@@ -197,11 +223,15 @@ export function FormatProvider({
   const { i18n } = useTranslation()
   const queryClient = useQueryClient()
   const queryKey = useMemo(() => ['preferences', userId, projectId ?? null], [userId, projectId])
-  const { data } = useQuery({
+  const remembered = useMemo(() => rememberedZone(userId), [userId])
+  const { data, isPlaceholderData } = useQuery({
     queryKey,
     queryFn: api ? () => api.get(projectId) : skipToken,
     // Смена проекта не сбрасывает формат на значения по умолчанию, пока идёт новый запрос.
-    placeholderData: keepPreviousData,
+    placeholderData: (before, query) => (query?.queryKey[1] === userId ? before : undefined),
+    // Пояс могли сменить на другом устройстве. Кто его не выбирал, лишних запросов не шлёт.
+    refetchOnWindowFocus: ({ state }) =>
+      (state.data ? state.data.timeZone : remembered) === null ? true : 'always',
     // Формат и язык меняет этот клиент (save), повторно спрашивать сервер незачем; окно следующей
     // задачи перечитывает latestNextTask.
     staleTime: Number.POSITIVE_INFINITY,
@@ -215,7 +245,7 @@ export function FormatProvider({
     choiceNow.current = next
     setChoice(next)
   }, [])
-  // Номер последнего сохранения каждого поля окна следующей задачи и сколько их уже сохранено.
+  // Номер последнего сохранения каждого общего поля и сколько их уже сохранено.
   const saves = useRef(0)
   const lastSave = useRef(new Map<string, number>())
   const stored = useRef(0)
@@ -236,7 +266,7 @@ export function FormatProvider({
         userId,
         chosen: withChange(previous.userId === userId ? previous.chosen : {}, change),
       })
-      const fields = NEXT_TASK_FIELDS.filter((field) => change[field] !== undefined)
+      const fields = SHARED_FIELDS.filter((field) => change[field] !== undefined)
       saves.current += 1
       const id = saves.current
       for (const field of fields) lastSave.current.set(field, id)
@@ -244,13 +274,13 @@ export function FormatProvider({
       // Показывает его тот, кто сохранял (страница «Особисті налаштування», тикет 06).
       return api.update(change, projectId).then(
         async (answer) => {
-          // Окно следующей задачи берём из ответа, только если позже его поля не меняли: ответы
-          // двух PUT могут прийти в обратном порядке. Иначе — то, что уже в кэше.
+          // Общие поля берём из ответа, только если позже их не меняли: ответы двух PUT могут
+          // прийти в обратном порядке. Иначе — то, что уже в кэше.
           const cached = queryClient.getQueryData<UserPreferences>(queryKey)
           const own = fields.filter((field) => lastSave.current.get(field) === id)
           const saved: UserPreferences = {
             ...answer,
-            ...nextTaskOf(cached),
+            ...sharedOf(cached),
             ...Object.fromEntries(own.map((field) => [field, answer[field]])),
           }
           if (own.length > 0) stored.current += 1
@@ -275,7 +305,7 @@ export function FormatProvider({
     const before = stored.current
     const answer = api && (await within(api.get(projectId), LATEST_TIMEOUT_MS))
     // Пока ждали, здесь сохранили своё: ответ мог прочитать настройки до записи.
-    const fresh = answer && stored.current === before ? nextTaskOf(answer) : undefined
+    const fresh = answer && stored.current === before ? sharedOf(answer) : undefined
     if (answer && fresh) {
       // Первое чтение этого проекта не удалось — есть это: его и берём, если сервер замолчит.
       queryClient.setQueryData<UserPreferences>(queryKey, (old) => old ?? answer)
@@ -287,12 +317,44 @@ export function FormatProvider({
     const { userId: chooser, chosen } = choiceNow.current
     return {
       ...NEXT_TASK_DEFAULTS,
-      ...(fresh ?? nextTaskOf(lastRead(queryClient, userId))),
+      ...nextTaskOf(fresh ?? lastRead(queryClient, userId)),
       ...(chooser === userId ? nextTaskOf(chosen) : {}),
     }
   }, [api, userId, projectId, queryClient, queryKey])
 
-  const personal = preferences.timeZone
+  // Пояс из ответа сервера: undefined — ответа ещё нет, null — личный не выбран.
+  const answered = isPlaceholderData ? undefined : data?.timeZone
+  const previous = useRef(answered)
+  useEffect(() => {
+    if (answered === undefined) return
+    rememberZone(userId, answered)
+    const changed = previous.current !== undefined && previous.current !== answered
+    previous.current = answered
+    if (!changed) return
+    // Другие проекты этого человека — с тем же поясом; списки сервер считал по прежнему.
+    queryClient.setQueriesData<UserPreferences>(
+      {
+        queryKey: ['preferences', userId],
+        predicate: ({ state }) =>
+          (state.data as UserPreferences | undefined)?.timeZone !== answered,
+      },
+      (old) => old && { ...old, timeZone: answered },
+    )
+    void queryClient.invalidateQueries({ queryKey: [PROJECT_QUERY_ROOT] })
+  }, [answered, userId, queryClient])
+
+  useEffect(
+    () =>
+      watchRememberedZone(userId, (zone) => {
+        const known = queryClient.getQueryData<UserPreferences>(queryKey)
+        if (known && known.timeZone !== zone) {
+          void queryClient.invalidateQueries({ queryKey: ['preferences', userId] })
+        }
+      }),
+    [userId, queryClient, queryKey],
+  )
+
+  const personal = preferences.timeZone === undefined ? remembered : preferences.timeZone
   const zones = useMemo(() => zonesOf(timeZone, personal), [timeZone, personal])
   const value = useMemo(
     () => ({ preferences, save, latestNextTask, zones }),

@@ -383,9 +383,7 @@ function TaskFormBody({
             onChange={(event) =>
               setStart(
                 'startDate',
-                event.target.checked
-                  ? ''
-                  : wholeStart.current.startDate || todayIn(zones.viewer),
+                event.target.checked ? '' : wholeStart.current.startDate || todayIn(zones.viewer),
               )
             }
           />

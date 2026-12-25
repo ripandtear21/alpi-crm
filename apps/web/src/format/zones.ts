@@ -86,6 +86,19 @@ export function zoneOffset(zone: string, at: Date): string {
   return `GMT${shift > 0 ? '+' : '-'}${text}`
 }
 
+/** Имя пояса для чтения: «America/New York». */
+export const zoneName = (zone: string): string => zone.replaceAll('_', ' ')
+
+/** Имя и сдвиг: «America/New York (GMT-5)». */
+export const zoneTitle = (zone: string, at: Date): string =>
+  `${zoneName(zone)} (${zoneOffset(zone, at)})`
+
+/** Все пояса этого браузера нынешними именами по алфавиту и пояса `extra`; незнакомые — нет. */
+export function allZones(extra: readonly string[]): string[] {
+  const names = [...Intl.supportedValuesOf('timeZone').map(modernTimeZone), 'UTC', ...extra]
+  return [...new Set(names)].filter(isTimeZone).sort()
+}
+
 /** Показывают ли часы проекта и смотрящего в момент `at` разное время. */
 export const clocksDiffer = (zones: Zones, at: Date): boolean =>
   ownClock(zones) && zoneOffset(zones.project, at) !== zoneOffset(zones.viewer, at)

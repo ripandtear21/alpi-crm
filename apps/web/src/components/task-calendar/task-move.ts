@@ -60,6 +60,9 @@ export function coversDay(
   return task.startDate <= date && date <= task.endDate
 }
 
+/** Период после переноса: дни в нём есть всегда. */
+export type MovedTimes = TaskTimes & { startDate: string; endDate: string }
+
 /** Понедельник недели дня `date` (неделя — с понедельника). */
 export function mondayOf(date: string): string {
   const weekday = (new Date(toMs(date)).getUTCDay() + 6) % 7
@@ -74,7 +77,7 @@ export function mondayOf(date: string): string {
  * - в клетку месяца: тот же час, обе даты сдвигаются на одно число дней.
  * Задача без даты получает день, куда её бросили, как задача на этот день.
  */
-export function taskMove(task: DayColumnTask, target: TaskDropTarget): TaskTimes {
+export function taskMove(task: DayColumnTask, target: TaskDropTarget): MovedTimes {
   const from = task.startDate ?? target.date
   const to = task.endDate ?? from
   const span = Math.max(daysBetween(from, to), 0)
