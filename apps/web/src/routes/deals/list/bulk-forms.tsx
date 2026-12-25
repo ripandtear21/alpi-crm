@@ -12,6 +12,10 @@ import { useQuery } from '@tanstack/react-query'
 import { type FormEvent, type ReactNode, useId, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
+  CurrencySelect,
+  useCurrencyChoice,
+} from '../../../components/currencies/currencies-api.tsx'
+import {
   FieldEditor,
   type FieldMember,
   useFieldLocale,
@@ -44,7 +48,7 @@ import { Checkbox } from '../../../ui/checkbox.tsx'
 import { DialogActions } from '../../../ui/dialog.tsx'
 import { Notice, Progress } from '../../../ui/feedback.tsx'
 import { Field, Input, Select, Textarea } from '../../../ui/field.tsx'
-import { DEAL_AMOUNT_INPUT, DEAL_CURRENCIES } from '../deals-api.ts'
+import { DEAL_AMOUNT_INPUT } from '../deals-api.ts'
 import { LossFields, useLossForm } from '../lost-dialog.tsx'
 import { useLostReasonRequired } from '../lost-reason-required.ts'
 import { MomentInput, useMomentField } from '../moment-field.tsx'
@@ -339,6 +343,7 @@ function FieldInputs({ sources, fields, ...form }: WithFields) {
           }
         >
           <FieldEditor
+            projectId={sources.projectId}
             field={field}
             label={name}
             draft={draft}
@@ -363,11 +368,11 @@ function FieldInputs({ sources, fields, ...form }: WithFields) {
   )
 }
 
-export function AmountForm({ sources: _, ...form }: BulkFormProps) {
+export function AmountForm({ sources: { projectId }, ...form }: BulkFormProps) {
   const { t } = useTranslation('lists')
   const { t: tDeals } = useTranslation('deals')
   const [amount, setAmount] = useState('')
-  const [currency, setCurrency] = useState<string>(DEAL_CURRENCIES[0])
+  const [currency, setCurrency] = useCurrencyChoice(projectId)
   const [invalid, setInvalid] = useState(false)
   const read = () => {
     const sum = amount.trim()
@@ -376,7 +381,7 @@ export function AmountForm({ sources: _, ...form }: BulkFormProps) {
     return valid ? { amount: Number(sum.replace(',', '.')), currency } : null
   }
   return (
-    <BulkForm {...form} blocked={amount.trim() === ''} read={read}>
+    <BulkForm {...form} blocked={amount.trim() === '' || currency === ''} read={read}>
       <Field
         label={tDeals('newDeal.amount')}
         hint={t('bulk.amountHint')}
@@ -392,13 +397,11 @@ export function AmountForm({ sources: _, ...form }: BulkFormProps) {
         />
       </Field>
       <Field label={tDeals('newDeal.currency')}>
-        <Select value={currency} onChange={(event) => setCurrency(event.target.value)}>
-          {DEAL_CURRENCIES.map((code) => (
-            <option key={code} value={code}>
-              {code}
-            </option>
-          ))}
-        </Select>
+        <CurrencySelect
+          projectId={projectId}
+          value={currency}
+          onChange={(event) => setCurrency(event.target.value)}
+        />
       </Field>
     </BulkForm>
   )
@@ -677,6 +680,7 @@ function MoveInputs({ sources, fields, ...form }: WithFields) {
           )}
           {fill.inputs}
           <RequiredFieldInputs
+            projectId={sources.projectId}
             fields={editable}
             readOnly={readOnly}
             drafts={drafts}

@@ -1,10 +1,15 @@
 import { randomUUID } from 'node:crypto'
 import type { Database } from '@alpi/db'
-import { discountFits, MAX_LABELS_PER_DEAL, rescaledDiscount } from '@alpi/shared'
+import {
+  type CurrencyCode,
+  discountFits,
+  MAX_LABELS_PER_DEAL,
+  rescaledDiscount,
+} from '@alpi/shared'
 import { type Selectable, sql } from 'kysely'
 import type { ChangeAuthor } from '../change-log/record.ts'
-import { type DealCurrency, dealLabelIds } from '../deals/store.ts'
-import { PRICE_COLUMN } from '../products/products.ts'
+import { dealLabelIds } from '../deals/store.ts'
+import { priceIn } from '../products/products.ts'
 import {
   attachedRow,
   canonical,
@@ -80,8 +85,8 @@ const takesAmount = (survivor: DealRegistryRow, merged: DealRegistryRow) =>
   Number(survivor.amount) === 0 && Number(merged.amount) > 0
 
 /** Валюта оставшейся после слияния. */
-function currencyAfter(survivor: DealRegistryRow, merged: DealRegistryRow): DealCurrency {
-  return (takesAmount(survivor, merged) ? merged.currency : survivor.currency) as DealCurrency
+function currencyAfter(survivor: DealRegistryRow, merged: DealRegistryRow): CurrencyCode {
+  return takesAmount(survivor, merged) ? merged.currency : survivor.currency
 }
 
 // ---- 1. Поля ---------------------------------------------------------------------------------
@@ -278,7 +283,7 @@ const PRODUCTS: MergeRegistryRow = {
       .orderBy('l.id')
       .execute()
     return lines.map((line) => {
-      const price = merged.currency === target ? null : line[PRICE_COLUMN[target]]
+      const price = merged.currency === target ? null : priceIn(line, target)
       return moved('deal_product', {
         itemId: line.id,
         value: {

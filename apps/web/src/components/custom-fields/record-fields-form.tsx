@@ -200,6 +200,7 @@ export function useRecordFieldsForm({
     <>
       {asked.map(input)}
       <RequiredFieldInputs
+        projectId={projectId}
         fields={fields}
         drafts={drafts}
         onDraft={(code, draft) => {

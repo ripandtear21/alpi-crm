@@ -24,9 +24,11 @@ import { taskContextOf } from '../tasks/store.ts'
 import { checkTaskTemplate, createTask, type TaskInput } from '../tasks/tasks.ts'
 import { type BulkInput, dealBulkBase, requirementsText, validateFilter } from './bulk.ts'
 import {
+  currencyUsable,
   type DealFields,
   type DealFill,
   editDeal,
+  inFill,
   LOSS_KEYS,
   type Loss,
   loseDeal,
@@ -197,6 +199,7 @@ export const setDealsField = dealChange<CustomValues>({
 export const setDealsAmount = dealChange<DealFields>({
   keys: ['amount', 'currency'],
   read: (params) => readNeeded(params, ['amount', 'currency']),
+  check: async ({ db }, { currency }) => problemFrom(await currencyUsable(db, currency)),
   change: (ctx, id, fields) => editDeal(ctx, id, fields),
 })
 
@@ -207,13 +210,15 @@ export const setDealsCloseDate = dealChange<DealFields>({
 })
 
 /**
- * Можно ли инициатору поставить организацию и метки из `fill`. Без права смотреть организации любая —
- * как несуществующая. Ответственный проверяется на сделке: себя на сделку очереди ставит каждый.
+ * Можно ли инициатору поставить валюту, организацию и метки из `fill`. Без права смотреть организации
+ * любая — как несуществующая. Ответственный проверяется на сделке: себя на сделку очереди ставит каждый.
  */
 async function fillProblem(
   input: Omit<BulkInput, 'filter' | 'params'>,
-  { fields: { organizationId }, labels = [] }: DealFill,
+  { fields: { currency, organizationId }, labels = [] }: DealFill,
 ): Promise<BulkProblem | null> {
+  const usable = inFill(await currencyUsable(input.db, currency))
+  if (!usable.ok) return problemFrom(usable)
   if (
     organizationId != null &&
     !(

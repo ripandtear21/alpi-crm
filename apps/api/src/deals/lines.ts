@@ -1,5 +1,6 @@
 import type { Database } from '@alpi/db'
 import {
+  type CurrencyCode,
   DISCOUNT_TYPES,
   type DiscountType,
   discountFits,
@@ -20,10 +21,9 @@ import type { InsertObject, UpdateObject } from 'kysely'
 import { sql } from 'kysely'
 import { diffFields, recordChanges } from '../change-log/record.ts'
 import { type Ctx, ok, optionalText, readBody, refuse, UUID } from '../contacts/http.ts'
-import { PRICE_COLUMN, readPrice } from '../products/products.ts'
+import { priceIn, readPrice } from '../products/products.ts'
 import {
   type DealContext,
-  type DealCurrency,
   type DealRow,
   type DealView,
   dealView,
@@ -271,7 +271,7 @@ export function readNewLines(value: unknown): Result<NewLine[]> {
 /** Строки новой сделки одним запросом; отказ называет первую негодную, и не записана ни одна. */
 export async function insertNewLines(
   ctx: DealContext,
-  deal: { id: string; currency: DealCurrency },
+  deal: { id: string; currency: CurrencyCode },
   lines: readonly NewLine[],
 ): Promise<Result<null>> {
   const refused = await insertLines(ctx, deal, lines)
@@ -281,7 +281,7 @@ export async function insertNewLines(
 /** Вставляет строки в порядке `lines`; отказ — null или первая негодная строка. */
 async function insertLines(
   ctx: DealContext,
-  deal: { id: string; currency: DealCurrency },
+  deal: { id: string; currency: CurrencyCode },
   lines: readonly NewLine[],
 ): Promise<{ index: number; refusal: LineRefusal } | null> {
   if (lines.length === 0) return null
@@ -300,7 +300,7 @@ async function insertLines(
     const product = products.get(line.productId)
     if (!product) return { index, refusal: refuse(404, 'PRODUCT_NOT_FOUND') }
     if (product.archived_at !== null) return { index, refusal: refuse(422, 'PRODUCT_ARCHIVED') }
-    const price = line.unitPrice ?? product[PRICE_COLUMN[deal.currency]]
+    const price = line.unitPrice ?? priceIn(product, deal.currency)
     if (price === null) return { index, refusal: refuse(422, 'PRICE_REQUIRED') }
     const checked = line.stored
       ? ok(null)
@@ -332,18 +332,14 @@ export const addLines = (
   ctx: DealContext,
   id: string,
   lines: readonly NewLine[],
-): Promise<Result<DealView>> =>
-  changeLines(ctx, id, (row) =>
-    insertNewLines(ctx, { id: row.id, currency: row.currency as DealCurrency }, lines),
-  )
+): Promise<Result<DealView>> => changeLines(ctx, id, (row) => insertNewLines(ctx, row, lines))
 
 export async function addLine(c: Ctx, ctx: DealContext, id: string): Promise<Result<DealView>> {
   const body = await readBody(c)
   const line = body ? parseNewLine(body) : invalid('')
   if (!line.ok) return line
   return changeLines(ctx, id, async (row) => {
-    const deal = { id: row.id, currency: row.currency as DealCurrency }
-    const refused = await insertLines(ctx, deal, [line.value])
+    const refused = await insertLines(ctx, row, [line.value])
     return refused === null ? ok(null) : refused.refusal
   })
 }

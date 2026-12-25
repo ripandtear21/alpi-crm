@@ -6,9 +6,11 @@ import {
   type IntakeFieldIssueReason,
   MAX_LABELS_PER_DEAL,
   normalizeFieldValue,
+  type ProjectCurrencies,
 } from '@alpi/shared'
 import { sql } from 'kysely'
 import { type ChangeAuthor, recordChanges } from '../change-log/record.ts'
+import { projectCurrencies } from '../currencies/store.ts'
 import { writeDealLabels } from '../deals/labels.ts'
 import { type DealRow, dealLabelIds, reloadDeal, rowChanges } from '../deals/store.ts'
 import { type CustomWrite, changesCustom, customUpdate, finishCustom } from '../fields/values.ts'
@@ -28,7 +30,8 @@ import {
 // организация. Соответствия — те же строки intake_source_field, но с `target`.
 //
 // - Разбор суммы и даты и их проверка — как у пользовательских полей «деньги» и «дата»
-//   (deal-fields.ts, fieldInput). Валюта в значении не названа — выбранная в соответствии.
+//   (deal-fields.ts, fieldInput). Валюта в значении не названа — выбранная в соответствии. Любая из
+//   них — действующая валюта проекта: выбранную с тех пор убрали в архив — сумма не пишется.
 // - Заполняется только пустое, молча: что пришло, видно в самой заявке. Сумма пуста, пока её не
 //   указали и у сделки нет строк товаров. Из двух соответствий на одно поле пишет первое, чьё
 //   значение подошло.
@@ -51,8 +54,12 @@ export interface DealTargetsFill {
 type Read<T> = { ok: true; value: T } | { ok: false; reason: IntakeFieldIssueReason }
 
 /** Проверка значения, как у пользовательского поля типа `type`; пустое — «не тот тип». */
-function checked(type: FieldType, input: unknown): Read<FieldValue> {
-  const result = normalizeFieldValue({ type }, input)
+function checked(
+  type: FieldType,
+  input: unknown,
+  currencies?: ProjectCurrencies,
+): Read<FieldValue> {
+  const result = normalizeFieldValue({ type }, input, currencies ? { currencies } : {})
   if (!result.ok) return { ok: false, reason: result.problem }
   return result.value === null ? { ok: false, reason: 'type' } : { ok: true, value: result.value }
 }
@@ -135,6 +142,11 @@ export async function prepareDealTargets(
 
   const timezone = await projectTimezone(author.db, author.projectId)
   const amountTaken = deal !== null && aimed('amount') && (await hasAmount(author, deal))
+  // Строки списка держатся до конца транзакции: иначе удаление валюты уронило бы запись сделки.
+  const currencies =
+    aimed('amount') && !amountTaken
+      ? await projectCurrencies(author.db, { lock: true })
+      : new Map<string, { archived: boolean }>()
   const directory = aimed('labelIds') ? await labelDirectory(author) : new Map<string, string>()
   const labelIds = new Set(directory.values())
   /** Выбранная метка → соответствие, которое её назвало. */
@@ -147,7 +159,7 @@ export async function prepareDealTargets(
         if (amountTaken || fill.amount !== undefined) break
         const currency = mapping.currency ?? ''
         const input = fieldInput('money', moneyInput(value, currency), { timezone, currency })
-        const money = checked('money', input)
+        const money = checked('money', input, currencies)
         if (money.ok) fill.amount = money.value as FieldMoney
         else refuse(mapping, money.reason)
         break

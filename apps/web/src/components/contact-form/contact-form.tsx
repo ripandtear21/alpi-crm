@@ -465,6 +465,7 @@ export function ContactFormDialog({
           </Field>
         </div>
         <RequiredFieldInputs
+          projectId={projectId}
           fields={required}
           drafts={drafts}
           onDraft={(code, draft) => setEdited((current) => ({ ...current, [code]: draft }))}

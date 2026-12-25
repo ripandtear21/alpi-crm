@@ -8,6 +8,7 @@ import { useQuery } from '@tanstack/react-query'
 import { useNavigate } from '@tanstack/react-router'
 import { type FormEvent, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { useDefaultCurrency } from '../../../components/currencies/currencies-api.tsx'
 import { fieldsQueryKey } from '../../../components/custom-fields/custom-field-groups.tsx'
 import { useCustomFieldsApi } from '../../../components/custom-fields/custom-fields-api.tsx'
 import type { FieldDraft } from '../../../components/custom-fields/field-values.ts'
@@ -271,12 +272,14 @@ export function UpsellDialog({ card, onClose }: { card: DealCardModel; onClose: 
   const [nothingCopied, setNothingCopied] = useState(false)
   const asked =
     withProducts && !nothingCopied ? missing.filter((field) => field.code !== 'products') : missing
+  // Без товаров сделка создаётся в валюте проекта по умолчанию — её ставит сервер.
+  const projectCurrency = useDefaultCurrency(card.projectId)
   const system = useSystemFieldsForm({
     projectId: card.projectId,
     missing: asked,
     records: missingRecords,
     deal: {
-      currency: withProducts ? card.deal.currency : 'EUR',
+      currency: withProducts ? card.deal.currency : projectCurrency,
       primaryContactId: card.deal.primaryContactId,
       organizationId: card.deal.organizationId,
     },
@@ -412,6 +415,7 @@ export function UpsellDialog({ card, onClose }: { card: DealCardModel; onClose: 
             <legend>{t('upsell.required')}</legend>
             {system.inputs}
             <RequiredFieldInputs
+              projectId={card.projectId}
               fields={required}
               readOnly={readOnly}
               drafts={drafts}

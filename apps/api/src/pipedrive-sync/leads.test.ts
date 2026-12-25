@@ -564,6 +564,63 @@ describe('лиды Pipedrive', () => {
     expect(await openIssues(missing)).toEqual([])
   })
 
+  // Тикет crm-build/38: умолчание меняют в настройках, а сумма записанной сделки должна остаться той же.
+  it('лид без валюты: новой сделке — валюта проекта по умолчанию, записанной — прежняя, хотя умолчание сменили', async () => {
+    const id = '0b6e2f7a-3838-4c1d-9a00-000000000038'
+    const setDefault = async (code: string) => {
+      const list = sync.owner.updateTable('project_currency').where('project_id', '=', alpi)
+      await list.set({ is_default: false }).execute()
+      await list.set({ is_default: true }).where('code', '=', code).execute()
+    }
+    const write = async (extra: Record<string, unknown>) => {
+      const [written] = await upsertLead(ctx, lead(id, { person_id: null, ...extra }))
+      const { amount, currency } = await leadDeal(id)
+      return [written?.outcome, Number(amount), currency]
+    }
+    try {
+      await setDefault('USD')
+      expect(await write({})).toEqual(['created', 0, 'USD'])
+      await setDefault('UAH')
+      // Новая версия без суммы и с суммой без валюты.
+      expect(await write({ update_time: T2 })).toEqual(['updated', 0, 'USD'])
+      expect(await write({ update_time: T3, value: { amount: 500 } })).toEqual([
+        'updated',
+        500,
+        'USD',
+      ])
+      // Названная валюта ставится.
+      const named = { amount: 500, currency: 'EUR' }
+      expect(await write({ update_time: T4, value: named })).toEqual(['updated', 500, 'EUR'])
+    } finally {
+      await setDefault('EUR')
+    }
+  })
+
+  it('архивная валюта списка: у нового лида и у новой версии — и сумма, и своё поле в другой валюте', async () => {
+    const id = '0b6e2f7a-3838-4c1d-9a00-000000000039'
+    await sync.owner
+      .insertInto('project_currency')
+      .values(['PHP', 'THB'].map((code) => ({ project_id: alpi, code, archived_at: new Date(T0) })))
+      .execute()
+    const money = (code: string, budget: string) => ({
+      value: { amount: 20, currency: code },
+      [BUDGET_KEY]: 300,
+      [`${BUDGET_KEY}_currency`]: budget,
+    })
+    for (const [outcome, update_time, code, budget] of [
+      ['created', T1, 'PHP', 'THB'],
+      ['updated', T2, 'THB', 'PHP'],
+    ] as const) {
+      const raw = lead(id, { person_id: null, update_time, ...money(code, budget) })
+      expect((await upsertLead(ctx, raw))[0]?.outcome).toBe(outcome)
+      const row = await leadDeal(id)
+      expect([Number(row.amount), row.currency]).toEqual([20, code])
+      expect(Object.values(row.custom as object)).toEqual([{ amount: 300, currency: budget }])
+    }
+    expect(await openIssues(id)).toEqual([])
+    expect(await openIssues(BUDGET_KEY, 'deal_field')).toEqual([])
+  })
+
   it('лид без персоны — сделка без контакта; персону добавили — контакт стоит, убрали — снят (тикет 35)', async () => {
     const id = '0b6e2f7a-6666-4c1d-9a00-000000000006'
     // Прежняя загрузка такой лид не писала, а поднимала проблему.

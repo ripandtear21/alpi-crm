@@ -1,4 +1,5 @@
 import {
+  type CurrencyCode,
   type DealCopyPart,
   type DiscountType,
   IDEMPOTENCY_KEY_HEADER,
@@ -30,8 +31,6 @@ import type { DealWarnings } from '../owner-warning.ts'
 // Всё — в контексте текущего проекта. Отказ — DealCardApiError с кодом и подробностями ответа.
 
 export type DealStatus = 'open' | 'won' | 'lost'
-export type DealCurrency = 'EUR' | 'UAH' | 'USD'
-export const DEAL_CURRENCIES: readonly DealCurrency[] = ['EUR', 'UAH', 'USD']
 
 export interface DealParticipant {
   contactId: string
@@ -72,7 +71,7 @@ export interface DealCard {
   /** Комментарий к проигрышу; у открытой и выигранной — null. */
   lostComment: string | null
   amount: number
-  currency: DealCurrency
+  currency: CurrencyCode
   ownerId: string | null
   /** null — сделка без контакта (тикет crm-deals/20). */
   primaryContactId: string | null
@@ -143,7 +142,7 @@ export interface DealChange {
   title?: string
   /** null — сумма не указана (0 — указанный ноль, тикет crm-fields/11). */
   amount?: number | null
-  currency?: DealCurrency
+  currency?: CurrencyCode
   expectedCloseDate?: string | null
   /** Даты сделки, моменты ISO (тикет crm-deals/28): выигрыша — у выигранной, проигрыша — у проигранной. */
   createdAt?: string

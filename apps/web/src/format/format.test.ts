@@ -141,6 +141,15 @@ describe.each(combos)(
       )
     })
 
+    it('formatMoney: знаков после запятой столько, сколько у валюты (тикет crm-build/38)', () => {
+      const digits = (amount: number, currency: string) =>
+        /[.,](\d+)\D*$/.exec(format.formatMoney(amount, currency))?.[1] ?? ''
+      expect(digits(150.5, 'JPY')).toBe('')
+      expect(digits(1.5, 'KWD')).toBe('500')
+      expect(digits(2, 'KWD')).toBe('')
+      expect(digits(1.5, 'PLN')).toBe('50')
+    })
+
     it('formatNumber: тысячи и дробная часть', () => {
       expect(format.formatNumber(10455.5)).toBe(numbers.number)
       expect(format.formatNumber(1.25, { maximumFractionDigits: 1 })).toMatch(/^1[.,]3$/)

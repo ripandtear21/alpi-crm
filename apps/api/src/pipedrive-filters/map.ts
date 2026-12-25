@@ -660,6 +660,8 @@ class Mapper {
         )
         return byName(this.target.taskTypes, type?.name) ?? missing()
       }
+      case 'currency':
+        return this.target.currencies.find((code) => code === raw) ?? missing()
       case 'enum': {
         const value = target.values?.[String(raw)]
         return value ?? missing()

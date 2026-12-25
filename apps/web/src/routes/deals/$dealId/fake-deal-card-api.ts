@@ -14,6 +14,7 @@ import {
 import { findsContact } from '../../../components/contact-form/fake-contact-search.ts'
 import type { ProjectOwner } from '../../../components/custom-fields/project-members.ts'
 import type { DealFill } from '../../../components/custom-fields/system-fields-form.tsx'
+import { catalogPrice } from '../../../components/deal-products/deal-products.tsx'
 import { type FakeIdempotency, fakeIdempotency } from '../fake-idempotency.ts'
 import {
   type ContactCard,
@@ -499,7 +500,7 @@ export function fakeDealCardApi({
     async addLine(_projectId, id, input) {
       return change(id, 'addLine', (found) => {
         const product = api.catalogue.find((item) => item.id === input.productId)
-        const unitPrice = input.unitPrice ?? product?.prices[found.currency] ?? 0
+        const unitPrice = input.unitPrice ?? (product && catalogPrice(product, found.currency)) ?? 0
         found.products.push({
           id: fakeId(),
           productId: input.productId,

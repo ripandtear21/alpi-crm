@@ -1,7 +1,6 @@
 import {
-  FIELD_MONEY_CURRENCIES,
+  type CurrencyCode,
   type FieldDefinitionSummary,
-  type FieldMoneyCurrency,
   type FieldType,
   type FieldValueContext,
   type FieldValueProblem,
@@ -18,7 +17,8 @@ import {
 
 export interface MoneyDraft {
   amount: string
-  currency: FieldMoneyCurrency
+  /** '' — ещё не выбрана: поле ввода поставит валюту проекта по умолчанию (field-editor.tsx). */
+  currency: CurrencyCode
 }
 
 export interface RangeDraft {
@@ -51,12 +51,12 @@ export function isEmptyFieldValue(value: unknown): boolean {
 /** Черновик из значения записи; пустое значение — пустой черновик. */
 export function initialDraft(type: FieldType, value: unknown): FieldDraft {
   switch (type) {
-    case 'money': {
-      const currency = FIELD_MONEY_CURRENCIES.find((c) => isObject(value) && value.currency === c)
-      return isObject(value) && typeof value.amount === 'number' && currency
-        ? { amount: String(value.amount), currency }
-        : { amount: '', currency: FIELD_MONEY_CURRENCIES[0] }
-    }
+    case 'money':
+      return isObject(value) &&
+        typeof value.amount === 'number' &&
+        typeof value.currency === 'string'
+        ? { amount: String(value.amount), currency: value.currency }
+        : { amount: '', currency: '' }
     case 'date_range':
       return isObject(value) && typeof value.from === 'string' && typeof value.to === 'string'
         ? { from: value.from, to: value.to }

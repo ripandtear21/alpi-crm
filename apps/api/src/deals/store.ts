@@ -1,5 +1,6 @@
 import type { Database } from '@alpi/db'
 import {
+  type CurrencyCode,
   type DiscountType,
   lineTotal,
   type PipelineAccess,
@@ -26,12 +27,6 @@ import { dealAllowed, dealColumns, dealInScope, pipelineInAccess } from './scope
 
 export const DEAL_STATUSES = ['open', 'won', 'lost'] as const
 export type DealStatus = (typeof DEAL_STATUSES)[number]
-
-export const DEAL_CURRENCIES = ['EUR', 'UAH', 'USD'] as const
-export type DealCurrency = (typeof DEAL_CURRENCIES)[number]
-
-/** Валюта новой сделки, если не указана (как в Pipedrive; решено без владельца — подтвердить). */
-export const DEFAULT_CURRENCY: DealCurrency = 'EUR'
 
 /** Роль участника сделки. */
 export const MAX_ROLE_LENGTH = 100
@@ -113,6 +108,8 @@ export type DealsErrorCode =
    * повторить (http/busy-retry.ts).
    */
   | 'RECORDS_BUSY'
+  /** Валюта в архиве (тикет crm-build/38): новой сумме не ставится; у сделок с ней остаётся. */
+  | 'CURRENCY_ARCHIVED'
   /** Метки нет в справочнике проекта (тикет crm-pipedrive-look/42): чужая, удалённая, не uuid. */
   | 'LABEL_NOT_FOUND'
   /** У сделки уже MAX_LABELS_PER_DEAL меток (@alpi/shared): новая не ставится. */
@@ -209,7 +206,8 @@ export interface DealView {
   lostComment: string | null
   /** Сумма с копейками; не меньше нуля. */
   amount: number
-  currency: DealCurrency
+  /** Код из списка валют проекта (currencies/store.ts). */
+  currency: CurrencyCode
   /** Ответственный (`user.id`); null — сделка в общей очереди. */
   ownerId: string | null
   /** Основной контакт; null — сделка без контакта (тикет crm-deals/20). */
@@ -526,7 +524,7 @@ function rowFields(row: DealRow) {
     lostReasonText: row.lost_reason_text,
     lostComment: row.lost_comment,
     amount: Number(row.amount),
-    currency: row.currency as DealCurrency,
+    currency: row.currency,
     ownerId: row.owner_id,
     primaryContactId: row.primary_contact_id,
     organizationId: row.organization_id,

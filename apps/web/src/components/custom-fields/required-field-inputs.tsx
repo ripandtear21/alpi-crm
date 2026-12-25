@@ -12,6 +12,7 @@ import type { RequiredFieldProblem } from './required-fields.ts'
  * есть право их менять.
  */
 export function RequiredFieldInputs({
+  projectId,
   fields,
   readOnly = [],
   drafts,
@@ -23,6 +24,7 @@ export function RequiredFieldInputs({
   optional = false,
   labelOf = (name) => name,
 }: {
+  projectId: string
   fields: readonly FieldDefinitionSummary[]
   readOnly?: readonly FieldDefinitionSummary[]
   drafts: Readonly<Record<string, FieldDraft>>
@@ -57,6 +59,7 @@ export function RequiredFieldInputs({
             }
           >
             <FieldEditor
+              projectId={projectId}
               field={field}
               label={label}
               draft={drafts[field.code] ?? ''}

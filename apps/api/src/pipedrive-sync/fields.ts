@@ -10,9 +10,11 @@ import {
   fieldCodeWithSuffix,
   hasOptions,
   normalizeFieldValue,
+  type ProjectCurrencies,
 } from '@alpi/shared'
 import { type Kysely, type RawBuilder, sql, type Transaction } from 'kysely'
 import type { CONTACT_INFO_KEY } from '../contacts/pipedrive-info.ts'
+import { projectCurrencies } from '../currencies/store.ts'
 import type { PipedriveSyncClient } from '../pipedrive-filters/client.ts'
 import { withSyncProject } from './context.ts'
 import { groupsForNewFields } from './field-groups.ts'
@@ -489,6 +491,7 @@ async function fillWaiting(
 ): Promise<void> {
   const keys = [...opened.keys()]
   const optionLinks = await linkedIds(trx, 'field_option')
+  const currencies = await projectCurrencies(trx, { lock: true, archivedUsable: true })
   const table = sql.table(entity)
   for (const type of UNMAPPED_TYPES[entity]) {
     let last: string | null = ''
@@ -530,7 +533,8 @@ async function fillWaiting(
           const filled = Object.hasOwn(row.custom, code) || row.edited.includes(`custom.${code}`)
           if (!row.merged && !filled) {
             const raw = row.waiting[key]
-            const value = await convert(trx, key, field.type, raw, optionLinks, field.options)
+            const { type: kind, options } = field
+            const value = await convert(trx, key, kind, raw, optionLinks, options, currencies)
             if (value === null) continue
             custom[code] = value
           }
@@ -838,16 +842,17 @@ export function customValueMapper(
       ).map((r) => [r.id, r]),
     ),
     optionLinks: await linkedIds(trx, 'field_option'),
+    currencies: await projectCurrencies(trx, { archivedUsable: true }),
   })
   let links: ReturnType<typeof load> | null = null
   return async (key, raw) => {
     links ??= load()
-    const { fieldLinks, crmFields, optionLinks } = await links
+    const { fieldLinks, crmFields, optionLinks, currencies } = await links
     const crm = pairedField(entity, key, fields, fieldLinks, crmFields)
     if (crm === null || crm === 'purchase') return null
     if (isEmpty(raw)) return { code: crm.code, value: null }
     const options = fields.get(key)?.options ?? []
-    const value = await convert(trx, key, crm.type, raw, optionLinks, options)
+    const value = await convert(trx, key, crm.type, raw, optionLinks, options, currencies)
     return { code: crm.code, value: value ?? undefined }
   }
 }
@@ -860,14 +865,21 @@ export function customValueMapper(
  * поле): по ним узнаются поля брони и пакетов. Проблемы UNMAPPED_FIELD поднимает вызывающий
  * после своей транзакции (`raiseUnmappedFields`). Пользуются тикеты 09 и 11. `unmappedAs` —
  * запись `pipedrive_unmapped`, когда она не `entity` с числовым id записи (лид — тип ссылки
- * `lead` и id-uuid, тикет 17).
+ * `lead` и id-uuid, тикет 17). `currencies` — валюты, которые годятся деньгам, если вызывающий их уже
+ * прочитал (deals.ts, leads.ts); нет — список проекта.
  */
 export async function mapCustomValues(
   trx: Transaction<Database>,
   entity: FieldEntity,
   pdRecord: unknown,
   fields: ReadonlyMap<string, PdField>,
-  unmappedAs?: { entityType: PipedriveEntityType; id: string },
+  {
+    unmappedAs,
+    currencies: known,
+  }: {
+    unmappedAs?: CustomCopy['unmappedAs']
+    currencies?: ProjectCurrencies
+  } = {},
 ): Promise<MappedCustom> {
   const pdId = isObject(pdRecord) ? pdInt(pdRecord.id) : null
   if (pdId === null && !unmappedAs) throw new Error('запись Pipedrive без id')
@@ -890,6 +902,10 @@ export async function mapCustomValues(
   )
   const optionLinks =
     values.length === 0 ? new Map<string, string>() : await linkedIds(trx, 'field_option')
+  const hasMoney = [...crmFields.values()].some((field) => field.type === 'money')
+  const currencies =
+    known ??
+    (hasMoney ? await projectCurrencies(trx, { lock: true, archivedUsable: true }) : new Map())
 
   const custom: Record<string, FieldValue> = {}
   const unmapped: Record<string, unknown> = {}
@@ -904,8 +920,9 @@ export async function mapCustomValues(
       }
       continue
     }
+    const options = fields.get(key)?.options ?? []
     const value = crm
-      ? await convert(trx, key, crm.type, raw, optionLinks, fields.get(key)?.options ?? [])
+      ? await convert(trx, key, crm.type, raw, optionLinks, options, currencies)
       : null
     if (crm && value !== null) {
       custom[crm.code] = value
@@ -931,7 +948,7 @@ export interface CustomCopy {
   projectId: string
   id: string
   entity: FieldEntity
-  unmappedAs?: { entityType: PipedriveEntityType; id: string }
+  unmappedAs?: { entityType: PipedriveEntityType; id: string } | undefined
 }
 
 /**
@@ -960,7 +977,7 @@ export async function fillCustomValues(
     ) as ready
   `.execute(trx)
   if (!rows[0]?.ready) return
-  const mapped = await mapCustomValues(trx, entity, raw, fields, unmappedAs)
+  const mapped = await mapCustomValues(trx, entity, raw, fields, { unmappedAs })
   issues.raise.push(...unmappedFieldIssues(copy.projectId, entity, mapped.unmappedFields))
   await sql`
     update ${sql.table(entity)} set custom = custom || ${JSON.stringify(mapped.custom)}::jsonb
@@ -1004,6 +1021,7 @@ async function convert(
   raw: unknown,
   optionLinks: ReadonlyMap<string, string>,
   order: PdField['options'],
+  currencies: ProjectCurrencies,
 ): Promise<FieldValue | null> {
   if (type === 'single_option') {
     const id = pdInt(raw)
@@ -1031,7 +1049,7 @@ async function convert(
     const id = pdInt(raw)
     return id === null ? null : findLinked(trx, 'user', id)
   }
-  const result = normalizeFieldValue({ type }, candidate(type, raw))
+  const result = normalizeFieldValue({ type }, candidate(type, raw), { currencies })
   return result.ok ? result.value : null
 }
 

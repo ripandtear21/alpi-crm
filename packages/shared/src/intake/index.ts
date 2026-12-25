@@ -109,6 +109,7 @@ export interface IntakeSourceKeys {
  * запроса не той формы, `details.path` — какое поле; PIPELINE_NOT_FOUND — воронки нет в
  * проекте или она в архиве; STAGE_NOT_FOUND — этапа нет в воронке источника или он удалён;
  * FIELD_NOT_FOUND — действующего поля сделки с таким id нет или роль его не видит;
+ * CURRENCY_ARCHIVED — валюта новой суммы в архиве (тикет crm-build/38);
  * INTAKE_SOURCE_FIELDS_CHANGED — соответствия с тех пор изменил другой человек;
  * INTAKE_SOURCE_NAME_TAKEN — название занято другим источником
  * проекта; INTAKE_SOURCE_DISABLED — источник уже отключён; INTAKE_SOURCE_ENABLED — источник
@@ -124,6 +125,7 @@ export type IntakeSourcesErrorCode =
   | 'PIPELINE_NOT_FOUND'
   | 'STAGE_NOT_FOUND'
   | 'FIELD_NOT_FOUND'
+  | 'CURRENCY_ARCHIVED'
   | 'PERMISSION_DENIED'
 
 /**

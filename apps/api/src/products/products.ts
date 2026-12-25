@@ -1,5 +1,6 @@
 import type { Database } from '@alpi/db'
 import {
+  type CurrencyCode,
   MAX_PRODUCT_NAME_LENGTH,
   PRODUCT_CURRENCIES,
   type ProductCurrency,
@@ -8,7 +9,7 @@ import {
   type ProductsErrorCode,
 } from '@alpi/shared'
 import { OpenAPIHono } from '@hono/zod-openapi'
-import { type Kysely, sql, type UpdateObject } from 'kysely'
+import { type Kysely, type Selectable, sql, type UpdateObject } from 'kysely'
 import {
   authorOf,
   type ChangeAuthor,
@@ -58,6 +59,19 @@ export const PRICE_COLUMN = {
   UAH: 'price_uah',
   USD: 'price_usd',
 } as const satisfies Record<ProductCurrency, keyof Database['product']>
+
+/**
+ * Цена товара `product` в валюте сделки; null — цены нет.
+ * shortcut: у валюты сверх трёх начальных цены не бывает, пока цены — столбцы; уйдёт с тикетом
+ * crm-build/39.
+ */
+export function priceIn(
+  product: Pick<Selectable<Database['product']>, (typeof PRICE_COLUMN)[ProductCurrency]>,
+  currency: CurrencyCode,
+): string | null {
+  const known = PRODUCT_CURRENCIES.find((item) => item === currency)
+  return known ? product[PRICE_COLUMN[known]] : null
+}
 
 type Result<T> = Outcome<T, ProductsErrorCode>
 

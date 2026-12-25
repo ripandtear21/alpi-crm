@@ -14,7 +14,7 @@ import {
 import { useQuery } from '@tanstack/react-query'
 import { type ReactNode, useId, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { DEAL_AMOUNT_INPUT, DEAL_CURRENCIES } from '../../routes/deals/deals-api.ts'
+import { DEAL_AMOUNT_INPUT } from '../../routes/deals/deals-api.ts'
 import {
   NewDealParticipants,
   type NewParticipant,
@@ -179,7 +179,7 @@ export function useSystemFieldsForm({
   const [errors, setErrors] = useState<Partial<Record<RequirableSystemField, string | undefined>>>(
     {},
   )
-  const currency = DEAL_CURRENCIES.find((known) => known === deal.currency) ?? DEAL_CURRENCIES[0]
+  const { currency } = deal
 
   const codes = new Set(missing.filter((field) => field.fillable).map((field) => field.code))
   const own = (entity: MissingRecordField['entity']) =>
@@ -340,7 +340,10 @@ export function useSystemFieldsForm({
   const inputs = (
     <>
       {codes.has('amount') && (
-        <Field label={`${label('amount')} (${currency})`} error={errors.amount}>
+        <Field
+          label={currency === '' ? label('amount') : `${label('amount')} (${currency})`}
+          error={errors.amount}
+        >
           <Input
             inputMode="decimal"
             value={amount}

@@ -9,6 +9,10 @@ import {
 import { useQuery } from '@tanstack/react-query'
 import { type ReactNode, useId, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import {
+  CurrencySelect,
+  useCurrencyChoice,
+} from '../../../components/currencies/currencies-api.tsx'
 import { useFieldLocale } from '../../../components/custom-fields/field-editor.tsx'
 import {
   type Choice,
@@ -25,7 +29,7 @@ import { projectQueryKey } from '../../../components/project-switcher/current-pr
 import { Button } from '../../../ui/button.tsx'
 import { Notice } from '../../../ui/feedback.tsx'
 import { Field, Input, Select } from '../../../ui/field.tsx'
-import { DEAL_AMOUNT_INPUT, DEAL_CURRENCIES } from '../deals-api.ts'
+import { DEAL_AMOUNT_INPUT } from '../deals-api.ts'
 import type { BulkSources } from './bulk-forms.tsx'
 
 // Обязательные поля нового этапа в окне массового переноса, кроме своих полей сделки (тикет
@@ -72,7 +76,7 @@ export function useMoveFill({
   const labelsId = useId()
   const dateProblem = useDateProblem()
   const [amount, setAmount] = useState('')
-  const [currency, setCurrency] = useState<string>(DEAL_CURRENCIES[0])
+  const [currency, setCurrency] = useCurrencyChoice(projectId)
   const [closeDate, setCloseDate] = useState('')
   const [organization, setOrganization] = useState<Choice | null>(null)
   const [organizationText, setOrganizationText] = useState('')
@@ -119,7 +123,9 @@ export function useMoveFill({
     const wrong: typeof errors = {}
     const sum = amount.trim()
     if (asked.has('amount') && sum !== '') {
-      if (DEAL_AMOUNT_INPUT.test(sum)) {
+      // Валюты нет, пока список валют проекта не пришёл.
+      if (currency === '') wrong.amount = tFields('problems.currency')
+      else if (DEAL_AMOUNT_INPUT.test(sum)) {
         fill.amount = Number(sum.replace(',', '.'))
         fill.currency = currency
       } else wrong.amount = tDeals('newDeal.amountInvalid')
@@ -156,13 +162,11 @@ export function useMoveFill({
               />
             </Field>
             <Field label={tDeals('newDeal.currency')}>
-              <Select value={currency} onChange={(event) => setCurrency(event.target.value)}>
-                {DEAL_CURRENCIES.map((code) => (
-                  <option key={code} value={code}>
-                    {code}
-                  </option>
-                ))}
-              </Select>
+              <CurrencySelect
+                projectId={projectId}
+                value={currency}
+                onChange={(event) => setCurrency(event.target.value)}
+              />
             </Field>
           </div>
           <p className="ui-field__hint">{t('bulk.requiredAmountProducts')}</p>

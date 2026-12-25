@@ -1471,6 +1471,222 @@ describe('запись', () => {
     expect(await openIssues(1401)).toEqual([])
   })
 
+  // Тикет crm-build/38: валюта — из списка проекта. Списки разные, поэтому служебной ролью.
+  describe('валюты проекта', () => {
+    const MONEY_KEY = `m${'8'.padStart(39, '0')}`
+    const money: PdField = {
+      key: MONEY_KEY,
+      name: 'Бюджет',
+      type: 'monetary',
+      options: [],
+      important: false,
+      pipelines: 'all',
+    }
+    const write = (raw: unknown) =>
+      upsert(raw, { fields: new Map([...ctx.fields, [MONEY_KEY, money]]) })
+    const won = { person_id: 905, status: 'won', won_time: T1, value: 70.5 }
+    const there = { pipeline_id: PIPELINE_FRANCH, stage_id: 21, update_time: T2 }
+    const custom = (currency: string) => ({
+      custom_fields: { [MONEY_KEY]: { value: 12.5, currency } },
+    })
+
+    const list = async (projectId: string) =>
+      Object.fromEntries(
+        (
+          await sync.owner
+            .selectFrom('project_currency')
+            .select(['code', 'archived_at'])
+            .where('project_id', '=', projectId)
+            .execute()
+        ).map(({ code, archived_at }) => [code, archived_at === null ? 'active' : 'archived']),
+      )
+
+    /** Список проекта: действующие `active` и архивные `archived` сверх начальных. */
+    const listed = async (projectId: string, active: string[], archived: string[] = []) => {
+      for (const code of [...active, ...archived]) {
+        await sql`
+          insert into project_currency (project_id, code, position, archived_at)
+          values (${projectId}::uuid, ${code}, 9, ${archived.includes(code) ? new Date() : null})
+        `.execute(sync.owner)
+      }
+    }
+
+    beforeAll(async () => {
+      for (const project of [alpi, franch]) {
+        await syncProjectFields(sync.appDb, project, 'deal', [money], new Set([MONEY_KEY]))
+      }
+      await listed(alpi, ['SEK', 'NOK', 'DKK', 'CZK', 'HUF', 'RON', 'BGN', 'MDL'], ['PHP', 'THB'])
+      await listed(franch, [], ['CZK'])
+    })
+
+    it('архивная валюта списка принимается, незнакомая — UNKNOWN_CURRENCY, а в своём поле — UNMAPPED_FIELD', async () => {
+      const [archived] = await write(
+        deal(1701, { ...won, ...there, currency: 'CZK', ...custom('CZK') }),
+      )
+      expect(archived?.outcome).toBe('created')
+      const row = await dealIn(1701, franch)
+      expect(row).toMatchObject({ amount: '70.50', currency: 'CZK' })
+      expect(Object.values(row.custom as object)).toEqual([{ amount: 12.5, currency: 'CZK' }])
+
+      const [unknown] = await write(deal(1702, { ...won, ...there, currency: 'SEK' }))
+      expect(unknown?.outcome).toBe('blocked')
+      expect(await openIssues(1702)).toEqual([
+        { code: 'UNKNOWN_CURRENCY', project_id: franch, blocking: true },
+      ])
+      const [odd] = await write(deal(1703, { ...won, ...there, currency: 'EUR', ...custom('SEK') }))
+      expect(odd?.outcome).toBe('created')
+      expect((await dealIn(1703, franch)).custom).toEqual({})
+      // Новая сделка чужой валюты в список не вносит.
+      expect(await list(franch)).not.toHaveProperty('SEK')
+    })
+
+    it('архивная валюта без переезда: у новой сделки и у новой версии записанной — и сумма, и своё поле в другой валюте', async () => {
+      const raw = { ...won, currency: 'PHP', ...custom('THB') }
+      const [created] = await write(deal(1720, raw))
+      expect(created?.outcome).toBe('created')
+      await write(deal(1721, { ...won, currency: 'EUR', ...custom('EUR') }))
+      const [updated] = await write(deal(1721, { ...raw, update_time: T2 }))
+      expect(updated?.outcome).toBe('updated')
+      for (const id of [1720, 1721]) {
+        const row = await dealIn(id)
+        expect([row.amount, row.currency]).toEqual(['70.50', 'PHP'])
+        expect(Object.values(row.custom as object)).toEqual([{ amount: 12.5, currency: 'THB' }])
+        expect(await openIssues(id)).toEqual([])
+      }
+      const fieldIssues = await openIssues(MONEY_KEY, 'deal_field')
+      expect(fieldIssues.filter((issue) => issue.project_id === alpi)).toEqual([])
+      expect(await list(alpi)).toMatchObject({ PHP: 'archived', THB: 'archived' })
+    })
+
+    it('значение ждало поля или валюты: архивная валюта дописывается, когда завели поле и когда она появилась в списке', async () => {
+      const late = { ...money, key: `n${'9'.padStart(39, '0')}`, name: 'Аванс' }
+      const fields = new Map([...ctx.fields, [MONEY_KEY, money], [late.key, late]])
+      const raw = deal(1722, {
+        ...won,
+        custom_fields: {
+          [MONEY_KEY]: { value: 12.5, currency: 'TZS' },
+          [late.key]: { value: 3, currency: 'THB' },
+        },
+      })
+      const values = async () => new Set(Object.values((await dealIn(1722)).custom as object))
+      await upsert(raw, { fields })
+      expect(await values()).toEqual(new Set())
+      await syncProjectFields(sync.appDb, alpi, 'deal', [money, late], new Set([late.key]))
+      const advance = { amount: 3, currency: 'THB' }
+      expect(await values()).toEqual(new Set([advance]))
+      await listed(alpi, [], ['TZS'])
+      const [again] = await upsert(raw, { fields })
+      expect(again?.outcome).toBe('unchanged')
+      expect(await values()).toEqual(new Set([advance, { amount: 12.5, currency: 'TZS' }]))
+    })
+
+    it('переезд в проект, где валюты нет: сумма и валюта прежние, валюта встаёт в список архивной', async () => {
+      const raw = { ...won, currency: 'SEK', ...custom('NOK') }
+      await write(deal(1710, raw))
+      const before = await dealIn(1710)
+      expect(before).toMatchObject({ amount: '70.50', currency: 'SEK' })
+      const writes = await write(deal(1710, { ...raw, ...there }))
+      expect(writes.map(({ outcome }) => outcome)).toEqual(['created', 'trashed'])
+      const after = await dealIn(1710, franch)
+      expect(after).toMatchObject({ amount: before.amount, currency: 'SEK', custom: before.custom })
+      expect(Object.values(after.custom as object)).toEqual([{ amount: 12.5, currency: 'NOK' }])
+      expect(await openIssues(1710)).toEqual([])
+      expect(await list(franch)).toMatchObject({
+        SEK: 'archived',
+        NOK: 'archived',
+        EUR: 'active',
+      })
+      // Повтор той же версии ничего не меняет.
+      const [again] = await write(deal(1710, { ...raw, ...there }))
+      expect(again?.outcome).toBe('unchanged')
+      expect(await dealIn(1710, franch)).toEqual(after)
+    })
+
+    it('переезд в проект, где валюта в архиве: сумма и валюта прежние, архив остаётся', async () => {
+      const raw = { ...won, currency: 'CZK', ...custom('CZK') }
+      await write(deal(1711, raw))
+      const before = await dealIn(1711)
+      await write(deal(1711, { ...raw, ...there }))
+      expect(await dealIn(1711, franch)).toMatchObject({
+        amount: before.amount,
+        currency: 'CZK',
+        custom: before.custom,
+      })
+      expect(await list(franch)).toMatchObject({ CZK: 'archived' })
+      // Обратно в ALPI: там валюта действует и остаётся такой.
+      await write(deal(1711, { ...raw, update_time: T3 }))
+      expect(await dealIn(1711)).toMatchObject({ currency: 'CZK', deleted_at: null })
+      expect(await list(alpi)).toMatchObject({ CZK: 'active' })
+    })
+
+    it('переезд, который не записался, список не трогает; валюта, сменённая при переезде, — UNKNOWN_CURRENCY', async () => {
+      await write(deal(1712, { ...won, currency: 'DKK' }))
+      const nowhere = { ...won, ...there, currency: 'DKK', person_id: 950 }
+      const [pending] = await write(deal(1712, nowhere))
+      expect(pending?.outcome).toBe('blocked')
+      expect(await list(franch)).not.toHaveProperty('DKK')
+      expect((await dealIn(1712)).deleted_at).toBeNull()
+
+      const [changed] = await write(deal(1712, { ...won, ...there, currency: 'HUF' }))
+      expect(changed?.outcome).toBe('blocked')
+      expect(await openIssues(1712)).toContainEqual({
+        code: 'UNKNOWN_CURRENCY',
+        project_id: franch,
+        blocking: true,
+      })
+      expect(await list(franch)).not.toHaveProperty('HUF')
+    })
+
+    it('переезд: валюта своего поля сумме не годится, валюта суммы полю — годится; повтор даёт то же', async () => {
+      await write(deal(1713, { ...won, currency: 'RON', ...custom('BGN') }))
+      const [code = ''] = Object.keys((await dealIn(1713)).custom as object)
+      const swapped = { ...won, ...there, currency: 'BGN', ...custom('BGN') }
+      const [blocked] = await write(deal(1713, swapped))
+      expect(blocked?.outcome).toBe('blocked')
+      expect(await openIssues(1713)).toEqual([
+        { code: 'UNKNOWN_CURRENCY', project_id: franch, blocking: true },
+      ])
+      expect((await dealIn(1713)).deleted_at).toBeNull()
+
+      // Проблему поля открыли прежние тесты: здесь важно, что переезд её не поднимает.
+      await sync.owner
+        .updateTable('pipedrive_issue')
+        .set({ resolved_at: sql`now()` })
+        .where('pipedrive_id', '=', MONEY_KEY)
+        .execute()
+      const raw = deal(1713, { ...won, ...there, currency: 'RON', ...custom('RON') })
+      const [moved] = await write(raw)
+      expect(moved?.outcome).toBe('created')
+      const first = await dealIn(1713, franch)
+      expect([first.amount, first.currency]).toEqual(['70.50', 'RON'])
+      expect(first.custom).toEqual({ [code]: { amount: 12.5, currency: 'RON' } })
+      const [again] = await write(raw)
+      expect(again?.outcome).toBe('unchanged')
+      expect(await dealIn(1713, franch)).toEqual(first)
+      expect(await openIssues(1713)).toEqual([])
+      expect(await openIssues(MONEY_KEY, 'deal_field')).toEqual([])
+      const codes = await list(franch)
+      expect(codes).toMatchObject({ RON: 'archived' })
+      expect(codes).not.toHaveProperty('BGN')
+    })
+
+    it('переезд со сменой валюты суммы: прежняя валюта суммы своему полю не годится, и повтор её не дописывает', async () => {
+      await write(deal(1714, { ...won, currency: 'MDL' }))
+      const raw = deal(1714, { ...won, ...there, currency: 'EUR', ...custom('MDL') })
+      for (const outcome of ['created', 'unchanged']) {
+        const [written] = await write(raw)
+        expect(written?.outcome).toBe(outcome)
+        const row = await dealIn(1714, franch)
+        expect([row.amount, row.currency]).toEqual(['70.50', 'EUR'])
+        expect(row.custom).toEqual({})
+      }
+      expect(await openIssues(MONEY_KEY, 'deal_field')).toEqual([
+        { code: 'UNMAPPED_FIELD', project_id: franch, blocking: false },
+      ])
+      expect(await list(franch)).not.toHaveProperty('MDL')
+    })
+  })
+
   it('mergeLinked закрывает проблемы проигравшей и в проекте без её копии', async () => {
     await upsert(deal(1310, { person_id: 905, currency: 'PLN', status: 'won', won_time: T1 }))
     await upsert(deal(1311, { person_id: 905, status: 'won', won_time: T1 }))

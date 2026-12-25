@@ -244,7 +244,21 @@ function useSummary(permissions: RolePermissions | null) {
       case 'task_result.deleted':
       case 'contact_language.created':
       case 'contact_language.deleted':
+      // Тикет crm-build/38: валюты проекта — кодом.
+      case 'currency.deleted':
         return text(entry.details.name)
+      case 'currency.updated': {
+        const changes: string[] = []
+        if ('default' in after) {
+          const [from, to] = [text(before.default), text(after.default)]
+          changes.push(t('summary.currencyDefault', { before: from, after: to }))
+        }
+        if ('archived' in after) {
+          const state = after.archived === true ? t('summary.archived') : t('summary.restored')
+          changes.push(`${text(entry.details.name)}: ${state}`)
+        }
+        return changes.join('; ')
+      }
       case 'task_result.updated':
       case 'contact_language.updated': {
         const names = (side: Record<string, unknown>) =>
@@ -332,6 +346,7 @@ function useSummary(permissions: RolePermissions | null) {
       case 'deal_label.reordered':
       case 'task_result.reordered':
       case 'contact_language.reordered':
+      case 'currency.reordered':
         return t('summary.reordered')
       // Тикет crm-pipedrive-look/02: закрепление заметки — чья заметка.
       case 'note.pinned':

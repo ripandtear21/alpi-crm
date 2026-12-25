@@ -319,6 +319,7 @@
       "LOST_REASON_REQUIRED": "проєкт вимагає причину програшу",
       "LOST_REASON_NOT_FOUND": "причини програшу вже немає",
       "LOST_REASON_ARCHIVED": "причина програшу в архіві",
+      "CURRENCY_ARCHIVED": "валюта в архіві",
       "DEAL_DATE_IN_FUTURE": "дата ще не настала",
       "DEAL_DATE_STATUS_MISMATCH": "стан угоди вже змінився",
       "LABEL_NOT_FOUND": "мітки вже немає",

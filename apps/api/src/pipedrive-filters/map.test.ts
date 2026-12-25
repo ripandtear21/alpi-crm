@@ -309,6 +309,30 @@ describe('фильтры контактов и организаций: усло�
   })
 })
 
+describe('валюта сделки (crm-build/38)', () => {
+  it('код из списка валют проекта переносится, другого нет — «нет варианта»', () => {
+    const exported = pipedriveExport()
+    exported.dictionaries.dealFields = [
+      ...exported.dictionaries.dealFields,
+      { id: 45, key: 'currency', name: 'Валюта', field_type: 'enum', options: [] },
+    ]
+    const map = (code: string) => {
+      const condition = pdCondition('deal', 45, '=', code)
+      const source = readSource({
+        ...exported,
+        filters: [pdFilter(810, 'Валюта', 1, '3', [condition])],
+      })
+      const target = { ...alpiTarget(), currencies: ['EUR', 'PLN'] }
+      return mapFilter(source.filters[0] as PdSource['filters'][number], source, target)
+    }
+    expect(mapped(map('PLN')).filter).toEqual({
+      and: [{ field: 'currency', op: 'eq', value: 'PLN' }],
+    })
+    // Прежние три кода сами по себе не годятся: у проекта свой список.
+    expect(reasons(map('USD'))).toEqual(['no_option'])
+  })
+})
+
 describe('метки сделки (crm-pipedrive-look/44)', () => {
   const LABEL_MEETING = uuid(90)
   const LABEL_HOT = uuid(91)

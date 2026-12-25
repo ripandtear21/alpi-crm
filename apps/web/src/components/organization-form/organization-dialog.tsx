@@ -214,6 +214,7 @@ export function OrganizationDialog({
           <Input value={website} onChange={(e) => setWebsite(e.target.value)} maxLength={500} />
         </Field>
         <RequiredFieldInputs
+          projectId={projectId}
           fields={required}
           drafts={drafts}
           onDraft={onDraft}
@@ -234,6 +235,7 @@ export function OrganizationDialog({
               }
             >
               <FieldEditor
+                projectId={projectId}
                 field={field}
                 label={label}
                 draft={drafts[field.code] ?? ''}

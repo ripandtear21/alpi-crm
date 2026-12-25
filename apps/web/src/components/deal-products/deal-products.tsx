@@ -1,4 +1,5 @@
 import {
+  type CurrencyCode,
   DISCOUNT_TYPES,
   type DiscountType,
   discountFits,
@@ -49,7 +50,7 @@ export interface DealProductsProps {
   productsTotal: number
   /** Сумма сделки. */
   amount: number
-  currency: 'EUR' | 'UAH' | 'USD'
+  currency: CurrencyCode
   canEdit: boolean
   /** Каталог проекта для новой строки; undefined — ещё загружается. */
   catalogue: ProductSummary[] | undefined
@@ -72,6 +73,14 @@ function readNumber(value: string, decimals: number, max: number): number | unde
   const rounded = roundDecimal(number, decimals)
   return rounded <= max ? rounded : undefined
 }
+
+/**
+ * Цена каталога в валюте сделки; null — не указана.
+ * shortcut: у товара цены только в EUR, UAH и USD, у прочих валют цены нет, пока цены не вынесены в
+ * свою таблицу (тикет crm-build/39).
+ */
+export const catalogPrice = ({ prices }: ProductSummary, currency: CurrencyCode): number | null =>
+  (prices as Partial<Record<CurrencyCode, number | null>>)[currency] ?? null
 
 const readPrice = (value: string) => readNumber(value, 2, Number.MAX_VALUE)
 const readPercent = (value: string) => readNumber(value, LINE_PERCENT_DECIMALS, 100)
@@ -529,7 +538,7 @@ function NewLine({
   // Архивный товар в новую строку не ставится (API ответит 422) — его и не предлагаем.
   const active = (catalogue ?? []).filter((product) => product.archivedAt === null)
   const chosen = active.find((product) => product.id === productId)
-  const catalogPrice = chosen?.prices[currency] ?? null
+  const listPrice = chosen ? catalogPrice(chosen, currency) : null
 
   const submit = async (event: FormEvent) => {
     event.preventDefault()
@@ -592,7 +601,7 @@ function NewLine({
             inputMode="decimal"
             aria-invalid={problem === 'unitPrice' || undefined}
             aria-describedby={hintId}
-            placeholder={catalogPrice === null ? '' : String(catalogPrice)}
+            placeholder={listPrice === null ? '' : String(listPrice)}
             value={price}
             onChange={(event) => setPrice(event.target.value)}
           />
@@ -602,7 +611,7 @@ function NewLine({
         </Button>
       </div>
       <p id={hintId} className="deal-products__hint">
-        {chosen && catalogPrice === null
+        {chosen && listPrice === null
           ? t('products.noCatalogPrice', { currency })
           : t('products.priceHint')}
       </p>

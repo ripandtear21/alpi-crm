@@ -16,7 +16,7 @@ import './settings.css'
 
 // Настройки проекта: роли, пользователи, команды, журнал действий, история операций (тикет
 // crm-history/07), воронки, причины проигрыша, метки сделок (тикет crm-pipedrive-look/25), типы
-// задач (тикет crm-tasks/02), списки значений (crm-tasks/19), товары, поля, ключи API, вебхуки и
+// задач (тикет crm-tasks/02), списки значений (crm-tasks/19), валюты (crm-build/38), товары, поля, ключи API, вебхуки и
 // источники регистраций; остальные подразделы придут со своими тикетами.
 // Плитка видна, если пользователь может открыть раздел (тикет crm-pipedrive-look/72): условие — то
 // же право, что проверяет маршрут чтения раздела в apps/api; права — `GET /project/access`.
@@ -189,6 +189,21 @@ export function SettingsPage({
                   aria-describedby={describedBy}
                 >
                   {t('valueLists.title')}
+                </Link>
+              )}
+            />
+          )}
+          {rights.has('project_settings') && (
+            <Tile
+              icon={<CurrenciesIcon />}
+              text={t('index.currencies')}
+              link={(describedBy) => (
+                <Link
+                  to="/p/$code/settings/currencies"
+                  params={{ code }}
+                  aria-describedby={describedBy}
+                >
+                  {t('currencies.title')}
                 </Link>
               )}
             />
@@ -445,6 +460,16 @@ function ValueListsIcon() {
   return (
     <TileIcon>
       <path d="M6 4h7.5M6 8h7.5M6 12h7.5M2.75 4h.01M2.75 8h.01M2.75 12h.01" />
+    </TileIcon>
+  )
+}
+
+/** «Валюти»: монета со знаком евро. */
+function CurrenciesIcon() {
+  return (
+    <TileIcon>
+      <circle cx="8" cy="8" r="6.25" />
+      <path d="M10.5 5.6a3 3 0 1 0 0 4.8M4.75 7.25h4M4.75 8.75h4" />
     </TileIcon>
   )
 }

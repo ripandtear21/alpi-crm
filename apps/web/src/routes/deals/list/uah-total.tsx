@@ -1,6 +1,6 @@
+import type { CurrencyCode } from '@alpi/shared'
 import { useTranslation } from 'react-i18next'
 import { useFormat } from '../../../format/format-provider.tsx'
-import type { DealCurrency } from '../deals-api.ts'
 
 // Итог сделок в гривнах по курсу НБУ (тикет crm-rates/02) — шапка колонки канбана и строка
 // итогов списка сделок: «≈ N ₴», подсказка — суммы по валютам и «курс НБУ на <дата>» (дата — по личным настройкам).
@@ -11,7 +11,7 @@ import type { DealCurrency } from '../deals-api.ts'
 
 export interface UahTotalProps {
   /** Суммы по валютам: только валюты, где сделки есть. */
-  sums: Partial<Record<DealCurrency, number>>
+  sums: Partial<Record<CurrencyCode, number>>
   /** Итог в гривнах по курсу на `rateDate`; нет — курсов нет. */
   totalUah?: number | undefined
   /** Дата курса НБУ (ГГГГ-ММ-ДД); null — курсов нет. */

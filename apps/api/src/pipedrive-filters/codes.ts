@@ -130,6 +130,7 @@ export function readPdRelative(code: unknown): RelativeDate | null {
  * - lost_reason, product, task_type — по названию в справочнике проекта;
  * - link — связь с записью (контакт, организация): записи не переносятся, только «пусто»;
  * - enum — значение из `values` (код Pipedrive → значение CRM);
+ * - currency — тот же код из списка валют проекта, архивная тоже (тикет crm-build/38);
  * - date — момент: дата Pipedrive — полночь в поясе проекта, или относительная дата;
  * - number, text, boolean — как есть;
  * - stage_entered — «увійшов на етап»: этап и время входа;
@@ -144,6 +145,7 @@ export type SystemKind =
   | 'task_type'
   | 'link'
   | 'enum'
+  | 'currency'
   | 'date'
   | 'number'
   | 'text'
@@ -177,7 +179,7 @@ export const PD_SYSTEM_FIELDS: Readonly<Record<PdObject, Readonly<Record<string,
         kind: 'enum',
         values: { open: 'open', won: 'won', lost: 'lost' },
       },
-      currency: { field: 'currency', kind: 'enum', values: { EUR: 'EUR', UAH: 'UAH', USD: 'USD' } },
+      currency: { field: 'currency', kind: 'currency' },
       title: { field: 'title', kind: 'text' },
       value: { field: 'amount', kind: 'number' },
       add_time: { field: 'createdAt', kind: 'date' },

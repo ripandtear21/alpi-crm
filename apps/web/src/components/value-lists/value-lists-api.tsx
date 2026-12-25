@@ -7,11 +7,9 @@ import {
   type ValueListKey,
 } from '@alpi/shared'
 import { useQuery } from '@tanstack/react-query'
-import { type ComponentProps, createContext, type ReactNode, use, useId, useRef } from 'react'
-import { useTranslation } from 'react-i18next'
-import { Button } from '../../ui/button.tsx'
-import { Select } from '../../ui/field.tsx'
+import { type ComponentProps, createContext, type ReactNode, use } from 'react'
 import { useFieldLocale } from '../custom-fields/field-editor.tsx'
+import { type DirectoryOption, DirectorySelect } from '../directory-select/directory-select.tsx'
 import { projectQueryKey } from '../project-switcher/current-project.tsx'
 import { projectHeaders } from '../project-switcher/projects-api.ts'
 
@@ -123,18 +121,13 @@ export function useValueListQuery(projectId: string, list: ValueListKey) {
   })
 }
 
-interface Option {
-  value: string
-  label: string
-}
-
 export interface ValueListView {
   /** Название по коду, и у архивного значения; кода нет в справочнике — сам код. */
   name(code: string): string
   /** Что предложить в записи: действующие значения и её нынешнее `current`, даже архивное. */
-  options(current: string | null): Option[]
+  options(current: string | null): DirectoryOption[]
   /** Все значения, вместе с архивными: отборы. */
-  all: Option[]
+  all: DirectoryOption[]
 }
 
 /**
@@ -145,7 +138,7 @@ export interface ValueListView {
 export function useValueList(projectId: string, list: ValueListKey): ValueListView {
   const locale = useFieldLocale()
   const { data } = useValueListQuery(projectId, list)
-  const option = (value: FieldNames & { code: string }): Option => ({
+  const option = (value: FieldNames & { code: string }): DirectoryOption => ({
     value: value.code,
     label: fieldName(value, locale),
   })
@@ -165,15 +158,11 @@ export function useValueList(projectId: string, list: ValueListKey): ValueListVi
   }
 }
 
-/**
- * Выбор значения для записи, где сейчас стоит `current`. Пока справочника нет, под полем сказано,
- * что он загружается или не загрузился, с повтором: иначе короткий список приняли бы за полный.
- */
+/** Выбор значения для записи, где сейчас стоит `current`. */
 export function ValueListSelect({
   projectId,
   list,
   current,
-  emptyLabel,
   ...props
 }: {
   projectId: string
@@ -181,50 +170,10 @@ export function ValueListSelect({
   current: string | null
   /** Пункт «не выбрано». */
   emptyLabel: string
-} & Omit<ComponentProps<typeof Select>, 'children' | 'ref' | 'aria-describedby'>) {
-  const { t } = useTranslation()
-  const noteId = useId()
-  const select = useRef<HTMLSelectElement>(null)
-  const { data, isError, refetch } = useValueListQuery(projectId, list)
+} & Omit<ComponentProps<typeof DirectorySelect>, 'options' | 'query'>) {
+  const query = useValueListQuery(projectId, list)
   const { options } = useValueList(projectId, list)
-  const loaded = data !== undefined
-  return (
-    <>
-      <Select ref={select} aria-describedby={loaded ? undefined : noteId} {...props}>
-        <option value="">{emptyLabel}</option>
-        {options(current).map(({ value, label }) => (
-          <option key={value} value={value}>
-            {label}
-          </option>
-        ))}
-      </Select>
-      {!loaded && !isError && (
-        <span id={noteId} className="ui-field__hint" role="status">
-          {t('ui.loading')}
-        </span>
-      )}
-      {!loaded && isError && (
-        <span>
-          <span id={noteId} className="ui-field__error" role="alert">
-            {t('valueList.loadFailed')}
-          </span>{' '}
-          <Button
-            variant="quiet"
-            size="sm"
-            // Кнопка исчезает после нажатия. Фокус остаётся у поля: уйди он из ячейки списка, она
-            // сохранилась бы и закрылась (inline-cell.tsx).
-            onMouseDown={(event) => event.preventDefault()}
-            onClick={() => {
-              select.current?.focus()
-              void refetch()
-            }}
-          >
-            {t('valueList.retry')}
-          </Button>
-        </span>
-      )}
-    </>
-  )
+  return <DirectorySelect options={options(current)} query={query} {...props} />
 }
 
 /** Название значения по коду: строки ленты и истории. */

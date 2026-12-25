@@ -2,6 +2,7 @@ import type { Database } from '@alpi/db'
 import {
   BULK_FILL_FIELDS,
   CONTACT_FILL_FIELDS,
+  type CurrencyCode,
   calendarDayProblem,
   can,
   DEAL_COPY_PARTS,
@@ -9,6 +10,7 @@ import {
   hasPhoneOrEmail,
   hasStandalone,
   isCalendarDay,
+  isCurrencyCode,
   MAX_NEW_DEAL_PARTICIPANTS,
   NAMELESS,
   ORGANIZATION_FILL_FIELDS,
@@ -43,6 +45,7 @@ import {
 } from '../contacts/http.ts'
 import { type NewOwner, newOwner } from '../contacts/owner.ts'
 import { contactScopePredicate } from '../contacts/scope.ts'
+import { checkCurrency, defaultCurrency } from '../currencies/store.ts'
 import { emitDealChanges, emitDealCreated } from '../events/deal-events.ts'
 import { CUSTOM_HISTORY_PREFIX, visibleHistoryFields } from '../fields/access.ts'
 import {
@@ -135,11 +138,8 @@ import {
   type StageTarget,
 } from './stage-requirements.ts'
 import {
-  DEAL_CURRENCIES,
   DEAL_STATUSES,
-  DEFAULT_CURRENCY,
   type DealContext,
-  type DealCurrency,
   type DealRow,
   type DealView,
   dealContext,
@@ -229,8 +229,15 @@ function badCloseDate(value: unknown, current: string | null = null): boolean {
   return value !== null && value !== current && !isCalendarDay(value)
 }
 
-function readCurrency(value: unknown): DealCurrency | undefined {
-  return DEAL_CURRENCIES.find((currency) => currency === value)
+/** Можно ли поставить сделке валюту `currency` вместо `current` (currencies/store.ts). */
+export async function currencyUsable(
+  db: DealContext['db'],
+  currency: CurrencyCode | undefined,
+  current?: CurrencyCode,
+): Promise<Result<null>> {
+  const problem = await checkCurrency(db, currency, current)
+  if (problem === 'unknown') return invalid('currency')
+  return problem === 'archived' ? refuse(422, 'CURRENCY_ARCHIVED', { path: 'currency' }) : ok(null)
 }
 
 /** Поля сделки, общие для создания и изменения; отсутствующее поле не меняется. */
@@ -238,7 +245,8 @@ export interface DealFields {
   title?: string
   /** null — сумма не указана: в базе 0, обязательную «Суму» такая сделка не проходит. */
   amount?: number | null
-  currency?: DealCurrency
+  /** Проверен только вид кода: есть ли такая валюта в проекте — currencyUsable. */
+  currency?: CurrencyCode
   organizationId?: string | null
   expectedCloseDate?: string | null
   /** null — в общую очередь. */
@@ -282,9 +290,8 @@ export function readFields(
     fields.amount = amount
   }
   if (body.currency !== undefined) {
-    const currency = readCurrency(body.currency)
-    if (currency === undefined) return invalid('currency')
-    fields.currency = currency
+    if (!isCurrencyCode(body.currency)) return invalid('currency')
+    fields.currency = body.currency
   }
   if (body.organizationId !== undefined) {
     const id = body.organizationId === null ? null : readUuid(body.organizationId)
@@ -422,7 +429,7 @@ function recordRefusal<Code extends string>(
 }
 
 /** Отказ о поле из `fill` называет его вместе с ним: `fill.products.1.discount`. */
-function inFill<T>(result: Result<T>): Result<T> {
+export function inFill<T>(result: Result<T>): Result<T> {
   const path = result.ok ? undefined : result.details?.path
   return result.ok || typeof path !== 'string'
     ? result
@@ -727,7 +734,11 @@ interface NewDeal {
   amount: number
   /** Сумму указали: 0 тогда — заполненная сумма (deal.amount_entered). */
   amountEntered: boolean
-  currency: DealCurrency
+  /**
+   * Нет — валюта проекта по умолчанию. Из тела запроса — уже проверенная (currencyUsable); взятая у
+   * другой сделки вместе с суммой или строками товаров годится и архивная.
+   */
+  currency: CurrencyCode | undefined
   ownerId: string | null
   expectedCloseDate: string | null
   /** Значения пользовательских полей из тела запроса. */
@@ -759,7 +770,8 @@ export interface NewDealRow {
   amount?: number
   /** Сумму указал человек или ключ; по умолчанию — нет. */
   amountEntered?: boolean
-  currency?: DealCurrency
+  /** По умолчанию — валюта проекта по умолчанию. */
+  currency?: CurrencyCode
   expectedCloseDate?: string | null
   /** Колонка `custom` (customInsert); по умолчанию — пусто. */
   custom?: string
@@ -770,7 +782,11 @@ export interface NewDealRow {
  * Отказ базы (удалённый этап) бросается: ручное создание оборачивает её в точку сохранения
  * (guardedWrite) и отвечает кодом. После неё — finishNewDeal.
  */
-export function insertDealRow(author: ChangeAuthor, deal: NewDealRow): Promise<{ id: string }> {
+export async function insertDealRow(
+  author: ChangeAuthor,
+  deal: NewDealRow,
+): Promise<{ id: string }> {
+  const currency = deal.currency ?? (await defaultCurrency(author.db))
   return author.db
     .insertInto('deal')
     .values({
@@ -780,7 +796,7 @@ export function insertDealRow(author: ChangeAuthor, deal: NewDealRow): Promise<{
       stage_id: deal.placement.stageId,
       amount: deal.amount ?? 0,
       amount_entered: deal.amountEntered ?? false,
-      currency: deal.currency ?? DEFAULT_CURRENCY,
+      currency,
       owner_id: deal.ownerId,
       primary_contact_id: deal.contactId,
       organization_id: deal.organizationId ?? null,
@@ -813,6 +829,7 @@ async function insertDeal(
     ? ok(deal.copiedCustom)
     : await prepareCustom(ctx, 'deal', {}, deal.custom)
   if (!custom.ok) return custom
+  const currency = deal.currency ?? (await defaultCurrency(ctx.db))
   const place = await placement(ctx, ctx.viewer.pipelines, deal.pipelineId, deal.stageId)
   if (!place.ok) return place
   if (deal.contactId !== null) {
@@ -858,7 +875,7 @@ async function insertDeal(
       placement: place.value,
       amount: deal.amount,
       amountEntered: deal.amountEntered,
-      currency: deal.currency,
+      currency,
       ownerId,
       contactId: deal.contactId,
       organizationId: deal.organizationId,
@@ -876,7 +893,7 @@ async function insertDeal(
       .where('id', '=', id)
       .execute()
   }
-  const lines = await insertNewLines(ctx, { id, currency: deal.currency }, deal.products ?? [])
+  const lines = await insertNewLines(ctx, { id, currency }, deal.products ?? [])
   if (!lines.ok) return lines
   await insertParticipants(ctx, id, participants)
   await insertDealLabels(ctx, id, labels)
@@ -992,6 +1009,8 @@ async function createDeal(
 
   const insert = () =>
     rollbackOnRefusal(ctx, async () => {
+      const usable = await currencyUsable(ctx.db, fields.value.currency)
+      if (!usable.ok) return usable
       if (labels.length > 0) {
         const locked = await lockLabels(ctx, labels)
         if (!locked.ok) return locked
@@ -1020,7 +1039,7 @@ async function createDeal(
           organizationId: fields.value.organizationId ?? null,
           amount: fields.value.amount ?? 0,
           amountEntered: fields.value.amount != null,
-          currency: fields.value.currency ?? DEFAULT_CURRENCY,
+          currency: fields.value.currency,
           ownerId: fields.value.ownerId === undefined ? ctx.actorId : fields.value.ownerId,
           expectedCloseDate: fields.value.expectedCloseDate ?? null,
           custom: custom ?? {},
@@ -1235,7 +1254,7 @@ async function duplicateDeal(c: Ctx, ctx: DealContext, id: string): Promise<Resu
         organizationId: organization.id,
         amount: Number(source.amount),
         amountEntered: source.amount_entered,
-        currency: source.currency as DealCurrency,
+        currency: source.currency,
         ownerId: owner.ok ? owner.value : ctx.actorId,
         expectedCloseDate: source.expected_close_date,
         custom: {},
@@ -1366,7 +1385,7 @@ async function upsellOf(
         organizationId,
         amount: fill?.fields.amount ?? 0,
         amountEntered: fill?.fields.amount !== undefined,
-        currency: withProducts ? (source.currency as DealCurrency) : DEFAULT_CURRENCY,
+        currency: withProducts ? source.currency : undefined,
         ownerId: fill?.fields.ownerId ?? ctx.actorId,
         expectedCloseDate: fill?.fields.expectedCloseDate ?? null,
         custom: custom ?? {},
@@ -1447,7 +1466,11 @@ async function fieldsSet(
     set.amount = input.amount ?? 0
     set.amount_entered = input.amount !== null
   }
-  if (input.currency !== undefined) set.currency = input.currency
+  if (input.currency !== undefined) {
+    const usable = await currencyUsable(ctx.db, input.currency, row.currency)
+    if (!usable.ok) return usable
+    set.currency = input.currency
+  }
   if (input.expectedCloseDate !== undefined) set.expected_close_date = input.expectedCloseDate
   const problem = dateStatusProblem(row.status, input)
   if (problem) return problem
