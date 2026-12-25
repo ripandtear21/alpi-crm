@@ -577,7 +577,9 @@ describe('передача записей участника', () => {
 
       expect(await got()).toEqual(expected)
       const closed = await owners('deal', won)
-      expect(to.map((id) => closed.filter((owner) => owner === id).length).sort()).toEqual([2, 2, 3])
+      expect(to.map((id) => closed.filter((owner) => owner === id).length).sort()).toEqual([
+        2, 2, 3,
+      ])
       expect(await owners('task', [ofWon, done])).toEqual([closed[0], expected.deals[0]])
     })
 

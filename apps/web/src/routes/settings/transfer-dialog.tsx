@@ -304,6 +304,10 @@ function TransferForm({
             />
             <p className="members__hint" id={`${formId}-closed`}>
               {t('members.transfer.closed.hint')}
+              {/* В общую очередь задачи не уходят. */}
+              {!toQueue && closedKinds.includes('deals') && (
+                <> {t('members.transfer.closed.dealTasks')}</>
+              )}
             </p>
           </>
         )}

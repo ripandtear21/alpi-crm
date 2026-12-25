@@ -347,8 +347,18 @@ describe('экран пользователей', () => {
     })
 
     it.each([
-      ['uk', 'Передати записи: Олена', 'Передати', 'Без позначки вони залишаться за користувачем.'],
-      ['ru', 'Передать записи: Олена', 'Передать', 'Без отметки они останутся за пользователем.'],
+      [
+        'uk',
+        'Передати записи: Олена',
+        'Передати',
+        'Без позначки вони залишаться за користувачем. З нею зміниться лише відповідальний: статус, дати й суми ті самі. Відкриті задачі закритої угоди підуть разом із нею.',
+      ],
+      [
+        'ru',
+        'Передать записи: Олена',
+        'Передать',
+        'Без отметки они останутся за пользователем. С ней сменится только ответственный: статус, даты и суммы те же. Открытые задачи закрытой сделки уйдут вместе с ней.',
+      ],
     ] as const)(
       '%s: с галочкой уходит и закрытое; у неё — число и пояснение',
       async (language, title, send, hint) => {
@@ -358,7 +368,7 @@ describe('экран пользователей', () => {
         const dialog = within(await screen.findByRole('dialog', { name: title }))
         const closed = box(dialog, LABEL[language])
         const note = document.getElementById(closed.getAttribute('aria-describedby') ?? '')
-        expect(note?.textContent).toContain(hint)
+        expect(note?.textContent).toBe(hint)
         fireEvent.click(closed)
         fireEvent.click(box(dialog, 'Власник'))
         fireEvent.click(dialog.getByRole('button', { name: send }))
@@ -381,6 +391,7 @@ describe('экран пользователей', () => {
       fireEvent.click(dialog.getByRole('radio', { name: /^У загальну чергу/ }))
       expect(box(dialog, 'Також закриті угоди: 5').checked).toBe(true)
       expect(dialog.getByText(/^Задача завжди має відповідального/)).toBeTruthy()
+      expect(dialog.queryByText(/Відкриті задачі закритої угоди/)).toBeNull()
       fireEvent.click(dialog.getByRole('button', { name: 'Передати' }))
       await waitFor(() =>
         expect(sent(api)).toEqual({
