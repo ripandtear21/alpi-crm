@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from 'node:util'
 import type { Database } from '@alpi/db'
 import { type Kysely, sql, type Transaction } from 'kysely'
+import { isConcurrencyFailure } from '../../bulk/registry.ts'
 import type { RecordRef } from './engine.ts'
 import type { UndoContext, UndoEntityHandler, UndoInspectRecord, UndoRegistry } from './registry.ts'
 
@@ -17,10 +18,14 @@ import type { UndoContext, UndoEntityHandler, UndoInspectRecord, UndoRegistry } 
 // - между строками пары нет строк самих отменяемых операций по этому полю: иначе отмена вернула
 //   значение, которое было до них, а не то, что оставили они;
 // - значение сейчас — то, что оставили отменяемые операции (или уже прежнее, до них). Разошлось —
-//   его записали мимо истории (синхронизация Pipedrive), и оно остаётся: CHANGED_AFTER.
+//   его записали мимо истории (синхронизация Pipedrive), и оно остаётся: CHANGED_AFTER. Поле, которого
+//   отменяемые операции не меняли (валюта, когда они меняли сумму), при них было таким, каким его
+//   оставила последняя строка истории до них, а нет её — каким его застала первая после.
 //
 // Поле, значение которого прочитать нечем, считается разошедшимся. Отчёт отмены — без индекса по
-// записи, поэтому читается один раз на порцию записей, а не на каждую (action.ts, engine.ts).
+// записи, поэтому читается один раз на порцию записей, а не на каждую (action.ts, engine.ts). Ошибка
+// базы при этом отмену не останавливает ни в предпросмотре, ни в работе: ничего не найдено — всё чужое
+// мешает.
 
 /** id строк истории (`change_log`), которые отменяемым операциям не мешают. */
 export type UndoneRows = ReadonlySet<string>
@@ -69,7 +74,8 @@ interface Claim {
   entityId: string
   field: string
   rowIds: string[]
-  expected: unknown[]
+  /** null — отменяемые операции поля не меняли: каким оно было при них, говорит valuesLeft. */
+  expected: unknown[] | null
   /** Первая строка идущей отмены: значение, каким она его нашла, — «было» этой строки. */
   self: HistoryRow | undefined
 }
@@ -77,10 +83,28 @@ interface Claim {
 const placeOf = (undoId: string, entityId: string, field: string) =>
   `${undoId}/${entityId}/${field}`
 
-/** Строки истории записей `ids`, которые не мешают отмене операций `operationIds`. */
+/** Время вставки строки истории `c` — как в движке отката (engine.ts). */
+const AT = sql.raw('coalesce(c.recorded_at, c.occurred_at)')
+
+/** Строки истории записей `ids`, которые не мешают отмене `operationIds`; `db` — транзакция. */
 export async function undoneRows(db: Kysely<Database>, query: UndoneQuery): Promise<Set<string>> {
+  if (query.ids.length === 0 || query.operationIds.length === 0) return new Set()
+  await sql`savepoint undo_undone`.execute(db)
+  try {
+    const undone = await findUndone(db, query)
+    await sql`release savepoint undo_undone`.execute(db)
+    return undone
+  } catch (error) {
+    if (isConcurrencyFailure(error)) throw error
+    await sql`rollback to savepoint undo_undone`.execute(db)
+    await sql`release savepoint undo_undone`.execute(db)
+    console.error(`откат: операции, отменённые позже (${query.type})`, error)
+    return new Set()
+  }
+}
+
+async function findUndone(db: Kysely<Database>, query: UndoneQuery): Promise<Set<string>> {
   const { type, ids, operationIds, fields, current } = query
-  if (ids.length === 0 || operationIds.length === 0) return new Set()
   const ops = sql`${[...operationIds]}::uuid[]`
   const { rows } = await sql<HistoryRow>`
     select c.id, c.entity_id, c.field, c.before, c.after,
@@ -96,7 +120,7 @@ export async function undoneRows(db: Kysely<Database>, query: UndoneQuery): Prom
     where c.entity_type = ${type} and c.entity_id = any(${[...ids]}::uuid[]) and c.source is null
       and ${fields ? sql`c.field = any(${[...fields]}::text[])` : sql`true`}
       and (o.id = any(${ops}) or o.undone_by is not null or o.kind = 'undo')
-    order by coalesce(c.recorded_at, c.occurred_at), c.id
+    order by ${AT}, c.id
   `.execute(db)
 
   const reverted = await revertedPlaces(
@@ -109,14 +133,24 @@ export async function undoneRows(db: Kysely<Database>, query: UndoneQuery): Prom
   const places = new Map<string, HistoryRow[]>()
   for (const row of rows) {
     const place = `${row.entity_id}/${row.field}`
-    places.set(place, [...(places.get(place) ?? []), row])
+    const history = places.get(place)
+    if (history) history.push(row)
+    else places.set(place, [row])
   }
   const claims = [...places.values()].flatMap((history) => claimOf(history, reverted) ?? [])
+  const untouched = claims.filter(({ expected }) => expected === null)
+  const left = await valuesLeft(db, type, untouched, operationIds)
+  const expectedOf = (claim: Claim) =>
+    claim.expected ?? left.get(`${claim.entityId}/${claim.field}`) ?? []
 
   const values = new Map<string, { field: string; value: unknown }[]>()
-  for (const { entityId, field, expected, self } of claims) {
-    if (self) continue
-    values.set(entityId, [...(values.get(entityId) ?? []), { field, value: expected[0] }])
+  for (const claim of claims) {
+    const [value] = expectedOf(claim)
+    if (claim.self || value === undefined) continue
+    const { entityId, field } = claim
+    const own = values.get(entityId)
+    if (own) own.push({ field, value })
+    else values.set(entityId, [{ field, value }])
   }
   const now: CurrentValues =
     values.size > 0
@@ -124,7 +158,9 @@ export async function undoneRows(db: Kysely<Database>, query: UndoneQuery): Prom
       : new Map()
 
   const undone = new Set<string>()
-  for (const { entityId, field, rowIds, expected, self } of claims) {
+  for (const claim of claims) {
+    const { entityId, field, rowIds, self } = claim
+    const expected = expectedOf(claim)
     const found = self ? self.before : now.get(entityId)?.get(field)
     if (found === undefined || !expected.some((value) => sameValue(field, value, found))) continue
     for (const id of rowIds) undone.add(id)
@@ -162,29 +198,62 @@ function claimOf(history: readonly HistoryRow[], reverted: ReadonlySet<string>):
     if (between.some((row) => row.own)) continue
     for (const row of pair) ignored.add(row)
   }
-  const [first] = ignored.size > 0 ? history.filter((row) => ignored.has(row)) : []
+  const first = history.find((row) => ignored.has(row))
   if (!first) return null
 
-  // Поля, которого отменяемые операции не меняли (созданная запись, второе поле пары), они оставили
-  // таким, каким его застала первая из отменённых операций.
   const own = history.filter((row) => row.own)
   const [firstOwn] = own
   const lastOwn = own.at(-1)
-  const expected: unknown[] = []
-  if (!lastOwn) {
-    if (!first.no_before) expected.push(first.before)
-  } else if (!lastOwn.no_after) {
-    expected.push(lastOwn.after)
-    if (firstOwn && !firstOwn.no_before) expected.push(firstOwn.before)
-  }
-  if (expected.length === 0) return null
+  if (lastOwn?.no_after) return null
+  const before = firstOwn && !firstOwn.no_before ? [firstOwn.before] : []
   return {
     entityId: first.entity_id,
     field: first.field,
     rowIds: [...ignored].map((row) => row.id),
-    expected,
+    expected: lastOwn ? [lastOwn.after, ...before] : null,
     self: history.find((row) => row.self),
   }
+}
+
+/**
+ * Поля, которых отменяемые операции не меняли (второе поле пары, созданная запись): «запись/поле» →
+ * каким оно было при них. Говорит последняя строка истории до первой строки этих операций у записи, от
+ * любого автора; нет её — «было» первой строки после. Значение до самой отменённой операции не годится:
+ * между ними поле могли записать мимо истории, а отменить могли и операцию, которая была раньше.
+ */
+async function valuesLeft(
+  db: Kysely<Database>,
+  type: string,
+  fields: readonly Pick<Claim, 'entityId' | 'field'>[],
+  operationIds: readonly string[],
+): Promise<Map<string, unknown[]>> {
+  if (fields.length === 0) return new Map()
+  const rowsOf = sql`change_log c
+    where c.entity_type = ${type} and c.entity_id = p.entity_id and c.source is null`
+  const { rows } = await sql<{ entity_id: string; field: string; value: unknown }>`
+    select p.entity_id, p.field, v.value
+    from unnest(
+      ${fields.map(({ entityId }) => entityId)}::uuid[], ${fields.map(({ field }) => field)}::text[]
+    ) as p (entity_id, field)
+    cross join lateral (
+      select min(${AT}) as first_at from ${rowsOf}
+        and c.operation_id = any(${[...operationIds]}::uuid[])
+    ) o
+    cross join lateral (
+      select value from (
+        (select 1 as place, c.after as value from ${rowsOf}
+          and c.field = p.field and ${AT} < o.first_at
+          order by ${AT} desc, c.id desc limit 1)
+        union all
+        (select 2, c.before from ${rowsOf}
+          and c.field = p.field and (o.first_at is null or ${AT} >= o.first_at)
+          order by ${AT}, c.id limit 1)
+      ) known
+      order by place limit 1
+    ) v
+    where v.value is not null
+  `.execute(db)
+  return new Map(rows.map((row) => [`${row.entity_id}/${row.field}`, [row.value]]))
 }
 
 function sameValue(field: string, a: unknown, b: unknown): boolean {

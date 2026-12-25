@@ -7,8 +7,7 @@ import type { LeavingEmail } from '../../contacts/match.ts'
 import type { RecordPlan } from '../undo/engine.ts'
 import { contactContext, refused } from '../undo/records.ts'
 import type { UndoFieldState, UndoHandlerPart } from '../undo/registry.ts'
-import { returningFromTrash } from '../undo/returning.ts'
-import { type UndoneRows, undoneRows } from '../undo/undone.ts'
+import { type FoundUndone, returningFromTrash } from '../undo/returning.ts'
 
 // Телефоны и email контакта, которые возвращает отмена изменений ключа API (тикет crm-history/16).
 //
@@ -81,65 +80,61 @@ interface KeyMoves {
   placed: Slots
 }
 
-/**
- * Строки истории телефонов и email контактов `ids`, которые отмене операций `operationIds` не мешают:
- * их операцию саму потом отменили (undone.ts).
- */
-const undoneKeys = (
-  trx: Transaction<Database>,
-  ids: readonly string[],
-  operationIds: readonly string[],
-) =>
-  undoneRows(trx, {
-    type: 'contact',
-    ids,
-    operationIds,
-    fields: KEY_FIELDS,
-    async current() {
-      const keys = await keysOfContacts(trx, ids)
-      return new Map(ids.map((id) => [id, new Map(Object.entries(plainKeys(keys.get(id))))]))
-    },
-  })
+interface KeyRow {
+  id: string
+  entity_id: string
+  field: KeyField
+  before: unknown
+  after: unknown
+  own: boolean
+  /** Строка операции, которую отменили, или самой отмены. */
+  withdrawn: boolean
+}
 
-/**
- * Телефоны и email контактов `ids` по их истории: что операции `operationIds` забрали и поставили.
- * Строки `undone` пропускаются: номер, который убрала и вернула отменённая позже операция, остаётся за
- * `operationIds`. Вызывающий их не нашёл — ищет сама.
- */
-async function keyMoves(
+/** История телефонов и email контактов: из неё movesOf считает, что забрали и поставили операции. */
+interface KeyHistory {
+  rows: KeyRow[]
+  /** Контакты, созданные операциями. */
+  createdIds: string[]
+  /** Телефоны и email созданных контактов сейчас. */
+  current: Awaited<ReturnType<typeof keysOfContacts>>
+}
+
+async function keyHistory(
   trx: Transaction<Database>,
   ids: readonly string[],
   operationIds: readonly string[],
-  undone?: UndoneRows,
-): Promise<KeyMoves> {
-  const moves: KeyMoves = { taken: new Map(), placed: new Map() }
+): Promise<KeyHistory> {
   const ops = sql`${[...operationIds]}::uuid[]`
-  const history = await sql<{
-    id: string
-    entity_id: string
-    field: KeyField
-    before: unknown
-    after: unknown
-    own: boolean
-    in_operation: boolean
-  }>`
-    select id, entity_id, field, before, after, operation_id is not null as in_operation,
-      coalesce(operation_id = any(${ops}), false) as own
-    from change_log
-    where entity_type = 'contact' and entity_id = any(${[...ids]}::uuid[])
-      and field in ('phones', 'emails') and source is null
-    order by entity_id, coalesce(recorded_at, occurred_at), id
+  const { rows } = await sql<KeyRow>`
+    select c.id, c.entity_id, c.field, c.before, c.after,
+      coalesce(c.operation_id = any(${ops}), false) as own,
+      coalesce(o.undone_by is not null or o.kind = 'undo', false) as withdrawn
+    from change_log c
+    left join history_operation o on o.project_id = c.project_id and o.id = c.operation_id
+    where c.entity_type = 'contact' and c.entity_id = any(${[...ids]}::uuid[])
+      and c.field in ('phones', 'emails') and c.source is null
+    order by c.entity_id, coalesce(c.recorded_at, c.occurred_at), c.id
   `.execute(trx)
-  const edited = history.rows.filter((row) => row.in_operation && !row.own)
-  const editedIds = [...new Set(edited.map((row) => row.entity_id))]
-  const skipped = undone ?? (await undoneKeys(trx, editedIds, operationIds))
-  const rows = history.rows.filter((row) => !skipped.has(row.id))
   const created = await sql<{ id: string }>`
     select entity_id as id from history_operation_created
     where entity_type = 'contact' and entity_id = any(${[...ids]}::uuid[])
       and operation_id = any(${ops})
   `.execute(trx)
+  const createdIds = created.rows.map((row) => row.id)
+  return { rows, createdIds, current: await keysOfContacts(trx, createdIds) }
+}
 
+/**
+ * Что операции забрали и поставили. Строки `skipped` пропускаются: номер, который убрала и вернула
+ * отменённая позже операция, остаётся за отменяемыми.
+ */
+function movesOf(
+  { rows: all, createdIds, current }: KeyHistory,
+  skipped: (row: KeyRow) => boolean = () => false,
+): KeyMoves {
+  const moves: KeyMoves = { taken: new Map(), placed: new Map() }
+  const rows = all.filter((row) => !skipped(row))
   /** «Контакт/поле» → телефоны или email, которые сейчас стоят там из-за операций. */
   const placed = new Map<string, Set<string>>()
   // Контакт, созданный операциями: его первые номера — от них. Создание в историю их не пишет: это
@@ -149,8 +144,6 @@ async function keyMoves(
     const place = `${entity_id}/${field}`
     if (!first.has(place)) first.set(place, before)
   }
-  const createdIds = created.rows.map((row) => row.id)
-  const current = await keysOfContacts(trx, createdIds)
   for (const id of createdIds) {
     for (const field of KEY_FIELDS) {
       const place = `${id}/${field}`
@@ -183,13 +176,15 @@ async function keyMoves(
 
 /**
  * У каких контактов сейчас есть телефоны и email `slots`: у живых, у тех, кого отмена операций
- * `operationIds` вернёт из корзины, и у `written` — чьи списки она меняет, даже в корзине.
+ * `operationIds` вернёт из корзины, и у `written` — чьи списки она меняет, даже в корзине. `found` —
+ * отменённые позже строки, уже найденные у контактов порции.
  */
 async function holdersOf(
   trx: Transaction<Database>,
   slots: Iterable<string>,
   operationIds: readonly string[],
   written: ReadonlySet<string>,
+  found: FoundUndone,
 ): Promise<Slots> {
   const keys: Record<KeyField, string[]> = { phones: [], emails: [] }
   for (const slot of slots) {
@@ -207,7 +202,7 @@ async function holdersOf(
     join contact c on c.id = k.contact_id and c.merged_into_id is null
   `.execute(trx)
   const trashed = rows.flatMap((row) => (row.live ? [] : [row.id]))
-  const returning = await returningFromTrash(trx, 'contact', trashed, operationIds)
+  const returning = await returningFromTrash(trx, 'contact', trashed, operationIds, found)
   const holders: Slots = new Map()
   for (const { field, key, id, live } of rows) {
     if (live || returning.has(id) || written.has(id)) add(holders, `${field}:${key}`, id)
@@ -314,11 +309,18 @@ export const CONTACT_KEYS_UNDO_PART: UndoHandlerPart = {
       select distinct entity_id as id from history_operation_record
       where entity_type = 'contact' and operation_id = any(${[...operationIds]}::uuid[])
     `.execute(trx)
-    const { taken, placed } = await keyMoves(
+    const history = await keyHistory(
       trx,
       rows.map((row) => row.id),
       operationIds,
     )
+    // Какие отменённые операции не мешают, здесь ещё неизвестно (undone.ts — уже по группам порции):
+    // группа берётся с запасом — и со строками всех отменённых, и без них. Лишний контакт в группе
+    // решения не меняет, а без нужного номер не вернулся бы.
+    const variants = [movesOf(history)]
+    if (history.rows.some((row) => row.withdrawn && !row.own)) {
+      variants.push(movesOf(history, (row) => row.withdrawn && !row.own))
+    }
     // Общий номер объединяет группы всех, у кого его забрали и кому поставили.
     const groups = new Map<string, Set<string>>()
     const groupOf = (id: string) => {
@@ -326,15 +328,17 @@ export const CONTACT_KEYS_UNDO_PART: UndoHandlerPart = {
       groups.set(id, group)
       return group
     }
-    for (const [slot, givers] of taken) {
-      const [first = '', ...rest] = [...givers, ...(placed.get(slot) ?? [])]
-      const group = groupOf(first)
-      for (const id of rest) {
-        const other = groupOf(id)
-        if (other === group) continue
-        for (const member of other) {
-          group.add(member)
-          groups.set(member, group)
+    for (const { taken, placed } of variants) {
+      for (const [slot, givers] of taken) {
+        const [first = '', ...rest] = [...givers, ...(placed.get(slot) ?? [])]
+        const group = groupOf(first)
+        for (const id of rest) {
+          const other = groupOf(id)
+          if (other === group) continue
+          for (const member of other) {
+            group.add(member)
+            groups.set(member, group)
+          }
         }
       }
     }
@@ -347,14 +351,16 @@ export const CONTACT_KEYS_UNDO_PART: UndoHandlerPart = {
     )
     if (!active) return [...plans]
 
-    const { taken } = await keyMoves(trx, [...drafts.keys()], operationIds, undone)
+    const ids = new Set(drafts.keys())
+    const history = await keyHistory(trx, [...ids], operationIds)
+    const { taken } = movesOf(history, (row) => undone.has(row.id))
     /** Телефон или email → кому он возвращается. */
     const wanted: Slots = new Map()
     for (const [id, { back }] of drafts) {
       for (const slots of back.values()) for (const slot of slots) add(wanted, slot, id)
     }
     const written = new Set([...drafts].flatMap(([id, { back }]) => (back.size > 0 ? [id] : [])))
-    const holders = await holdersOf(trx, taken.keys(), operationIds, written)
+    const holders = await holdersOf(trx, taken.keys(), operationIds, written, { ids, undone })
     /** Контакт → забранные у других телефоны и email, которые сейчас у него. */
     const received = new Map<string, string[]>()
     for (const slot of taken.keys()) {

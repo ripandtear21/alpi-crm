@@ -1961,7 +1961,7 @@ describe('откат изменений ключа API за период', () =>
             ctx,
             ops.map((o) => o.id),
             refs,
-            { lock: false },
+            { lock: false, undone: new Set() },
           )
         })
 

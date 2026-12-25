@@ -533,7 +533,8 @@ describe('файлы задачи', () => {
         if (!access) throw new Error('не участник проекта')
         const ctx = await undoContext(trx, randomUUID(), narrow.id, access)
         const ids = operations.map((operation) => operation.id)
-        return planRecords(trx, UNDO_REGISTRY, ctx, ids, refs, { lock: false })
+        const options = { lock: false, undone: new Set<string>() }
+        return planRecords(trx, UNDO_REGISTRY, ctx, ids, refs, options)
       })
       const planned = new Map(plans.map((plan) => [plan.ref.entityId, plan]))
       expect(refs.map((ref) => planned.get(ref.entityId)?.action.kind)).toEqual(['none', 'trash'])

@@ -104,8 +104,10 @@ interface PortionUnits {
   units: Map<string, RecordRef[]>
   /** Записи этих групп, которые уже в отчёте: группа выполняется целиком на первой из них. */
   done: Set<string>
-  /** Строки истории этих записей, которые отмене не мешают (undone.ts). */
-  undone: UndoneRows
+  /** Записи всех этих групп. */
+  members: readonly RecordRef[]
+  /** Строки их истории, которые отмене не мешают (undone.ts): ищутся перед первой записью порции. */
+  undone?: UndoneRows
 }
 
 /** Действие отката с обработчиками видов записей `registry`. */
@@ -117,30 +119,6 @@ export function undoBulkAction(registry: UndoRegistry): BulkAction {
     const state = portions.get(bulk) ?? portionState(trx, bulk)
     portions.set(bulk, state)
     return state
-  }
-
-  /**
-   * Какие операции отменили позже — одним чтением их отчётов на порцию. Ошибка базы порцию не
-   * останавливает: строки мешают отмене, как правка человека, и записи остаются как есть.
-   */
-  async function undoneIn(
-    trx: Transaction<Database>,
-    bulk: BulkContext,
-    refs: readonly RecordRef[],
-  ): Promise<UndoneRows> {
-    const { ctx, operationIds } = await stateOf(trx, bulk)
-    await sql`savepoint undo_undone`.execute(trx)
-    try {
-      const undone = await undoneEdits(trx, registry, ctx, operationIds, refs)
-      await sql`release savepoint undo_undone`.execute(trx)
-      return undone
-    } catch (error) {
-      if (isConcurrencyFailure(error)) throw error
-      await sql`rollback to savepoint undo_undone`.execute(trx)
-      await sql`release savepoint undo_undone`.execute(trx)
-      console.error(`откат ${ctx.undoId}: операции, отменённые позже`, error)
-      return new Set()
-    }
   }
 
   async function portionState(trx: Transaction<Database>, bulk: BulkContext) {
@@ -177,28 +155,31 @@ export function undoBulkAction(registry: UndoRegistry): BulkAction {
       const refs = ids.map(parseRecordKey).filter((ref) => ref !== null)
       const undoId = undoIdOf(bulk.params)
       const units = await unitsOf(trx, registry, await targetsOf(trx, undoId), refs)
-      const members = new Map([...units.values()].flat().map((ref) => [recordKey(ref), ref]))
-      const done = await reportedKeys(trx, undoId, [...members.values()])
-      await lockPortion(trx, undoId, [...members.values()])
-      // Под блокировками: значения, с которыми сверяются отменённые операции, уже не изменятся.
-      const undone = await undoneIn(trx, bulk, [...members.values()])
-      portionUnits.set(bulk, { units, done, undone })
+      const byKey = new Map([...units.values()].flat().map((ref) => [recordKey(ref), ref]))
+      const members = [...byKey.values()]
+      const done = await reportedKeys(trx, undoId, members)
+      await lockPortion(trx, undoId, members)
+      portionUnits.set(bulk, { units, done, members })
       return new Set(ids)
     },
     async apply(trx, key, bulk) {
       const ref = parseRecordKey(key)
       if (!ref) throw new BulkRecordError('INVALID_RECORD', `запись отката: ${key}`)
       const { ctx, operationIds, allowed } = await stateOf(trx, bulk)
-      const { units, done, undone } = portionUnits.get(bulk) ?? {
+      const portion: PortionUnits = portionUnits.get(bulk) ?? {
         units: new Map(),
         done: new Set(),
-        undone: new Set(),
+        members: [ref],
       }
+      const { units, done, members } = portion
       if (done.has(key)) return
       if (!allowed) {
         await writeItems(trx, ctx.projectId, ctx.undoId, [skipWhole(ref, 'NO_PERMISSION')])
         return
       }
+      // Под блокировками порции: значения, с которыми сверяются отменённые операции, не изменятся.
+      portion.undone ??= await undoneEdits(trx, registry, ctx, operationIds, members)
+      const { undone } = portion
       const unit: RecordRef[] = units.get(key) ?? [ref]
       for (const member of unit) done.add(recordKey(member))
       // Ошибка базы вне точки сохранения группы (отказ чтения в planRecords) — тоже отказ записи в

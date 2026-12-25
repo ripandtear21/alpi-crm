@@ -2,7 +2,8 @@ import { type Database, withProject } from '@alpi/db'
 import { fullPermissions, type UndoPreview } from '@alpi/shared'
 import { sql, type Updateable } from 'kysely'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { failBulkJob } from '../../bulk/runner.ts'
+import { createApp } from '../../app.ts'
+import { type BulkJobMessage, failBulkJob, runBulkJob } from '../../bulk/runner.ts'
 import { DEAL_BULK_REGISTRY } from '../../deals/bulk.ts'
 import { DEAL_CHANGE_REGISTRY } from '../../deals/bulk-change.ts'
 import { TASK_BULK_REGISTRY } from '../../tasks/bulk.ts'
@@ -15,7 +16,10 @@ import {
 import { createApiKey, createRole, type KeyClient } from '../../testing/api-key.ts'
 import { bulkOperations } from '../../testing/bulk.ts'
 import { insertProduct } from '../../testing/products.ts'
+import { UNDO_REGISTRY } from '../bulk-undo/registry.ts'
 import type { UndoProgress, UndoStartedResponse } from '../routes.ts'
+import { HISTORY_UNDO_ACTION, undoBulkAction } from './action.ts'
+import type { UndoEntityHandler, UndoRegistry } from './registry.ts'
 
 // Несколько операций подряд и их отмена в разном порядке (тикет crm-history/17) на настоящем
 // PostgreSQL: операция, которую саму отменили, отмене прежней не мешает, а правка человека, ключа и
@@ -23,8 +27,16 @@ import type { UndoProgress, UndoStartedResponse } from '../routes.ts'
 // у людей: массовые действия и запросы ключа API. Имена и названия — выдуманные.
 
 type Step = readonly [action: string, params: Record<string, unknown>]
-/** Что отменяется: массовая операция (id её задачи) или всё, что сделал ключ. */
-type Target = string | KeyClient
+
+/** Что сделал ключ с `from` по `to`. */
+interface Period {
+  key: KeyClient
+  from: Date
+  to: Date
+}
+
+/** Что отменяется: массовая операция (id её задачи), всё, что сделал ключ, или его период. */
+type Target = string | KeyClient | Period
 
 interface Lines {
   products: { id: string }[]
@@ -272,8 +284,20 @@ describe('отмена нескольких операций', () => {
     if (typeof target === 'string') {
       return send(who, 'POST', `/history/operations/${await ops.operationOf(target)}/${step}`)
     }
-    const to = new Date(Date.now() + 60_000).toISOString()
+    if ('key' in target) {
+      const { key, from, to } = target
+      return send(who, 'POST', `/api-keys/${key.id}/${step}`, { from, to })
+    }
+    const to = new Date(Date.now() + 60_000)
     return send(who, 'POST', `/api-keys/${target.id}/${step}`, { from: since, to })
+  }
+
+  /** Граница между периодами ключа: запросы до неё и после неё — в разных. */
+  async function mark(): Promise<Date> {
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    const now = new Date()
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    return now
   }
 
   /** Отмена до конца, по записи на порцию; предпросмотр обещал ровно то, что сделано. */
@@ -494,6 +518,81 @@ describe('отмена нескольких операций', () => {
     expect(await dealOf(id)).toEqual(left)
   })
 
+  // Сумма и валюта возвращаются парой. А меняла только сумму: какой при ней была валюта, говорит
+  // история до А, а не «было» отменённой операции.
+  it('сумма и валюта: после А валюту записали мимо истории — сумма с чужой валютой не возвращается', async () => {
+    const id = await insertDeal()
+    for (const currency of ['EUR', 'UAH']) await send(human, 'PATCH', `/deals/${id}`, { currency })
+    const a = await bulk([id], ['deals.amount', { amount: 200, currency: 'UAH' }])
+    await setDeal(id, { amount: 200, currency: 'EUR' })
+    const b = await bulk([id], ['deals.amount', { amount: 200, currency: 'USD' }])
+    expect(outcomes(await undo(b), id)).toEqual({ currency: 'reverted' })
+    expect(outcomes(await undo(a), id)).toEqual({ amount: 'CHANGED_AFTER' })
+    expect(await dealOf(id)).toMatchObject({ amount: 200, currency: 'EUR' })
+  })
+
+  it('сумма и валюта: операцию с валютой отменили ещё до А, потом валюту сменил человек — сумма возвращается', async () => {
+    const id = await insertDeal()
+    await undo(await bulk([id], ['deals.amount', { amount: 100, currency: 'EUR' }]))
+    await send(human, 'PATCH', `/deals/${id}`, { currency: 'USD' })
+    const a = await bulk([id], ['deals.amount', { amount: 200, currency: 'USD' }])
+    await undo(await bulk([id], ['deals.amount', { amount: 300, currency: 'EUR' }]))
+    expect(outcomes(await undo(a), id)).toEqual({ amount: 'reverted' })
+    expect(await dealOf(id)).toMatchObject({ amount: 100, currency: 'USD' })
+  })
+
+  it('Б вернула этап, который был до А, а этап А потом записали мимо истории — отмена А его возвращает', async () => {
+    const id = await insertDeal()
+    const a = await bulk([id], ['deals.stage', { stageId: main.stages[1] }])
+    const b = await bulk([id], ['deals.stage', { stageId: main.stages[0] }])
+    await setDeal(id, { stage_id: main.stages[1] })
+    expect(outcomes(await undo(b), id)).toEqual({ stageId: 'reverted' })
+    expect(outcomes(await undo(a), id)).toEqual({ stageId: 'reverted' })
+    expect((await dealOf(id)).stage).toBe(main.stages[0])
+  })
+
+  it('значение сейчас не прочитать из-за ошибки базы — предпросмотр и отмена доходят до конца, Б мешает', async () => {
+    const id = await insertDeal()
+    const a = await bulk([id], ['deals.stage', { stageId: main.stages[1] }])
+    await undo(await bulk([id], ['deals.stage', { stageId: main.stages[2] }]))
+    const deal = UNDO_REGISTRY.get('deal') as UndoEntityHandler
+    const broken: UndoRegistry = new Map([
+      ...UNDO_REGISTRY,
+      [
+        'deal',
+        {
+          ...deal,
+          async current(trx) {
+            await sql`select 1 / 0`.execute(trx)
+            return new Map()
+          },
+        } satisfies UndoEntityHandler,
+      ],
+    ])
+    const actions = new Map([[HISTORY_UNDO_ACTION, undoBulkAction(broken)]])
+    const queued: BulkJobMessage[] = []
+    const enqueue = async (_trx: unknown, message: BulkJobMessage) => {
+      queued.push(message)
+    }
+    const app = createApp({ auth: h.auth, db: h.appDb, undo: broken, bulk: { actions, enqueue } })
+    const url = `/v1/history/operations/${await ops.operationOf(a)}/undo`
+    const call = async <T>(path: string, method: Method = 'POST') => {
+      const res = await admin.call(app, method, path, { project })
+      const text = await res.text()
+      expect(res.status, text).toBeLessThan(300)
+      return JSON.parse(text) as T
+    }
+
+    const { changes: _changes, ...counts } = await call<UndoPreview>(`${url}/preview`)
+    expect(counts.records).toEqual({ reverted: 0, skipped: 1 })
+    const { undoId } = await call<UndoStartedResponse>(url)
+    await runBulkJob(h.appDb, actions, queued[0] as BulkJobMessage)
+    const report = await call<UndoProgress>(`/v1/history/undos/${undoId}`, 'GET')
+
+    expect(report).toMatchObject({ status: 'done', counts })
+    expect(outcomes(report, id)).toEqual({ stageId: 'CHANGED_AFTER' })
+  })
+
   it('Б отменена частично — мешает только в тех сделках, которые не вернулись', async () => {
     const [part, whole] = [await insertDeal(), await insertDeal()]
     // Автор Б меняет только свои сделки; одну у него забрали — его отмена её пропустит.
@@ -612,39 +711,36 @@ describe('отмена нескольких операций', () => {
     expect(rows).toEqual([{ contact_id: kept }])
   })
 
-  it('заметка: текст и корзина; текст, записанный мимо истории, остаётся', async () => {
-    const id = await insertDeal()
-    const notes: string[] = []
-    for (let i = 0; i < 3; i++) {
-      const note = await send<{ id: string }>(admin, 'POST', `/deals/${id}/notes`, {
-        text: 'Від людини',
-      })
-      notes.push(note.id)
-    }
-    const [text = '', trash = '', written = ''] = notes
-    const [a, b] = [await newKey(), await newKey()]
-    for (const note of [text, written]) {
-      await send(a, 'PATCH', `/deals/${id}/notes/${note}`, { text: 'Перший ключ' })
-      await send(b, 'PATCH', `/deals/${id}/notes/${note}`, { text: 'Другий ключ' })
-    }
-    await send(a, 'DELETE', `/deals/${id}/notes/${trash}`)
-    await send(b, 'POST', `/deals/${id}/notes/${trash}/restore`)
-    await undo(b)
+  // Ключ меняет только свои заметки: А и Б — его же запросы за разные периоды.
+  it('заметка: текст и созданная; текст, записанный мимо истории, остаётся', async () => {
+    const url = `/deals/${await insertDeal()}/notes`
+    const key = await newKey()
+    const create = async () =>
+      (await send<{ id: string }>(key, 'POST', url, { text: 'Спочатку' })).id
+    const [text, written] = [await create(), await create()]
+    const from = await mark()
+    for (const id of [text, written]) await send(key, 'PATCH', `${url}/${id}`, { text: 'Перша' })
+    const created = await create()
+    const middle = await mark()
+    for (const id of [text, written]) await send(key, 'PATCH', `${url}/${id}`, { text: 'Друга' })
+    await send(key, 'DELETE', `${url}/${created}`)
+    const b = await undo({ key, from: middle, to: await mark() })
+    expect(b.counts.records).toEqual({ reverted: 3, skipped: 0 })
     await h.owner.updateTable('note').set({ text: 'Імпорт' }).where('id', '=', written).execute()
 
-    const report = await undo(a)
+    const report = await undo({ key, from, to: middle })
 
     expect(outcomes(report, text)).toEqual({ text: 'reverted' })
-    expect(outcomes(report, trash)).toEqual({ deletedAt: 'reverted' })
+    expect(outcomes(report, created)).toEqual({ запись: 'reverted' })
     expect(outcomes(report, written)).toEqual({ text: 'CHANGED_AFTER' })
     const rows = await h.owner
       .selectFrom('note')
       .select(['id', 'text', 'deleted_at'])
-      .where('id', 'in', notes)
+      .where('id', 'in', [text, created, written])
       .execute()
-    const noteOf = (note: string) => rows.find((row) => row.id === note)
-    expect(noteOf(text)?.text).toContain('Від людини')
-    expect(noteOf(trash)?.deleted_at).toBeNull()
+    const noteOf = (id: string) => rows.find((row) => row.id === id)
+    expect(noteOf(text)?.text).toContain('Спочатку')
+    expect(noteOf(created)?.deleted_at).not.toBeNull()
     expect(noteOf(written)?.text).toBe('Імпорт')
   })
 
@@ -664,6 +760,24 @@ describe('отмена нескольких операций', () => {
     expect(outcomes(report, giver)).toEqual({ phones: 'reverted' })
     expect(outcomes(report, taker)).toEqual({ phones: 'reverted' })
     expect([await phonesOf(giver), await phonesOf(taker)]).toEqual([[own], []])
+  })
+
+  it('телефон ключ перенёс к другому контакту, у того его убирала отменённая Б — возвращается прежнему', async () => {
+    // Первым отмена доходит до нового хозяина: без прежнего рядом номер ей не отдать.
+    const [taker = '', giver = ''] = [await insertContact(), await insertContact()].sort()
+    const [own, moved, extra] = ['+380670000181', '+380670000182', '+380670000183']
+    await send(admin, 'PATCH', `/contacts/${giver}`, { phones: [own, moved] })
+    const [a, b] = [await newKey(), await newKey()]
+    await send(a, 'PATCH', `/contacts/${giver}`, { phones: [own] })
+    await send(a, 'PATCH', `/contacts/${taker}`, { phones: [moved] })
+    await send(b, 'PATCH', `/contacts/${taker}`, { phones: [extra] })
+    await undo(b)
+
+    const report = await undo(a)
+
+    expect(outcomes(report, giver)).toEqual({ phones: 'reverted' })
+    expect(outcomes(report, taker)).toEqual({ phones: 'reverted' })
+    expect([await phonesOf(giver), await phonesOf(taker)]).toEqual([[own, moved], []])
   })
 
   // ---- Корзина, созданное, связанное ----------------------------------------------------------

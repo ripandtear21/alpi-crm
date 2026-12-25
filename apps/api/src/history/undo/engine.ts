@@ -536,7 +536,7 @@ async function untouchedPartners(
 /**
  * План по записям `refs` (запись в отчёт и изменения не делаются): одна функция для предпросмотра
  * и отката. `lock` — заблокировать строки записей до конца транзакции (откат); `undone` — строки
- * истории, которые откату не мешают (undone.ts), если вызывающий их уже нашёл.
+ * истории, которые откату не мешают (undone.ts): вызывающий находит их один раз на порцию.
  */
 export async function planRecords(
   trx: Transaction<Database>,
@@ -544,9 +544,8 @@ export async function planRecords(
   ctx: UndoContext,
   operationIds: readonly string[],
   refs: readonly RecordRef[],
-  { lock, undone: found }: { lock: boolean; undone?: UndoneRows },
+  { lock, undone }: { lock: boolean; undone: UndoneRows },
 ): Promise<RecordPlan[]> {
-  const undone = found ?? (await undoneEdits(trx, registry, ctx, operationIds, refs))
   const plans = new Map<string, RecordPlan>()
   const types = [...new Set(refs.map((r) => r.entityType))]
   for (const type of types) {
@@ -651,9 +650,14 @@ async function planGroup(
   // recorded_at пуст — берётся occurred_at.
   const at = (alias: string) => sql.raw(`coalesce(${alias}recorded_at, ${alias}occurred_at)`)
 
+  /** Строки операций, отменённых позже, и их отмен: чужие, но откату не мешают. */
+  const undoneIds = sql`${[...undone]}::uuid[]`
+
   // Поле → значение до изменений операций и «итог уже равен ему»: последнее значение в истории
   // совпадает с ним (поменяли и вернули). Такое поле возвращать не нужно — обработчик его не
-  // получает, в отчёте оно вернувшееся. У связанных полей отсчёт общий — с первой строки операций по
+  // получает, в отчёте оно вернувшееся. Операция, которую саму отменили, итога не меняет: значение
+  // могли вернуть мимо истории, и строки у её отмены тогда нет.
+  // У связанных полей отсчёт общий — с первой строки операций по
   // любому из них: второе поле пары человек мог сменить раньше, чем его тронули операции.
   const groupOf = (field: string) => linked.get(field) ?? field
   const touched = sql`
@@ -686,7 +690,7 @@ async function planGroup(
   const firsts = await sql<{ entity_id: string; field: string } & TargetField>`
     with ${touched}, final as (
       select distinct on (entity_id, field) entity_id, field, after
-      from line where field = any(fields)
+      from line where field = any(fields) and id <> all(${undoneIds})
       order by entity_id, field, recorded desc, own, id desc
     )
     select f.entity_id, f.field, b.before, f.after, b.before is null as unknown,
@@ -703,8 +707,6 @@ async function planGroup(
   // Свои правки — откатываемых операций и самого отката: удаление строки товаров откатом пишет
   // строку `products` в историю сделки раньше, чем доходит очередь самой сделки (ENTITY_ORDER).
   const ownIds = [...operationIds, ctx.undoId]
-  /** Строки операций, отменённых позже, и их отмен: чужие, но откату не мешают. */
-  const undoneIds = sql`${[...undone]}::uuid[]`
 
   // Поле (у связанных полей — их группа) → чужая правка, которую откат затёр бы: последняя строка
   // другой операции или ручной правки не раньше последней строки операций (одна транзакция — одна

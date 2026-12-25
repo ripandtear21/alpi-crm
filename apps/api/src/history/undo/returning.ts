@@ -18,12 +18,25 @@ const trashRows = (type: TrashedType, alias: string, undone: UndoneRows) => sql`
     and ${sql.ref(`${alias}.field`)} = 'deletedAt' and ${sql.ref(`${alias}.source`)} is null
     and ${sql.ref(`${alias}.id`)} <> all(${idList(undone)})`
 
-async function trashed(
+/** Строки, которые отмене не мешают (undone.ts), уже найденные вызывающим у записей `ids`. */
+export interface FoundUndone {
+  ids: ReadonlySet<string>
+  undone: UndoneRows
+}
+
+interface TrashSearch {
+  found?: FoundUndone | undefined
+  /** Ещё одно условие на запись `r`. */
+  also?: (undone: UndoneRows) => RawBuilder<unknown>
+}
+
+/** Какие из записей `ids` последними убрали в корзину операции `operationIds`. */
+export async function trashedByOperations(
   db: Kysely<Database>,
   type: TrashedType,
   ids: readonly string[],
   operationIds: readonly string[],
-  also: (undone: UndoneRows) => RawBuilder<unknown> = () => sql`true`,
+  { found, also }: TrashSearch = {},
 ): Promise<Set<string>> {
   if (ids.length === 0) return new Set()
   const inTrash = await sql<{ id: string; deleted_at: Date }>`
@@ -32,9 +45,9 @@ async function trashed(
   `.execute(db)
   if (inTrash.rows.length === 0) return new Set()
   const trashedIds = inTrash.rows.map((row) => row.id)
-  const undone = await undoneRows(db, {
+  const sought = await undoneRows(db, {
     type,
-    ids: trashedIds,
+    ids: trashedIds.filter((id) => !found?.ids.has(id)),
     operationIds,
     fields: ['deletedAt'],
     async current() {
@@ -46,45 +59,36 @@ async function trashed(
       )
     },
   })
+  const undone = new Set([...(found?.undone ?? []), ...sought])
   const { rows } = await sql<{ id: string }>`
     select r.id from ${sql.table(type)} r
     where r.id = any(${idList(trashedIds)}) and r.deleted_at is not null
       and (
         select c.operation_id from change_log c
         where ${trashRows(type, 'c', undone)} order by ${at('c')} desc, c.id desc limit 1
-      ) = any(${idList(operationIds)}) and ${also(undone)}
+      ) = any(${idList(operationIds)}) and ${also ? also(undone) : sql`true`}
   `.execute(db)
   return new Set(rows.map((row) => row.id))
 }
-
-/** Какие из записей `ids` последними убрали в корзину операции `operationIds`. */
-export const trashedByOperations = (
-  db: Kysely<Database>,
-  type: TrashedType,
-  ids: readonly string[],
-  operationIds: readonly string[],
-) => trashed(db, type, ids, operationIds)
 
 /**
  * Какие из контактов или организаций `ids` отмена операций `operationIds` вернёт из корзины — по
  * тем же правилам, что движок (engine.ts, planGroup): убрали их эти операции, а не создали сами,
  * до операций запись была живой, и чужая правка между ними её в корзину не клала. Возвращаются
  * они раньше сделок, которые на них ссылаются (engine.ts, orderedRecords), а предпросмотр считает
- * их уже возвращёнными.
+ * их уже возвращёнными. `found` — что вызывающий уже нашёл для своей порции.
  */
 export function returningFromTrash(
   db: Kysely<Database>,
   type: 'contact' | 'organization',
   ids: readonly string[],
   operationIds: readonly string[],
+  found?: FoundUndone,
 ): Promise<Set<string>> {
   const ops = idList(operationIds)
-  return trashed(
-    db,
-    type,
-    ids,
-    operationIds,
-    (undone) => sql`not exists (
+  return trashedByOperations(db, type, ids, operationIds, {
+    found,
+    also: (undone) => sql`not exists (
         select 1 from history_operation_created h
         where h.entity_type = ${type} and h.entity_id = r.id and h.operation_id = any(${ops})
       ) and (
@@ -98,5 +102,5 @@ export function returningFromTrash(
         where ${trashRows(type, 'f', undone)} and f.operation_id = any(${ops})
         order by ${at('f')}, f.id limit 1
       )`,
-  )
+  })
 }
