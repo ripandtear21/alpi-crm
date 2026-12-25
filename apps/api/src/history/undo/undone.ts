@@ -46,6 +46,8 @@ export interface UndoneQuery {
   operationIds: readonly string[]
   /** Только эти поля; не названы — все. */
   fields?: readonly string[]
+  /** Поля, которые возвращаются вместе: поле → имя группы (registry.ts, `linked`). */
+  groups?: ReadonlyMap<string, string>
   /** Значения сейчас полей записей; `value` — то, что оставили отменяемые операции. */
   current: (records: readonly UndoInspectRecord[]) => Promise<CurrentValues>
 }
@@ -104,7 +106,7 @@ export async function undoneRows(db: Kysely<Database>, query: UndoneQuery): Prom
 }
 
 async function findUndone(db: Kysely<Database>, query: UndoneQuery): Promise<Set<string>> {
-  const { type, ids, operationIds, fields, current } = query
+  const { type, ids, operationIds, fields, groups, current } = query
   const ops = sql`${[...operationIds]}::uuid[]`
   const { rows } = await sql<HistoryRow>`
     select c.id, c.entity_id, c.field, c.before, c.after,
@@ -139,7 +141,7 @@ async function findUndone(db: Kysely<Database>, query: UndoneQuery): Promise<Set
   }
   const claims = [...places.values()].flatMap((history) => claimOf(history, reverted) ?? [])
   const untouched = claims.filter(({ expected }) => expected === null)
-  const left = await valuesLeft(db, type, untouched, operationIds)
+  const left = await valuesLeft(db, type, untouched, operationIds, groups)
   const expectedOf = (claim: Claim) =>
     claim.expected ?? left.get(`${claim.entityId}/${claim.field}`) ?? []
 
@@ -217,26 +219,39 @@ function claimOf(history: readonly HistoryRow[], reverted: ReadonlySet<string>):
 
 /**
  * Поля, которых отменяемые операции не меняли (второе поле пары, созданная запись): «запись/поле» →
- * каким оно было при них. Говорит последняя строка истории до первой строки этих операций у записи, от
- * любого автора; нет её — «было» первой строки после. Значение до самой отменённой операции не годится:
- * между ними поле могли записать мимо истории, а отменить могли и операцию, которая была раньше.
+ * каким оно было при них. Говорит последняя строка истории до первой строки этих операций, от любого
+ * автора; нет её — «было» первой строки после. Первая строка операций — в той же группе полей
+ * (`groups`), а группы они не меняли — у записи: ключ мог сначала сменить название, потом человек —
+ * валюту, и только потом ключ — сумму. Значение до самой отменённой операции не годится: между ними
+ * поле могли записать мимо истории, а отменить могли и операцию, которая была раньше.
  */
 async function valuesLeft(
   db: Kysely<Database>,
   type: string,
   fields: readonly Pick<Claim, 'entityId' | 'field'>[],
   operationIds: readonly string[],
+  groups: ReadonlyMap<string, string> = new Map(),
 ): Promise<Map<string, unknown[]>> {
   if (fields.length === 0) return new Map()
   const rowsOf = sql`change_log c
     where c.entity_type = ${type} and c.entity_id = p.entity_id and c.source is null`
   const { rows } = await sql<{ entity_id: string; field: string; value: unknown }>`
+    with grp as (
+      select g.field, g.name
+      from unnest(${[...groups.keys()]}::text[], ${[...groups.values()]}::text[]) as g (field, name)
+    )
     select p.entity_id, p.field, v.value
     from unnest(
-      ${fields.map(({ entityId }) => entityId)}::uuid[], ${fields.map(({ field }) => field)}::text[]
-    ) as p (entity_id, field)
+      ${fields.map(({ entityId }) => entityId)}::uuid[], ${fields.map(({ field }) => field)}::text[],
+      ${fields.map(({ field }) => groups.get(field) ?? field)}::text[]
+    ) as p (entity_id, field, name)
     cross join lateral (
-      select min(${AT}) as first_at from ${rowsOf}
+      select coalesce(
+        min(${AT}) filter (where coalesce(g.name, c.field) = p.name), min(${AT})
+      ) as first_at
+      from change_log c
+      left join grp g on g.field = c.field
+      where c.entity_type = ${type} and c.entity_id = p.entity_id and c.source is null
         and c.operation_id = any(${[...operationIds]}::uuid[])
     ) o
     cross join lateral (
@@ -256,10 +271,16 @@ async function valuesLeft(
   return new Map(rows.map((row) => [`${row.entity_id}/${row.field}`, [row.value]]))
 }
 
-function sameValue(field: string, a: unknown, b: unknown): boolean {
+/**
+ * Одно ли это значение поля: у корзины и архива — одно ли состояние, у меток и участников порядок не
+ * важен. У остальных — точно то же, вместе с порядком: у телефонов и email первый — основной.
+ */
+export function sameValue(field: string, a: unknown, b: unknown): boolean {
   if (STATE_FIELDS.includes(field)) return (a === null) === (b === null)
   if (SET_FIELDS.includes(field) && Array.isArray(a) && Array.isArray(b)) {
-    return a.length === b.length && a.every((x) => b.some((y) => isDeepStrictEqual(x, y)))
+    const within = (some: unknown[], all: unknown[]) =>
+      some.every((x) => all.some((y) => isDeepStrictEqual(x, y)))
+    return a.length === b.length && within(a, b) && within(b, a)
   }
   return isDeepStrictEqual(a, b)
 }
@@ -284,6 +305,7 @@ export async function undoneEdits(
       type,
       ids,
       operationIds,
+      groups: new Map([...handler.linked, ...handler.bulkLinked]),
       current: (records) => valuesNow(trx, handler, ctx, operationIds, records),
     })
     for (const id of rows) undone.add(id)

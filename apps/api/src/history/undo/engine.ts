@@ -26,7 +26,7 @@ import type {
 } from './registry.ts'
 import { countItems, type PlannedItem, withoutClosedDeals, writeItems } from './report.ts'
 import { returningFromTrash } from './returning.ts'
-import { STATE_FIELDS, type UndoneRows, undoneEdits } from './undone.ts'
+import { STATE_FIELDS, sameValue, type UndoneRows, undoneEdits } from './undone.ts'
 
 // Движок отката операций истории (тикет crm-history/03; .scratch/crm-history/spec.md, «Как идёт
 // откат», «Права»; ADR 0003, 0006). Получает, что откатить (операцию или ключ и период) и кто
@@ -486,15 +486,19 @@ export const skipWhole = (
 type FieldProblem = Pick<PlannedItem, 'reason'> & Partial<Pick<PlannedItem, 'detail'>>
 
 /** Сверка поля с историей и обработчиком; null — вернуть можно (или уже как было). */
-function fieldProblem(target: TargetField, state: UndoFieldState | undefined): FieldProblem | null {
+function fieldProblem(
+  field: string,
+  target: TargetField,
+  state: UndoFieldState | undefined,
+): FieldProblem | null {
   if (target.unknown || !state) return { reason: 'NOT_UNDOABLE' }
   if (state.unavailable && state.refusal !== undefined) {
     return { reason: 'REFUSED', detail: state.refusal }
   }
   // Уже как было: сделке вернул контакт его собственный возврат из корзины раньше в этом откате.
-  if (isDeepStrictEqual(state.current, target.before)) return null
+  if (sameValue(field, state.current, target.before)) return null
   // Значение записали мимо истории (синхронизация Pipedrive): тоже поздняя правка, автора нет.
-  if (!isDeepStrictEqual(state.current, target.after)) return { reason: 'CHANGED_AFTER' }
+  if (!sameValue(field, state.current, target.after)) return { reason: 'CHANGED_AFTER' }
   if (state.refusal !== undefined && !target.settled) {
     return { reason: 'REFUSED', detail: state.refusal }
   }
@@ -858,7 +862,7 @@ async function planGroup(
     const problems = new Map<string, FieldProblem>()
     for (const [field, target] of fields) {
       if (!inspects(field) || problems.has(groupOf(field))) continue
-      const problem = fieldProblem(target, inspected?.get(field))
+      const problem = fieldProblem(field, target, inspected?.get(field))
       if (problem) problems.set(groupOf(field), problem)
     }
     for (const [field, value] of partners.get(id) ?? []) {

@@ -315,8 +315,9 @@ export const CONTACT_KEYS_UNDO_PART: UndoHandlerPart = {
       operationIds,
     )
     // Какие отменённые операции не мешают, здесь ещё неизвестно (undone.ts — уже по группам порции):
-    // группа берётся с запасом — и со строками всех отменённых, и без них. Лишний контакт в группе
-    // решения не меняет, а без нужного номер не вернулся бы.
+    // группа берётся с запасом — и со строками всех отменённых, и без них. У одного контакта они могут
+    // мешать, а у другого нет, поэтому прежние хозяева и новые берутся из обоих расчётов сразу. Лишний
+    // контакт в группе решения не меняет, а без нужного номер не вернулся бы или пропал.
     const variants = [movesOf(history)]
     if (history.rows.some((row) => row.withdrawn && !row.own)) {
       variants.push(movesOf(history, (row) => row.withdrawn && !row.own))
@@ -328,17 +329,18 @@ export const CONTACT_KEYS_UNDO_PART: UndoHandlerPart = {
       groups.set(id, group)
       return group
     }
-    for (const { taken, placed } of variants) {
-      for (const [slot, givers] of taken) {
-        const [first = '', ...rest] = [...givers, ...(placed.get(slot) ?? [])]
-        const group = groupOf(first)
-        for (const id of rest) {
-          const other = groupOf(id)
-          if (other === group) continue
-          for (const member of other) {
-            group.add(member)
-            groups.set(member, group)
-          }
+    for (const slot of new Set(variants.flatMap(({ taken }) => [...taken.keys()]))) {
+      const [first = '', ...rest] = variants.flatMap(({ taken, placed }) => [
+        ...(taken.get(slot) ?? []),
+        ...(placed.get(slot) ?? []),
+      ])
+      const group = groupOf(first)
+      for (const id of rest) {
+        const other = groupOf(id)
+        if (other === group) continue
+        for (const member of other) {
+          group.add(member)
+          groups.set(member, group)
         }
       }
     }

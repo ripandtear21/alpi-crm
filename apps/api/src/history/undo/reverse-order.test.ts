@@ -4,6 +4,7 @@ import { sql, type Updateable } from 'kysely'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { createApp } from '../../app.ts'
 import { type BulkJobMessage, failBulkJob, runBulkJob } from '../../bulk/runner.ts'
+import { phoneRow } from '../../contacts/phones.ts'
 import { DEAL_BULK_REGISTRY } from '../../deals/bulk.ts'
 import { DEAL_CHANGE_REGISTRY } from '../../deals/bulk-change.ts'
 import { TASK_BULK_REGISTRY } from '../../tasks/bulk.ts'
@@ -541,6 +542,18 @@ describe('отмена нескольких операций', () => {
     expect(await dealOf(id)).toMatchObject({ amount: 100, currency: 'USD' })
   })
 
+  it('сумма и валюта: ключ сменил название, человек — валюту, ключ — сумму — сумма возвращается', async () => {
+    const id = await insertDeal()
+    const { title } = await dealOf(id)
+    const key = await newKey()
+    await send(key, 'PATCH', `/deals/${id}`, { title: 'Від ключа' })
+    await send(human, 'PATCH', `/deals/${id}`, { currency: 'EUR' })
+    await send(key, 'PATCH', `/deals/${id}`, { amount: 200 })
+    await undo(await bulk([id], ['deals.amount', { amount: 300, currency: 'USD' }]))
+    expect(outcomes(await undo(key), id)).toEqual({ title: 'reverted', amount: 'reverted' })
+    expect(await dealOf(id)).toMatchObject({ title, amount: 100, currency: 'EUR' })
+  })
+
   it('Б вернула этап, который был до А, а этап А потом записали мимо истории — отмена А его возвращает', async () => {
     const id = await insertDeal()
     const a = await bulk([id], ['deals.stage', { stageId: main.stages[1] }])
@@ -778,6 +791,50 @@ describe('отмена нескольких операций', () => {
     expect(outcomes(report, giver)).toEqual({ phones: 'reverted' })
     expect(outcomes(report, taker)).toEqual({ phones: 'reverted' })
     expect([await phonesOf(giver), await phonesOf(taker)]).toEqual([[own, moved], []])
+  })
+
+  it('телефон: у прежнего хозяина строки Б мешают, у нового нет — номер не пропадает', async () => {
+    const [giver, taker] = [await insertContact(), await insertContact()]
+    const [own, moved] = ['+380670000191', '+380670000192']
+    const [extra, imported] = ['+380670000193', '+380670000194']
+    await send(admin, 'PATCH', `/contacts/${giver}`, { phones: [own] })
+    const [a, b, last] = [await newKey(), await newKey(), await newKey()]
+    await send(a, 'PATCH', `/contacts/${giver}`, { phones: [own, moved] })
+    await send(b, 'PATCH', `/contacts/${giver}`, { phones: [own] })
+    await undo(b)
+    await send(a, 'PATCH', `/contacts/${giver}`, { phones: [own] })
+    await send(a, 'PATCH', `/contacts/${taker}`, { phones: [moved] })
+    await send(last, 'PATCH', `/contacts/${taker}`, { phones: [extra] })
+    await undo(last)
+    // Номер мимо истории: у прежнего хозяина значение уже не то, что оставила А, и строки Б мешают.
+    await h.owner
+      .insertInto('contact_phone')
+      .values({ project_id: project, contact_id: giver, ...phoneRow(imported) })
+      .execute()
+
+    const report = await undo(a)
+
+    expect(outcomes(report, giver)).toMatchObject({ phones: 'CHANGED_AFTER' })
+    expect(outcomes(report, taker)).toEqual({ phones: 'CONTACT_KEY_NOT_RETURNED' })
+    expect([await phonesOf(giver), await phonesOf(taker)]).toEqual([[own, imported], [moved]])
+  })
+
+  it('телефоны: основной сменили мимо истории — номера те же, но список остаётся', async () => {
+    const id = await insertContact()
+    const [first, second] = ['+380670000201', '+380670000202']
+    const key = await newKey()
+    await send(key, 'PATCH', `/contacts/${id}`, { phones: [first, second] })
+    const primary = (phone: string, is_primary: boolean) =>
+      h.owner
+        .updateTable('contact_phone')
+        .set({ is_primary })
+        .where('contact_id', '=', id)
+        .where('phone', '=', phone)
+        .execute()
+    await primary(first, false)
+    await primary(second, true)
+    expect(outcomes(await undo(key), id)).toEqual({ phones: 'CHANGED_AFTER' })
+    expect(await phonesOf(id)).toEqual([first, second])
   })
 
   // ---- Корзина, созданное, связанное ----------------------------------------------------------
