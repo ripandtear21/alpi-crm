@@ -738,14 +738,23 @@ describe('правка в ячейке списка контактов', () => {
       const input = within(await row()).getByRole('textbox', { name: 'Телефон' })
       expect(within(await row()).queryByRole('status')).toBeNull()
       fireEvent.change(input, { target: { value: '067 123' } })
-      expect((await within(await row()).findByRole('status')).textContent).toBe(
-        'Схоже, номер неповний.',
-      )
+      const hint = await within(await row()).findByRole('status')
+      expect(hint.textContent).toBe('Схоже, номер неповний.')
+      expect(input.getAttribute('aria-describedby')).toBe(hint.id)
       fireEvent.keyDown(input, { key: 'Enter' })
       await waitFor(async () =>
         expect(within(await row()).getByRole('link', { name: '067 123' })).toBeTruthy(),
       )
       expect(sent).toEqual([{ phones: ['067 123', '+380501112233'] }])
+    })
+
+    it('Enter сразу после набора: номер записан, «неповний» — под ним; полный номер подсказку убирает', async () => {
+      const { sent } = await renderEditable()
+      await savePhone('067 123')
+      expect(within(await row()).getByRole('status').textContent).toBe('Схоже, номер неповний.')
+      expect(sent).toHaveLength(1)
+
+      await savePhone('050 999 88 77')
       expect(within(await row()).queryByRole('status')).toBeNull()
     })
 

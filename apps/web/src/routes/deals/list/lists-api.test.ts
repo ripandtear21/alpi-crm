@@ -50,7 +50,7 @@ describe('правка из ячейки списка сделок: запрос
   })
 
   // Тикет crm-deals/33.
-  it('телефон контакта: ответ — у кого ещё есть новый основной номер, о других номерах молчит', async () => {
+  it('телефон контакта: ответ — новый основной номер и у кого он ещё есть, о других номерах молчит', async () => {
     const match = (phone: string) => ({
       phone,
       contacts: [{ id: 'c2', firstName: 'Павло', lastName: null }],
@@ -64,9 +64,11 @@ describe('правка из ячейки списка сделок: запрос
     }
     const update = (answer: object, change: RelatedCellChange) =>
       recorder({ phones: [], emails: [] }, answer).api.updateRelated('p1', 'contact', 'c1', change)
-    expect(await update(saved, { phone: '+380503333333' })).toEqual(match('+380503333333'))
+    const phone = '+380503333333'
+    expect(await update(saved, { phone })).toEqual({ phone, match: match(phone) })
     const other = { ...saved, phoneMatches: [match('+380672222222')] }
-    expect(await update(other, { phone: '+380503333333' })).toBeNull()
+    expect(await update(other, { phone })).toEqual({ phone, match: null })
+    expect(await update({ ...saved, phones: [] }, { phone: null })).toBeNull()
     expect(await update(saved, { email: 'work@example.test' })).toBeNull()
   })
 

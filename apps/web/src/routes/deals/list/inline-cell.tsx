@@ -3,6 +3,7 @@ import {
   type FieldDefinitionSummary,
   fieldGroupAccess,
   fieldName,
+  isPhoneIncomplete,
   type PipelineSummary,
   type ProjectAccess,
   type RequiredFieldsMissing,
@@ -14,6 +15,7 @@ import {
   type MouseEvent,
   type ReactNode,
   useEffect,
+  useId,
   useRef,
   useState,
 } from 'react'
@@ -23,8 +25,8 @@ import {
   type ContactInput,
   ContactsApiError,
   type OrganizationInput,
-  type PhoneMatch,
-  primaryPhoneMatch,
+  type SavedPhone,
+  savedPrimaryPhone,
 } from '../../../components/contact-form/contacts-api.ts'
 import { visibleInPipeline } from '../../../components/custom-fields/custom-field-groups.tsx'
 import {
@@ -55,6 +57,7 @@ import { useContactsApi } from '../../../components/organization-form/contacts-a
 import {
   PhoneIncompleteHint,
   PhoneMatchText,
+  useIncompleteText,
 } from '../../../components/phone-field/phone-field.tsx'
 import { projectQueryKey } from '../../../components/project-switcher/current-project.tsx'
 import { ValueListSelect } from '../../../components/value-lists/value-lists-api.tsx'
@@ -285,37 +288,79 @@ const textInput =
   )
 
 /** Телефон контакта в ячейке (тикет crm-deals/33): под полем — «Схоже, номер неповний», как в форме. */
-const phoneInput = (label: string): CellEditor['input'] => {
-  const input = textInput(label, 'tel')
-  return (draft, set) => (
+function PhoneInput({
+  label,
+  value,
+  onChange,
+}: {
+  label: string
+  value: string
+  onChange: (value: string) => void
+}) {
+  const hint = useIncompleteText(value)
+  const hintId = useId()
+  return (
     <span className="list-cell__phone">
-      {input(draft, set)}
-      <PhoneIncompleteHint value={asText(draft)} />
+      <Input
+        size="sm"
+        type="tel"
+        aria-label={label}
+        aria-describedby={hint === null ? undefined : hintId}
+        value={value}
+        onChange={(event) => onChange(event.target.value)}
+      />
+      {hint !== null && (
+        <span id={hintId} role="status" className="ui-field__hint">
+          {hint}
+        </span>
+      )}
     </span>
   )
 }
 
-/** Ответ сервера на правку телефона в ячейке: чей номер и у кого он ещё есть. */
-interface PhoneNote {
-  contactId: string
-  match: PhoneMatch | null
+const phoneInput =
+  (label: string): CellEditor['input'] =>
+  (draft, set) => <PhoneInput label={label} value={asText(draft)} onChange={set} />
+
+/** Телефон, записанный в ячейке: чей он и у кого ещё есть. */
+type PhoneNote = SavedPhone & { contactId: string }
+
+/** Номер контакта `contactId` записали заново: прежнее «такой номер уже есть у него» неверно. */
+function withoutHolder(note: PhoneNote, contactId: string): PhoneNote {
+  if (!note.match) return note
+  const contacts = note.match.contacts.filter((contact) => contact.id !== contactId)
+  const nobody = contacts.length === 0 && note.match.outOfScope === null
+  return { ...note, match: nobody ? null : { ...note.match, contacts } }
 }
 
 /**
- * У кого ещё есть телефон, записанный в ячейке (тикет crm-deals/33), — по id строки списка.
- * Показан, пока в строке те же контакт и номер: у сделки могли сменить контакт.
+ * Подсказки о телефоне, записанном в ячейке (тикет crm-deals/33), — по id строки списка: похож на
+ * неполный и у кого он ещё есть. Показаны, пока в строке те же контакт и номер: у сделки могли
+ * сменить контакт.
  */
 function usePhoneNotes() {
-  const [saved, setSaved] = useState<Record<string, PhoneNote>>({})
+  const [notes, setNotes] = useState<Record<string, PhoneNote>>({})
   return {
-    keep: (rowId: string, contactId: string, match: PhoneMatch | null) =>
-      setSaved((current) => ({ ...current, [rowId]: { contactId, match } })),
+    /** `saved` null — телефонов у контакта не осталось. */
+    keep: (rowId: string, contactId: string, saved: SavedPhone | null) =>
+      setNotes((current) => {
+        const others = Object.entries(current).flatMap(([id, note]) =>
+          id === rowId ? [] : [[id, withoutHolder(note, contactId)] as const],
+        )
+        return {
+          ...Object.fromEntries(others),
+          ...(saved ? { [rowId]: { ...saved, contactId } } : {}),
+        }
+      }),
     note: (rowId: string, contactId: string | null, phone: string | null | undefined) => {
-      const last = saved[rowId]
-      if (!last?.match || last.contactId !== contactId || last.match.phone !== phone) return null
+      const last = notes[rowId]
+      if (!last || last.contactId !== contactId || last.phone !== phone) return null
+      if (!last.match && !isPhoneIncomplete(last.phone)) return null
       return (
         <div className="list-cell__note">
-          <PhoneMatchText match={last.match} />
+          {/* Enter раньше паузы в наборе подсказку в поле не покажет: здесь её видно всегда. */}
+          <PhoneIncompleteHint value={last.phone} />
+          {last.match && <PhoneMatchText match={last.match} />}
         </div>
       )
     },
@@ -753,10 +798,10 @@ export function useDealInlineEdit({
         initial: RELATED_VALUE[key]?.(row) ?? '',
         input: key === PHONE_COLUMN ? phoneInput(label) : textInput(label, relatedInput.type),
         save: async (draft) => {
-          const match = await api.updateRelated(projectId, relatedInput.record, id, {
+          const phone = await api.updateRelated(projectId, relatedInput.record, id, {
             [relatedInput.change]: asText(draft),
           })
-          if (key === PHONE_COLUMN) phoneNotes.keep(row.id, id, match)
+          if (key === PHONE_COLUMN) phoneNotes.keep(row.id, id, phone)
           await refresh()
         },
       }
@@ -944,7 +989,7 @@ export function useRecordInlineEdit({
   function contactEditor(key: string, row: ContactRow, label: string): CellEditor | null {
     const save = async (input: ContactInput) => {
       const saved = await contactsApi.updateContact(projectId, row.id, input)
-      if (input.phones) phoneNotes.keep(row.id, row.id, primaryPhoneMatch(saved))
+      if (input.phones) phoneNotes.keep(row.id, row.id, savedPrimaryPhone(saved))
       await refresh()
     }
     if (key === 'name') {

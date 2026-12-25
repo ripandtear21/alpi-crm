@@ -769,7 +769,8 @@ export function fakeListsApi(
         }
       }
       const phone = value(change.phone)
-      return phone && api.phoneMatch ? { ...api.phoneMatch, phone } : null
+      if (!phone) return null
+      return { phone, match: api.phoneMatch && { ...api.phoneMatch, phone } }
     },
     async trash(_projectId, type) {
       return { items: api.trashItems.filter((item) => item.type === type), nextCursor: null }
