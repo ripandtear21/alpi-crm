@@ -127,8 +127,9 @@ async function up(deps: LocalStandDeps, build: boolean, out: Out): Promise<numbe
   const env = cleanEnv(deps.env)
   if (build) {
     out.log('Собираю страницы CRM…')
-    // Vite напрямую, а не `pnpm build`: pnpm перед скриптом сверяет зависимости и без PNPM_HOME
-    // (cleanEnv её не передаёт) ищет своё хранилище в другой папке — хочет всё переустановить.
+    // Vite напрямую, а не `pnpm build`: pnpm перед скриптом сверяет зависимости и в урезанном
+    // окружении может сам начать установку, а без PNPM_HOME хранилище у него другое — тогда он
+    // хочет удалить node_modules и поставить всё заново.
     const code = await exitCode(
       spawn(process.execPath, [VITE_ENTRY, 'build', '--logLevel', 'error'], {
         cwd: deps.webRoot ?? WEB_ROOT,
