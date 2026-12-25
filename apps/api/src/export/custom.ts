@@ -2,7 +2,7 @@ import type { Database } from '@alpi/db'
 import { customFieldOf, type FieldMoney, fieldName, hasOptions } from '@alpi/shared'
 import type { Kysely } from 'kysely'
 import type { CatalogField } from '../filters/custom.ts'
-import type { CsvValue, ExportLanguage } from './csv.ts'
+import { type CsvValue, type ExportLanguage, phoneCell } from './csv.ts'
 
 // Колонки пользовательских полей в выгрузке CSV (тикет crm-fields/07): заголовок — название
 // поля на языке выгрузки, значение — как в интерфейсе: варианты и пользователи — названиями,
@@ -128,6 +128,8 @@ export function customCell(
       return BOOLEAN_LABELS[language][value === true ? 0 : 1]
     case 'user':
       return typeof value === 'string' ? (names.users.get(value) ?? null) : null
+    case 'phone':
+      return typeof value === 'string' ? phoneCell(value) : null
     default:
       return typeof value === 'string' ? value : null
   }

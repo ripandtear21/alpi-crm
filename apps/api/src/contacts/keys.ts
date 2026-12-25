@@ -1,5 +1,5 @@
 import type { Database } from '@alpi/db'
-import type { Kysely } from 'kysely'
+import { type Kysely, type SqlBool, sql } from 'kysely'
 
 // Чтение телефонов и email контактов (тикет crm-integrations-api/27). Функции только читают
 // строки проекта: право, охват и корзину проверяет вызывающий — и до чтения решает, чьи id
@@ -9,6 +9,9 @@ export interface ContactKeyRows {
   phones: { phone: string; isPrimary: boolean }[]
   emails: { email: string; isPrimary: boolean }[]
 }
+
+/** Строки контактов `ids`: один параметр-массив, сколько бы их ни было. */
+const ofContacts = (ids: readonly string[]) => sql<SqlBool>`contact_id = any(${[...ids]}::uuid[])`
 
 /**
  * Все телефоны и email контактов `ids` — двумя запросами; основной первым, дальше по алфавиту.
@@ -26,7 +29,7 @@ export async function keysOfContacts(
   const phones = await db
     .selectFrom('contact_phone')
     .select(['contact_id', 'phone', 'is_primary'])
-    .where('contact_id', 'in', ids)
+    .where(ofContacts(ids))
     .orderBy('is_primary', 'desc')
     .orderBy('phone')
     .execute()
@@ -43,7 +46,7 @@ const emailRows = (db: Kysely<Database>, ids: readonly string[]) =>
   db
     .selectFrom('contact_email')
     .select(['contact_id', 'email', 'is_primary'])
-    .where('contact_id', 'in', ids)
+    .where(ofContacts(ids))
     .orderBy('is_primary', 'desc')
     .orderBy('email')
     .execute()

@@ -20,28 +20,83 @@ export const EXPORT_BATCH = 500
 /** Язык заголовков и значений файла. */
 export type ExportLanguage = 'uk' | 'ru'
 
-/** Значение ячейки до записи в CSV. */
-export type CsvValue = string | number | boolean | null
+/**
+ * Значение ячейки до записи в CSV. `safe` — текст, который уже проверила функция своей колонки
+ * (phoneCell, listCell): csvCell апостроф к нему не добавляет.
+ */
+export type CsvValue = string | number | boolean | null | { readonly safe: string }
 
 /**
- * Телефон с «+» (тикет crm-filters/43): дальше цифра или скобка и только цифры, пробелы, скобки и
- * дефисы. Ни имени функции, ни ссылки на ячейку в нём быть не может, поэтому апостроф ему не нужен.
- * Без «+» номер и так не похож на формулу. Минус в начале — не телефон: «-2-3» — с апострофом.
+ * Телефон с «+» вне колонок телефонов (тикет crm-filters/43): дальше цифра или скобка и только
+ * цифры, пробелы, скобки и дефисы. Ни имени функции, ни ссылки на ячейку в нём нет, чужую формулу
+ * он не выполнит. Но номер из одних цифр и дефисов Excel посчитает: «+380-67-123» — это 190. В
+ * колонках телефонов такой номер — с апострофом (isPlainPhone). «-2-3» — не телефон.
  */
 const PHONE = /^\+[(\d][\d ()-]*$/
 
 /**
+ * Знаки, с которых начинается формула, — для скобок [] выражения. Полноширинные «＝＋－＠» Excel может
+ * принять за обычные (https://owasp.org/www-community/attacks/CSV_Injection).
+ */
+const FORMULA_SIGNS = '=+\\-@＝＋－＠'
+/** Начало ячейки, которую сочтут формулой: знак, табуляция или перевод строки. */
+const FORMULA = new RegExp(`^[${FORMULA_SIGNS}\\t\\r\\n]`)
+
+// Телефон в колонке телефонов (тикет crm-filters/44) — разрешающий список на всё значение: знаки
+// PHONE, ещё точки и добавочный номер из закрытого перечня слов. Перед добавочным — цифра:
+// «+1-x12» — формула со ссылкой на ячейку X12. «+1 x12» — не формула: пробел в Excel пересекает
+// только ссылки, число им быть не может ([MS-XLS], Rgce: binary-reference-expression = 2ref).
+const PHONE_SHAPE = /^\+?[(\d][\d ().-]*$/
+const PHONE_EXTENSION = /^\+?[(\d][\d ().-]*\d ?(?:доб\.|вн\.|внутр\.|ext\.|x) ?\d+$/
+/**
+ * Из-за чего запись — не выражение: пробел или скобка между цифрами, две точки подряд в числе. Без
+ * этого «+380-67-123» Excel вычислил бы как 190, а «+380.67» — число.
+ */
+const NOT_COMPUTED = /\d +\d|\d *\(|\) *[\d(]|\.\d*\./
+/** Точки только между тысячами или датой: где-то это число, где-то — дата. */
+const DOTTED_NUMBER = /^\+?(?:\d{1,3}(?:\.\d{3})+|\d{1,2}\.\d{1,2}\.\d{2,4})$/
+
+/** Телефон, который и с «+» в начале можно вывести без апострофа: ни формула, ни выражение. */
+const isPlainPhone = (value: string): boolean =>
+  PHONE_EXTENSION.test(value) ||
+  /^\+?\d+$/.test(value) ||
+  (PHONE_SHAPE.test(value) && NOT_COMPUTED.test(value) && !DOTTED_NUMBER.test(value))
+
+const guarded = (text: string): string => (FORMULA.test(text) ? `'${text}` : text)
+
+/** Ячейка колонки телефонов: телефон — как введён, похожее на формулу — с апострофом. */
+export const phoneCell = (phone: string | null): CsvValue =>
+  phone === null ? null : { safe: isPlainPhone(phone) ? phone : guarded(phone) }
+
+/** Начало формулы в начале значения или после разделителя, по которому файл делят на ячейки. */
+const FORMULA_INSIDE = new RegExp(`((?:^|[;,\\t\\r\\n])[\\s"]*)(?=[${FORMULA_SIGNS}])`, 'g')
+
+/**
+ * Ячейка с перечнем через запятую (тикет crm-filters/44): телефоны или email контакта. Проверяется
+ * каждое значение и вся ячейка. Перечень с «+» в начале — всегда с апострофом: где дробная часть
+ * отделяется запятой, «+380…, +380…» — сумма двух чисел.
+ */
+export function listCell(values: readonly string[]): CsvValue {
+  const [first] = values
+  if (first === undefined) return null
+  if (values.length === 1 && isPlainPhone(first)) return { safe: first }
+  const text = values
+    .map((value) => (isPlainPhone(value) ? value : value.replace(FORMULA_INSIDE, "$1'")))
+    .join(', ')
+  return { safe: guarded(text) }
+}
+
+/**
  * Ячейка CSV (RFC 4180): кавычки — при запятой, кавычке, переводе строки. Текст, который
- * Excel принял бы за формулу (=, +, -, @, табуляция в начале), начинается с апострофа: иначе
- * открытие выгрузки выполнило бы чужую формулу из названия сделки (CSV injection). Без апострофа —
- * только телефон (PHONE).
+ * Excel принял бы за формулу (FORMULA), начинается с апострофа: иначе открытие выгрузки выполнило
+ * бы чужую формулу из названия сделки (CSV injection). Без апострофа — только телефон (PHONE); у
+ * колонок телефонов правило своё (phoneCell).
  */
 export function csvCell(value: CsvValue): string {
   if (value === null) return ''
   if (typeof value === 'number') return String(value)
   if (typeof value === 'boolean') return value ? '1' : '0'
-  const formula = /^[=+\-@\t\r]/.test(value) && !PHONE.test(value)
-  const text = formula ? `'${value}` : value
+  const text = typeof value === 'object' ? value.safe : PHONE.test(value) ? value : guarded(value)
   return /[",\r\n]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text
 }
 

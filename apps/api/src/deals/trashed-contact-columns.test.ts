@@ -156,8 +156,9 @@ describe('колонки телефона и email контакта из кор�
     const { trashed, live, query } = await scenario()
     const file = await read(await session(`/v1/deals/export.csv?${query}&columns=${COLUMNS}`))
     expect(file.trimEnd().split('\r\n').slice(1)).toEqual([
-      'Угода 1,,',
-      `Угода 2,${live.phone},${live.email}`,
+      'Угода 1,,,,',
+      // За основными — остальные номера и email (тикет crm-filters/44).
+      `Угода 2,${live.phone},${live.keys[1]},${live.email},${live.keys[3]}`,
     ])
     for (const value of trashed.keys) expect(file).not.toContain(value)
   })

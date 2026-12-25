@@ -6,8 +6,11 @@ import {
   fullPermissions,
   LIST_COLUMNS,
 } from '@alpi/shared'
+import { type KyselyPlugin, PostgresQueryCompiler } from 'kysely'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { createApp } from '../app.ts'
 import type { SignedInUser } from '../testing/api-harness.ts'
+import { createApiKey, createRole } from '../testing/api-key.ts'
 import { type DealList, startDealList } from '../testing/deal-list-seed.ts'
 import { problemOf } from '../testing/problem.ts'
 import { zonesOf } from '../time-zone/zones.ts'
@@ -150,7 +153,11 @@ describe('колонки и выгрузка списка сделок', () => {
 
   it('контакт вне охвата: вебинар и метки видны, телефон и email в той же строке и в файле пустые', async () => {
     const columns = ['title', 'contact.phone', 'contact.email', ...DEAL_REGISTRATION_COLUMNS]
-    const at = (column: string) => columns.indexOf(column)
+    // В файле за телефоном и email идут остальные номера и адреса (тикет crm-filters/44).
+    const inFile = columns.flatMap((column) =>
+      column.startsWith('contact.') ? [column, `інші ${column}`] : [column],
+    )
+    const at = (column: string) => inFile.indexOf(column)
     for (const [user, ownPhone] of [
       [s.own, '+380670001101'],
       [s.team, null],
@@ -255,10 +262,19 @@ describe('колонки и выгрузка списка сделок', () => {
     const row = (await s.json<DealsPage>(s.admin, path)).data[0]
     if (!row) throw new Error('нет сделки')
     const { header, lines } = await file(s.admin, columns)
-    // За причиной проигрыша в файле идёт комментарий к нему — своей колонки в списке у него нет.
-    const comment = columns.indexOf('lostReason') + 1
-    expect(header.splice(comment, 1)).toEqual(['Коментар до програшу'])
-    lines[0]?.splice(comment, 1)
+    // Столбцы файла, которых в списке нет: за причиной проигрыша — комментарий к нему, за телефоном
+    // и email — остальные номера и адреса (тикет crm-filters/44).
+    const next = new Map([
+      ['lostReason', 'Коментар до програшу'],
+      ['contact.phone', 'Інші телефони (Контакт)'],
+      ['contact.email', 'Інші email (Контакт)'],
+    ])
+    for (const [i, column] of columns.entries()) {
+      const title = next.get(column)
+      if (title === undefined) continue
+      expect(header.splice(i + 1, 1)).toEqual([title])
+      lines[0]?.splice(i + 1, 1)
+    }
     const cells = Object.fromEntries(columns.map((column, i) => [column, lines[0]?.[i]]))
 
     expect(header).toHaveLength(columns.length)
@@ -320,6 +336,173 @@ describe('колонки и выгрузка списка сделок', () => {
       `/deals/export.csv?status=lost&archived=any&columns=status,lostAt,lostReason,archivedAt`,
     )
     expect(lost.trimEnd().split('\r\n')[1]).toMatch(new RegExp(`^Програна,${at},Дорого,.*,${at}$`))
+  })
+
+  describe('остальные номера и email контакта в файле (тикет crm-filters/44)', () => {
+    const COLUMNS = ['title', 'contact.phone', 'contact.email']
+    const FULL = [
+      'Номери 1',
+      '+380670004401 доб. 12',
+      "'+38 (050) 000-44-02, +380.67.000.44.03",
+      'persha@example.com',
+      "'+druha@example.com",
+    ]
+    /** Все данные контакта сделки «Номери 1»: их нет там, где контакт закрыт. */
+    const SECRETS = ['0004401', '000-44-02', '000.44.03', 'persha@', 'druha@']
+    const deals: string[] = []
+    let contact: string
+
+    beforeAll(async () => {
+      contact = await s.contact({
+        createdBy: s.own.id,
+        phones: ['+380670004401 доб. 12', '+380.67.000.44.03', '+38 (050) 000-44-02'],
+        emails: ['persha@example.com', '+druha@example.com'],
+      })
+      const risky = await s.contact({
+        createdBy: s.admin.id,
+        phones: ['0670004501', '+380670004503;=1+1', '+380-67-000-45-02'],
+      })
+      for (const [title, id] of [
+        ['Номери 1', contact],
+        ['Номери 2', risky],
+        ['Номери 3', risky],
+      ] as const) {
+        deals.push(await s.deal({ title, owner: s.admin.id, contact: id }))
+      }
+      await s.h.owner
+        .updateTable('deal')
+        .set({ primary_contact_id: null })
+        .where('id', '=', deals[2] ?? '')
+        .execute()
+    }, 60_000)
+
+    afterAll(async () => {
+      await s.h.owner.deleteFrom('deal').where('id', 'in', deals).execute()
+    })
+
+    const ours = (lines: string[][]) => lines.filter((line) => line[0]?.startsWith('Номери'))
+
+    it('три номера и два email; формула и номер-выражение — с апострофом; без контакта — пусто', async () => {
+      const { header, lines } = await file(s.admin, COLUMNS)
+      expect(header).toEqual([
+        'Назва',
+        'Телефон (Контакт)',
+        'Інші телефони (Контакт)',
+        'Email (Контакт)',
+        'Інші email (Контакт)',
+      ])
+      expect(ours(lines)).toEqual([
+        FULL,
+        ['Номери 2', '0670004501', "'+380-67-000-45-02, '+380670004503;'=1+1", '', ''],
+        ['Номери 3', '', '', '', ''],
+      ])
+      const ru = await s.text(s.admin, `/deals/export.csv?lang=ru&columns=${COLUMNS.join(',')}`)
+      expect(ru.split('\r\n')[0]).toBe(
+        'Название,Телефон (Контакт),Остальные телефоны (Контакт),Email (Контакт),Остальные email (Контакт)',
+      )
+    })
+
+    it('не выбрана колонка телефона или email — нет и остальных', async () => {
+      const phones = await file(s.admin, ['title', 'contact.phone'])
+      expect(ours(phones.lines)[0]).toEqual(FULL.slice(0, 3))
+      expect(phones.text).not.toContain('druha@')
+      const emails = await file(s.admin, ['title', 'contact.email'])
+      expect(ours(emails.lines)[0]).toEqual([FULL[0], ...FULL.slice(3)])
+      expect(emails.text).not.toContain('44.03')
+      const none = await file(s.admin, ['title', 'contact'])
+      for (const secret of SECRETS) expect(none.text).not.toContain(secret)
+    })
+
+    it('контакт, закрытый для роли, — пусто: охват «свои», «команда», нет права на контакты', async () => {
+      expect(ours((await file(s.own, COLUMNS)).lines)).toEqual([
+        FULL,
+        ['Номери 2', '', '', '', ''],
+        ['Номери 3', '', '', '', ''],
+      ])
+      for (const user of [s.team, s.blind]) {
+        const { text, lines } = await file(user, COLUMNS)
+        expect(ours(lines)[0]).toEqual(['Номери 1', '', '', '', ''])
+        for (const secret of SECRETS) expect(text).not.toContain(secret)
+      }
+    })
+
+    it('основной номер и email сменили между чтением основной колонки и перечня — без повтора и пропажи', async () => {
+      const main = async (phone: string, email: string) => {
+        for (const is_primary of [false, true]) {
+          let phones = s.h.owner
+            .updateTable('contact_phone')
+            .set({ is_primary })
+            .where('contact_id', '=', contact)
+          let emails = s.h.owner
+            .updateTable('contact_email')
+            .set({ is_primary })
+            .where('contact_id', '=', contact)
+          if (is_primary) {
+            phones = phones.where('phone', '=', phone)
+            emails = emails.where('email', '=', email)
+          }
+          await phones.execute()
+          await emails.execute()
+        }
+      }
+      const compiler = new PostgresQueryCompiler()
+      const reads = new Set<string>()
+      let changed = 0
+      // Основную колонку читает запрос контактов с подзапросом номера: сразу после него — смена.
+      const plugin: KyselyPlugin = {
+        transformQuery({ node, queryId }) {
+          const { sql } = compiler.compileQuery(node, queryId)
+          if (/"contact_phone" x[\s\S]* from "contact"/.test(sql)) reads.add(queryId.queryId)
+          return node
+        },
+        async transformResult({ queryId, result }) {
+          if (reads.has(queryId.queryId) && changed++ === 0) {
+            await main('+38 (050) 000-44-02', '+druha@example.com')
+          }
+          return result
+        },
+      }
+      const app = createApp({ auth: s.h.auth, db: s.h.appDb.withPlugin(plugin) })
+      try {
+        const res = await s.admin.call(
+          app,
+          'GET',
+          `/v1/deals/export.csv?sort=title:asc&columns=${COLUMNS.join(',')}`,
+          { project: s.project },
+        )
+        const text = await res.text()
+        expect(res.status, text).toBe(200)
+        expect(changed).toBe(1)
+        expect(text.split('\r\n')).toContain(
+          `Номери 1,+380670004401 доб. 12,"'+38 (050) 000-44-02, +380.67.000.44.03",persha@example.com,'+druha@example.com`,
+        )
+      } finally {
+        await main('+380670004401 доб. 12', 'persha@example.com')
+      }
+    })
+
+    it('ключу API выгрузка закрыта при любой роли', async () => {
+      const role = await createRole(s.h, s.project, fullPermissions())
+      const key = await createApiKey(s.h, s.admin, s.project, role)
+      const res = await key.api('GET', `/v1/deals/export.csv?columns=${COLUMNS.join(',')}`)
+      expect(res.status).toBe(403)
+      expect(await problemOf(res)).toEqual({ code: 'API_KEY_NOT_ALLOWED' })
+    })
+
+    it('контакт в корзине — пусто', async () => {
+      const trash = (deleted_at: Date | null) =>
+        s.h.owner.updateTable('contact').set({ deleted_at }).where('id', '=', contact).execute()
+      await trash(new Date())
+      const { text } = await file(s.admin, COLUMNS)
+      await trash(null)
+      expect(text).toContain('Номери 1,,,,')
+      for (const secret of SECRETS) expect(text).not.toContain(secret)
+    })
+
+    it('выгрузка контактов: телефон с добавочным — без апострофа', async () => {
+      const text = await s.text(s.own, '/contacts/export.csv?columns=phone')
+      expect(text.split('\r\n')).toContain('+380670004401 доб. 12')
+    })
   })
 
   it('незнакомая колонка — отказ с её названием, а не пустой столбец', async () => {

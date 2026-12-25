@@ -10,6 +10,7 @@ import {
 import type { Kysely } from 'kysely'
 import { recordInRequest } from '../audit/record.ts'
 import { type Ctx, fail, refuse } from '../contacts/http.ts'
+import { plainKeys } from '../contacts/keys.ts'
 import { type BoardDeal, decodeCursor, listDealsPage, readDealsQuery } from '../deals/board.ts'
 import type { NextTask } from '../deals/next-task.ts'
 import { dealContext } from '../deals/store.ts'
@@ -24,6 +25,8 @@ import {
   EXPORT_BATCH,
   type ExportLanguage,
   exportFilename,
+  listCell,
+  phoneCell,
   QUEUE_LABEL,
   readLanguage,
   STATUS_LABELS,
@@ -78,12 +81,38 @@ const LOST_COMMENT_HEADER: Record<ExportLanguage, string> = {
   ru: 'Комментарий к проигрышу',
 }
 
-/** Столбцы файла по выбранным колонкам: за lostReason — комментарий к проигрышу. */
-function fileColumns(columns: readonly string[]): string[] {
-  return columns.flatMap((column) =>
-    column === 'lostReason' ? [column, LOST_COMMENT_COLUMN] : [column],
-  )
-}
+/**
+ * Остальные номера и email основного контакта (тикет crm-filters/44) — отдельные столбцы файла
+ * сразу за основными. В списке таких колонок нет.
+ */
+const OTHER_PHONES_COLUMN = 'contact.otherPhones'
+const OTHER_EMAILS_COLUMN = 'contact.otherEmails'
+
+type FileOnlyColumn =
+  | typeof LOST_COMMENT_COLUMN
+  | typeof OTHER_PHONES_COLUMN
+  | typeof OTHER_EMAILS_COLUMN
+
+/**
+ * Значения контакта без основного `main`. Сравнивается значение, а не место: основная колонка и
+ * перечень читаются разными запросами, и между ними основной номер могли сменить.
+ */
+const othersCell = (values: readonly string[], main: string | null | undefined): CsvValue =>
+  listCell(values.filter((value) => value !== main))
+
+/** Столбцы файла, которые идут сразу за выбранной колонкой списка. */
+const NEXT_COLUMN: ReadonlyMap<string, FileOnlyColumn> = new Map([
+  ['lostReason', LOST_COMMENT_COLUMN],
+  ['contact.phone', OTHER_PHONES_COLUMN],
+  ['contact.email', OTHER_EMAILS_COLUMN],
+])
+
+/** Столбцы файла по выбранным колонкам. */
+const fileColumns = (columns: readonly string[]): string[] =>
+  columns.flatMap((column) => {
+    const next = NEXT_COLUMN.get(column)
+    return next === undefined ? [column] : [column, next]
+  })
 
 /** Состояния «Наступної задачі» — как у метки в списке. */
 const NEXT_TASK_LABELS: Record<ExportLanguage, Record<NextTaskState, string>> = {
@@ -136,6 +165,16 @@ function dealHeaders(language: ExportLanguage): Record<string, string> {
     labels: uk ? 'Мітки' : 'Метки',
     'contact.phone': relatedHeader('Телефон', 'contact', language),
     'contact.email': relatedHeader('Email', 'contact', language),
+    [OTHER_PHONES_COLUMN]: relatedHeader(
+      uk ? 'Інші телефони' : 'Остальные телефоны',
+      'contact',
+      language,
+    ),
+    [OTHER_EMAILS_COLUMN]: relatedHeader(
+      uk ? 'Інші email' : 'Остальные email',
+      'contact',
+      language,
+    ),
     'organization.address': relatedHeader(uk ? 'Адреса' : 'Адрес', 'organization', language),
     'organization.website': relatedHeader('Сайт', 'organization', language),
     'registration.webinar': last(uk ? 'Вебінар' : 'Вебинар'),
@@ -158,7 +197,7 @@ type DealCell = (
  * Ячейка каждой колонки списка (LIST_COLUMNS): новая колонка без вывода не соберётся, а не выйдет
  * пустым столбцом. Скрытое от роли и чужой контакт — уже null в строке списка (listDealsPage).
  */
-const DEAL_CELLS: Record<ListColumn<'deals'> | typeof LOST_COMMENT_COLUMN, DealCell> = {
+const DEAL_CELLS: Record<ListColumn<'deals'> | FileOnlyColumn, DealCell> = {
   title: (deal) => deal.title,
   pipeline: (deal, names) => names.pipelines.get(deal.pipelineId) ?? null,
   stage: (deal, names) => names.stages.get(deal.stageId) ?? null,
@@ -185,8 +224,12 @@ const DEAL_CELLS: Record<ListColumn<'deals'> | typeof LOST_COMMENT_COLUMN, DealC
   updatedAt: (deal) => deal.updatedAt,
   products: (deal) => (deal.productSummary ? dealProductsText(deal.productSummary) : null),
   labels: (deal, names) => deal.labelIds.flatMap((id) => names.labels.get(id) ?? []).join(', '),
-  'contact.phone': (deal) => deal.contactPhone ?? null,
+  'contact.phone': (deal) => phoneCell(deal.contactPhone ?? null),
   'contact.email': (deal) => deal.contactEmail ?? null,
+  [OTHER_PHONES_COLUMN]: (deal) =>
+    othersCell(plainKeys(deal.contact ?? undefined).phones, deal.contactPhone),
+  [OTHER_EMAILS_COLUMN]: (deal) =>
+    othersCell(plainKeys(deal.contact ?? undefined).emails, deal.contactEmail),
   'organization.address': (deal) => deal.organizationAddress ?? null,
   'organization.website': (deal) => deal.organizationWebsite ?? null,
   'registration.webinar': (deal) => deal.lastRegistration?.webinar ?? null,
@@ -254,6 +297,8 @@ export async function exportDeals(c: Ctx, rootDb: Kysely<Database>): Promise<Res
 
   const portion = exportPortions(c, rootDb)
   const cells = fileColumns(columns)
+  // Все номера и email — вместе с порцией; права, охват и корзину проверяет listDealsPage.
+  const includeContact = cells.includes(OTHER_PHONES_COLUMN) || cells.includes(OTHER_EMAILS_COLUMN)
   async function* rows(): AsyncGenerator<string> {
     yield UTF8_BOM +
       csvHeader(cells, language, {
@@ -268,6 +313,7 @@ export async function exportDeals(c: Ctx, rootDb: Kysely<Database>): Promise<Res
           limit: EXPORT_BATCH,
           sort,
           columns,
+          includeContact,
           ...(cursor ? { cursor } : {}),
         })
         // Лишнего совпадение кодов у разных записей не покажет: название ищется по id значения.
