@@ -7,14 +7,7 @@ import {
   useQueryClient,
 } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
-import {
-  createContext,
-  type FormEvent,
-  type ReactNode,
-  useContext,
-  useMemo,
-  useState,
-} from 'react'
+import { createContext, type FormEvent, type ReactNode, useContext, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useFormat } from '../../format/format-provider.tsx'
 import { valueText } from '../../format/value-text.ts'
@@ -432,7 +425,9 @@ function TimelineRow(
         {item.kind === 'file' && item.file && (
           <FileLine
             file={item.file}
-            download={() => props.api.downloadFile(props.projectId, props.entity, props.id, item.id)}
+            download={() =>
+              props.api.downloadFile(props.projectId, props.entity, props.id, item.id)
+            }
             onDelete={
               (own ? props.canWrite : props.canDeleteOthers)
                 ? () => props.api.deleteFile(props.projectId, props.entity, props.id, item.id)

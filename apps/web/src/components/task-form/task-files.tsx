@@ -80,10 +80,7 @@ export function TaskFiles({
         </ul>
       )}
       {may('edit') && (
-        <FilePicker
-          upload={(file) => api.uploadFile(projectId, task.id, file)}
-          onAdded={refresh}
-        />
+        <FilePicker upload={(file) => api.uploadFile(projectId, task.id, file)} onAdded={refresh} />
       )}
     </section>
   )

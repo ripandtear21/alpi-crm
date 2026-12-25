@@ -4,11 +4,7 @@ import { sql, type Transaction } from 'kysely'
 import { type FieldChange, recordChanges } from '../../change-log/record.ts'
 import { removeLine } from '../../deals/lines.ts'
 import { dealContextOf } from '../../deals/store.ts'
-import {
-  FILE_RECORD_COLUMN,
-  FILE_RECORD_TYPES,
-  type FileRecordType,
-} from '../../files/record.ts'
+import { FILE_RECORD_COLUMN, FILE_RECORD_TYPES, type FileRecordType } from '../../files/record.ts'
 import { editedBy } from '../../notes/edited.ts'
 import { noteTextFromInput } from '../../notes/note-text.ts'
 import {

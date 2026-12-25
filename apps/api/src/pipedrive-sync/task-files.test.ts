@@ -326,23 +326,26 @@ describe('база, которую загрузил код 6de299d2', () => {
 })
 
 describe('задача переехала, объединена или удалена', () => {
-  it.each(PASSES)('%s: сделка ушла в другой проект и вернулась — файл задачи с ней', async (way, pass) => {
-    const base = await withTaskFile(way === 'опрос' ? 'task_files_poll' : 'task_files_night')
-    move(base, 'franch')
-    await pass(syncOptions(base))
-    base.fake.mark()
-    // Доли на Pipedrive у задачи нет: файл едет и без неё.
-    expect(await files(base, 0)).toMatchObject({ files: { moved: 2 }, failed: [] })
-    expect(base.fake.paths()).toEqual([])
-    expect(await living(base)).toEqual([`franch deal ${DEAL} ${FILE}`, 'franch task 3001 5101'])
-    await expectQuiet(base)
+  it.each(PASSES)(
+    '%s: сделка ушла в другой проект и вернулась — файл задачи с ней',
+    async (way, pass) => {
+      const base = await withTaskFile(way === 'опрос' ? 'task_files_poll' : 'task_files_night')
+      move(base, 'franch')
+      await pass(syncOptions(base))
+      base.fake.mark()
+      // Доли на Pipedrive у задачи нет: файл едет и без неё.
+      expect(await files(base, 0)).toMatchObject({ files: { moved: 2 }, failed: [] })
+      expect(base.fake.paths()).toEqual([])
+      expect(await living(base)).toEqual([`franch deal ${DEAL} ${FILE}`, 'franch task 3001 5101'])
+      await expectQuiet(base)
 
-    move(base, 'alpi', '2026-01-13T10:00:00Z')
-    await pass(syncOptions(base))
-    await files(base, 0)
-    expect(await living(base)).toEqual([`alpi deal ${DEAL} ${FILE}`, 'alpi task 3001 5101'])
-    await expectQuiet(base)
-  })
+      move(base, 'alpi', '2026-01-13T10:00:00Z')
+      await pass(syncOptions(base))
+      await files(base, 0)
+      expect(await living(base)).toEqual([`alpi deal ${DEAL} ${FILE}`, 'alpi task 3001 5101'])
+      await expectQuiet(base)
+    },
+  )
 
   it('обрыв посередине переезда: повтор второй копии не создаёт', async () => {
     const base = await withTaskFile('task_files_move_torn')
@@ -421,8 +424,11 @@ describe('задача переехала, объединена или удал�
     const purge = () =>
       withProject(base.app, alpi, (trx) => TASK_PURGER.purgeExpired(trx, new Date('2100-01-01')))
     const left = async () =>
-      (await sql`select name from file where task_id = ${task}::uuid order by name`.execute(base.owner))
-        .rows
+      (
+        await sql`select name from file where task_id = ${task}::uuid order by name`.execute(
+          base.owner,
+        )
+      ).rows
     expect(await purge()).toBe(0)
     expect(await left()).toEqual([{ name: 'Договір.pdf' }, { name: 'Свій файл' }])
     // Человек убрал сам файл — держать задачу больше нечему.
@@ -434,38 +440,41 @@ describe('задача переехала, объединена или удал�
     expect(await left()).toEqual([])
   })
 
-  it.each(['человек', 'ключ API'])('файл удалил %s — он не возвращается ни на месте, ни после переезда', async (who) => {
-    const base = await withTaskFile(who === 'человек' ? 'task_files_user' : 'task_files_key')
-    const alpi = projectOf(base, 'alpi')
-    const { rows: keys } = await sql<{ id: string }>`
+  it.each(['человек', 'ключ API'])(
+    'файл удалил %s — он не возвращается ни на месте, ни после переезда',
+    async (who) => {
+      const base = await withTaskFile(who === 'человек' ? 'task_files_user' : 'task_files_key')
+      const alpi = projectOf(base, 'alpi')
+      const { rows: keys } = await sql<{ id: string }>`
       insert into api_key (project_id, name, secret_hash, secret_prefix, created_by)
       values (${alpi}::uuid, 'Вигаданий ключ', ${'9'.repeat(64)}, 'vygadka3',
         (select id from "user" limit 1)) returning id
     `.execute(base.owner)
-    const key = who === 'человек' ? null : (keys[0]?.id ?? null)
-    await sql`
+      const key = who === 'человек' ? null : (keys[0]?.id ?? null)
+      await sql`
       update file set deleted_at = now(), deleted_by_api_key_id = ${key}::uuid,
         deleted_by = case when ${key}::uuid is null then (select id from "user" limit 1) end
       where id = ${await idOf(base, 'alpi', 'file', TASK_FILE)}::uuid
     `.execute(base.owner)
-    // Файл тронули в Pipedrive: каждый запуск видит его среди изменённых.
-    taskFile(base, TASK_FILE, TASK, { update_time: '2026-12-14 09:00:00' })
-    base.fake.mark()
-    const only = [`alpi deal ${DEAL} ${FILE}`]
-    await files(base)
-    expect(await living(base)).toEqual(only)
-    if (who === 'человек') {
-      // Корзина стёрла и строку: удаление помнит ссылка.
-      const purge = filePurger(base.storage)
-      await withProject(base.app, alpi, (trx) => purge.purgeExpired(trx, new Date('2100-01-01')))
-      expect(await linkOf(base, 'alpi', 'file', TASK_FILE)).not.toBeNull()
-    }
-    move(base, 'franch')
-    for (const pass of [runPoll, runReconcile]) {
-      await pass(syncOptions(base))
+      // Файл тронули в Pipedrive: каждый запуск видит его среди изменённых.
+      taskFile(base, TASK_FILE, TASK, { update_time: '2026-12-14 09:00:00' })
+      base.fake.mark()
+      const only = [`alpi deal ${DEAL} ${FILE}`]
       await files(base)
-      expect(await living(base)).toEqual([`franch deal ${DEAL} ${FILE}`])
-    }
-    expect(downloads(base)).toEqual([])
-  })
+      expect(await living(base)).toEqual(only)
+      if (who === 'человек') {
+        // Корзина стёрла и строку: удаление помнит ссылка.
+        const purge = filePurger(base.storage)
+        await withProject(base.app, alpi, (trx) => purge.purgeExpired(trx, new Date('2100-01-01')))
+        expect(await linkOf(base, 'alpi', 'file', TASK_FILE)).not.toBeNull()
+      }
+      move(base, 'franch')
+      for (const pass of [runPoll, runReconcile]) {
+        await pass(syncOptions(base))
+        await files(base)
+        expect(await living(base)).toEqual([`franch deal ${DEAL} ${FILE}`])
+      }
+      expect(downloads(base)).toEqual([])
+    },
+  )
 })

@@ -402,11 +402,7 @@ async function findFile(
   return file ? ok({ entity: entity.value, file }) : refuse(404, 'FILE_NOT_FOUND')
 }
 
-async function downloadFile(
-  c: Ctx,
-  type: FileRecordType,
-  storage: FileStorage,
-): Promise<Response> {
+async function downloadFile(c: Ctx, type: FileRecordType, storage: FileStorage): Promise<Response> {
   const found = await findFile(c, type)
   if (!found.ok) return fail(c, found)
   const { file } = found.value
