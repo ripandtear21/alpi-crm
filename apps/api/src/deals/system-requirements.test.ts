@@ -893,10 +893,12 @@ describe('обязательные системные поля сделки', ()
 
   describe('настройка воронки', () => {
     const path = (at: Place) => `/pipelines/${at.id}/required-fields`
+    /** Ответ настройки без правил на своих полях контакта и организации (тикет crm-fields/12). */
+    const rulesOnly = (rules: unknown[]) => ({ rules, custom: [], hiddenStages: [] })
 
     it('пусто по умолчанию; заменяется целиком; каждое изменение — в журнале проекта, повтор — нет', async () => {
       const at = await place()
-      expect(await json(await call('GET', path(at)))).toEqual({ rules: [] })
+      expect(await json(await call('GET', path(at)))).toEqual(rulesOnly([]))
       // Без настройки всё как раньше.
       const free = await deal(at)
       await json(await toStage(free, at.stages[2]))
@@ -907,7 +909,7 @@ describe('обязательные системные поля сделки', ()
         { field: 'products', stageId: null },
       ]
       const saved = await json(await call('PUT', path(at), { rules: [...rules].reverse() }))
-      expect(saved).toEqual({ rules })
+      expect(saved).toEqual(rulesOnly(rules))
       await json(await call('PUT', path(at), { rules }))
       await json(await call('PUT', path(at), { rules: [] }))
       const audit = await h.owner
@@ -961,7 +963,7 @@ describe('обязательные системные поля сделки', ()
 
       const manager = await h.signIn()
       await h.addMember(project, manager.id, 'manager')
-      expect(await json(await as(manager)('GET', path(at)))).toEqual({ rules: [] })
+      expect(await json(await as(manager)('GET', path(at)))).toEqual(rulesOnly([]))
       expect((await as(manager)('PUT', path(at), { rules: [] })).status).toBe(403)
     })
 
@@ -972,13 +974,13 @@ describe('обязательные системные поля сделки', ()
         expect(res.status, await res.text()).toBeLessThan(300)
       }
       await remove(at.stages[1])
-      expect(await json(await call('GET', path(at)))).toEqual({
-        rules: [{ field: 'amount', stageId: at.stages[2] }],
-      })
+      expect(await json(await call('GET', path(at)))).toEqual(
+        rulesOnly([{ field: 'amount', stageId: at.stages[2] }]),
+      )
       await remove(at.stages[2])
-      expect(await json(await call('GET', path(at)))).toEqual({
-        rules: [{ field: 'amount', stageId: null }],
-      })
+      expect(await json(await call('GET', path(at)))).toEqual(
+        rulesOnly([{ field: 'amount', stageId: null }]),
+      )
       const id = await deal(at)
       await refused(call('POST', `/deals/${id}/win`), can('amount'))
     })

@@ -762,7 +762,9 @@ function DealBulk({
           actions={actions}
           sources={{
             projectId,
+            userId: access.userId,
             permissions: access.permissions,
+            requiredFields: api.requiredFields,
             pipelines: pipelines.filter((p) => p.archivedAt === null),
             owners,
             lostReasons,

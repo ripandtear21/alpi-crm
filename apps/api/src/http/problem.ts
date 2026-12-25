@@ -45,9 +45,13 @@ export function fieldErrors(code: string, details: Record<string, unknown> | und
     for (const field of Array.isArray(details.fields) ? details.fields : []) {
       if (typeof field === 'string') required(`custom.${field}`)
     }
-    // Системные поля сделки (тикет crm-fields/11) — своим кодом.
+    // Системные поля сделки (тикет crm-fields/11) — своим кодом; свои поля её контакта и организации
+    // (тикет 12) — как в `fill`: `contactCustom.<код>`, `organizationCustom.<код>`.
     for (const field of Array.isArray(details.system) ? details.system : []) {
       if (typeof field?.code === 'string') required(field.code)
+    }
+    for (const field of Array.isArray(details.records) ? details.records : []) {
+      if (typeof field?.code === 'string') required(`${field.entity}Custom.${field.code}`)
     }
   }
   return errors

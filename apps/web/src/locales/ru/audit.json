@@ -232,7 +232,15 @@
     "dealMerged": "Сделка {{merged}} объединена с {{survivor}}",
     "dealUnmerged": "Сделка {{merged}} снова отдельно от {{survivor}}",
     "merged": "Контакт {{merged}} объединён с {{survivor}}",
-    "unmerged": "Контакт {{merged}} снова отдельно от {{survivor}}"
+    "unmerged": "Контакт {{merged}} снова отдельно от {{survivor}}",
+    "requiredClosedFields_one": "{{count}} поле, недоступное вашей роли",
+    "requiredClosedFields_few": "{{count}} поля, недоступных вашей роли",
+    "requiredClosedFields_many": "{{count}} полей, недоступных вашей роли",
+    "requiredClosedFields_other": "{{count}} поля, недоступного вашей роли",
+    "requiredOwnFields_one": "{{count}} своё поле контакта или организации",
+    "requiredOwnFields_few": "{{count}} своих поля контакта или организации",
+    "requiredOwnFields_many": "{{count}} своих полей контакта или организации",
+    "requiredOwnFields_other": "{{count}} своего поля контакта или организации"
   },
   "undoMerge": "Отменить объединение"
 }

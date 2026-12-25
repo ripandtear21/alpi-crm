@@ -1,5 +1,7 @@
 import type { Database } from '@alpi/db'
 import {
+  BULK_FILL_FIELDS,
+  CONTACT_FILL_FIELDS,
   calendarDayProblem,
   can,
   DEAL_COPY_PARTS,
@@ -9,6 +11,7 @@ import {
   isCalendarDay,
   MAX_NEW_DEAL_PARTICIPANTS,
   NAMELESS,
+  ORGANIZATION_FILL_FIELDS,
   type PipelineAccess,
   REQUIRABLE_SYSTEM_FIELDS,
   type Scope,
@@ -24,13 +27,14 @@ import {
   purgeFromTrash,
   recordChanges,
 } from '../change-log/record.ts'
-import { addContactKeys, createContactInRequest } from '../contacts/contacts.ts'
+import { createContactInRequest, fillContactFields } from '../contacts/contacts.ts'
 import { NO_CONTACT_DEPENDENTS } from '../contacts/dependents.ts'
 import {
   type Ctx,
   fail,
   ok,
   optionalText,
+  type Refusal,
   readBody,
   readLimit,
   refuse,
@@ -64,6 +68,7 @@ import { lockActiveMember } from '../members/active-member.ts'
 import { mergedRefusal } from '../merge/merged.ts'
 import { type PermissionsEnv, requirePermission } from '../middleware/permissions.ts'
 import { notifyTaskAssignment } from '../notifications/notifications.ts'
+import { fillOrganizationFields } from '../organizations/organizations.ts'
 import { resolveLeft } from '../pipedrive-sync/left-records.ts'
 import { findPipeline } from '../pipelines/access.ts'
 import { readPrice } from '../products/products.ts'
@@ -74,6 +79,7 @@ import { OUT_OF_TRASH, trashedBy } from '../trash/mark.ts'
 import { dealAggregates, dealOwners, listDeals, projectToday } from './board.ts'
 import { dateStatusProblem, readMoment, sameMoment } from './dates.ts'
 import {
+  changeDealLabels,
   deleteDealLabel,
   insertDealLabels,
   lockLabels,
@@ -184,10 +190,11 @@ import type { PlacedDeal } from './system-requirements.ts'
 //   STAGE_REQUIREMENTS_MISSING. Очистка поля «всегда» — 422 REQUIRED_FIELDS_MISSING.
 //   Повторное открытие, проигрыш и архив обязательность не проверяют (решено без владельца,
 //   подтвердить).
-// - Обязательные системные поля (тикет crm-fields/11, system-requirements.ts) — теми же путями и тем
-//   же отказом. Их значения смена этапа, выигрыш, перенос и допродажа принимают в `fill` и пишут той
-//   же транзакцией: сделке — вместе с этапом, телефон и email — её основному контакту. Отказ любой
-//   части не оставляет ничего. `amount_entered` — «сумму указали»: иначе ноль нельзя отличить от пустой.
+// - Обязательные системные поля, метки, участники, поля основного контакта и организации (тикеты
+//   crm-fields/11 и 12, system-requirements.ts) — теми же путями и тем же отказом. Их значения смена
+//   этапа, выигрыш, перенос и допродажа принимают в `fill` и пишут той же транзакцией: сделке — вместе с
+//   этапом, поля контакта и организации — самим записям, правом на них. Отказ любой части не оставляет
+//   ничего. `amount_entered` — «сумму указали»: иначе ноль нельзя отличить от пустой.
 // - Даты создания, выигрыша и проигрыша правятся (тикет crm-deals/28, deals/dates.ts): «выиграть» и
 //   «проиграть» принимают свою, создание — любую и сразу закрытый статус, `PATCH` и `PUT` меняют
 //   дату создания и дату того статуса, в котором сделка. Время смены этапа они не трогают, второго
@@ -319,12 +326,99 @@ export function unknownKey(
   return Object.keys(body).find((key) => !allowed.includes(key)) ?? null
 }
 
-/** Системные поля, которые запрос заполняет вместе с действием (`fill`, тикет crm-fields/11). */
-interface DealFill {
+/** Поля, которые запрос заполняет вместе с действием (`fill`, тикеты crm-fields/11 и 12). */
+export interface DealFill {
   fields: DealFields
-  products: readonly NewLine[]
-  phone?: string
-  email?: string
+  products?: readonly NewLine[]
+  /** Метки, которые добавляются к имеющимся. */
+  labels?: readonly string[]
+  /** Участники, которые добавляются к имеющимся. */
+  participants?: readonly NewParticipant[]
+  /** Поля основного контакта — как в PATCH контакта; телефон и email дописываются. */
+  contact?: Record<string, unknown>
+  /** Поля организации сделки — как в PATCH организации. */
+  organization?: Record<string, unknown>
+}
+
+/** Ключи `fill`, которые пишутся контакту и организации, → имена полей в их API. */
+const RECORD_FILL = {
+  contact: {
+    names: { contactPhone: 'phones', contactEmail: 'emails', ...CONTACT_FILL_FIELDS },
+    custom: 'contactCustom',
+  },
+  organization: { names: ORGANIZATION_FILL_FIELDS, custom: 'organizationCustom' },
+} as const
+type RecordFill = (typeof RECORD_FILL)[keyof typeof RECORD_FILL]
+
+const FILL_KEYS = [
+  ...REQUIRABLE_SYSTEM_FIELDS,
+  RECORD_FILL.contact.custom,
+  RECORD_FILL.organization.custom,
+]
+
+/** Поля самой сделки в `fill`; прочие ключи разбираются отдельно. */
+const DEAL_FILL_KEYS = [
+  'amount',
+  'expectedCloseDate',
+  'organizationId',
+  'primaryContactId',
+  'ownerId',
+] as const
+
+/** Пустое значение: `fill` только заполняет, снять значение им нельзя. */
+const isBlank = (value: unknown): boolean =>
+  value === null ||
+  (typeof value === 'string' && value.trim() === '') ||
+  (Array.isArray(value) && value.length === 0)
+
+/** Поля контакта или организации из `fill` под именами их API; нет ни одного — undefined. */
+function readRecordFill(
+  body: Record<string, unknown>,
+  { names, custom: customKey }: RecordFill,
+): Result<Record<string, unknown> | undefined> {
+  const record: Record<string, unknown> = {}
+  for (const [key, field] of Object.entries(names)) {
+    const value = body[key]
+    if (value === undefined) continue
+    if (key === 'contactPhone' || key === 'contactEmail') {
+      if (typeof value !== 'string') return invalid(`fill.${key}`)
+      record[field] = [value]
+      continue
+    }
+    if (isBlank(value)) return invalid(`fill.${key}`)
+    record[field] = value
+  }
+  const custom = readCustomInput(body[customKey])
+  if (custom === null) return invalid(`fill.${customKey}`)
+  if (custom !== undefined) {
+    const cleared = Object.keys(custom).find((code) => isBlank(custom[code]))
+    if (cleared !== undefined) return invalid(`fill.${customKey}.${cleared}`)
+    if (Object.keys(custom).length > 0) record.custom = custom
+  }
+  return ok(Object.keys(record).length === 0 ? undefined : record)
+}
+
+/** Отказы контакта и организации без места ошибки → поле, о котором они. */
+const REFUSED_FIELDS: Partial<Record<string, string>> = {
+  OWNER_NOT_MEMBER: 'ownerId',
+  CONTACT_LANGUAGE_ARCHIVED: 'language',
+  ORGANIZATION_NOT_FOUND: 'organizationId',
+}
+
+/** Отказ записать поля контакта или организации — с их именами в `fill`. */
+function recordRefusal<Code extends string>(
+  refusal: Refusal<Code>,
+  { names, custom }: RecordFill,
+): Refusal<Code> {
+  const field = refusal.details?.field
+  if (typeof field === 'string') {
+    return { ...refusal, details: { ...refusal.details, path: `fill.${custom}.${field}` } }
+  }
+  const path = refusal.details?.path
+  const of = typeof path === 'string' ? path.split('.')[0] : REFUSED_FIELDS[refusal.code]
+  const key = Object.entries(names).find(([, name]) => name === of)?.[0]
+  if (key !== undefined) return { ...refusal, details: { path: `fill.${key}` } }
+  return of === 'custom' ? { ...refusal, details: { path: `fill.${custom}` } } : refusal
 }
 
 /** Отказ о поле из `fill` называет его вместе с ним: `fill.products.1.discount`. */
@@ -344,23 +438,58 @@ function readFill(value: unknown): Result<DealFill | undefined> {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return invalid('fill')
   const body = { ...(value as Record<string, unknown>) }
   if (body.amount === null) delete body.amount
-  const wrong =
-    unknownKey(body, REQUIRABLE_SYSTEM_FIELDS) ??
-    Object.keys(body).find((key) => body[key] === null)
+  const wrong = unknownKey(body, FILL_KEYS) ?? Object.keys(body).find((key) => body[key] === null)
   if (wrong !== undefined) return invalid(`fill.${wrong}`)
-  const { products: lines, contactPhone: phone, contactEmail: email, ...rest } = body
-  const fields = inFill(readFields(rest))
+  const fields = inFill(
+    readFields(Object.fromEntries(DEAL_FILL_KEYS.map((key) => [key, body[key]]))),
+  )
   if (!fields.ok) return fields
-  const products = inFill(readNewLines(lines))
+  const products = inFill(readNewLines(body.products))
   if (!products.ok) return products
-  if (phone !== undefined && typeof phone !== 'string') return invalid('fill.contactPhone')
-  if (email !== undefined && typeof email !== 'string') return invalid('fill.contactEmail')
+  const participants = inFill(readNewParticipants(body.participants))
+  if (!participants.ok) return participants
+  const labels = labelsInFill(readLabelIds(body.labels))
+  if (!labels.ok) return labels
+  const contact = readRecordFill(body, RECORD_FILL.contact)
+  if (!contact.ok) return contact
+  const organization = readRecordFill(body, RECORD_FILL.organization)
+  if (!organization.ok) return organization
   return ok({
     fields: fields.value,
     products: products.value,
-    ...(phone === undefined ? {} : { phone }),
-    ...(email === undefined ? {} : { email }),
+    participants: participants.value,
+    labels: labels.value ?? [],
+    ...(contact.value ? { contact: contact.value } : {}),
+    ...(organization.value ? { organization: organization.value } : {}),
   })
+}
+
+/** Отказ о метках из `fill`: `fill.labels`, у неверного id — и его номер. */
+function labelsInFill<T>(result: Result<T>): Result<T> {
+  if (result.ok) return result
+  const path = result.details?.path
+  const at = typeof path === 'string' ? path.replace('labelIds', 'labels') : 'labels'
+  return { ...result, details: { ...result.details, path: `fill.${at}` } }
+}
+
+/**
+ * `fill` массового переноса (тикет crm-fields/12, bulk-change.ts): одно значение на все сделки, поэтому
+ * только поля самой сделки и метки, а сумма — вместе с валютой.
+ */
+export function readBulkFill(value: unknown): Result<DealFill | undefined> {
+  if (value === undefined) return ok(undefined)
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return invalid('fill')
+  const { labels: labelIds, ...rest } = value as Record<string, unknown>
+  const wrong =
+    unknownKey(rest, [...BULK_FILL_FIELDS, 'currency']) ??
+    Object.keys(rest).find((key) => rest[key] === null)
+  if (wrong !== undefined) return invalid(`fill.${wrong}`)
+  if (rest.amount === undefined && rest.currency !== undefined) return invalid('fill.amount')
+  if (rest.amount !== undefined && rest.currency === undefined) return invalid('fill.currency')
+  const fields = inFill(readFields(rest))
+  if (!fields.ok) return fields
+  const labels = labelsInFill(readLabelIds(labelIds))
+  return labels.ok ? ok({ fields: fields.value, labels: labels.value ?? [] }) : labels
 }
 
 // ---- Проверки ссылок ------------------------------------------------------------------------
@@ -457,7 +586,10 @@ async function liveContact(
   return ok({ firstName: row.first_name, lastName: row.last_name })
 }
 
-async function organizationExists(ctx: DealContext, id: string): Promise<boolean> {
+export async function organizationExists(
+  ctx: Pick<DealContext, 'db'>,
+  id: string,
+): Promise<boolean> {
   const row = await ctx.db
     .selectFrom('organization')
     .select('id')
@@ -606,6 +738,8 @@ interface NewDeal {
   products?: readonly NewLine[]
   /** Участники по порядку (`participants` тела). */
   participants?: readonly NewParticipant[]
+  /** Метки — заблокированные (lockLabels): стоят до проверки требований выигрыша. */
+  labels?: readonly string[]
   /** Дата создания задним числом; нет — сейчас. */
   createdAt?: string | undefined
   /** Сделка создаётся сразу закрытой: что поменять в новой, чтобы выиграть или проиграть её. */
@@ -685,7 +819,7 @@ async function insertDeal(
     const contact = await liveContact(ctx, deal.contactId, 'bind')
     if (!contact.ok) return contact
   }
-  const participants = deal.participants ?? []
+  const { participants = [], labels = [] } = deal
   const people = await checkNewParticipants(ctx, deal.contactId, participants)
   if (!people.ok) return people
   if (deal.organizationId !== null && !(await organizationExists(ctx, deal.organizationId))) {
@@ -707,6 +841,8 @@ async function insertDeal(
     {
       id: null,
       hasProducts: (deal.products ?? []).length > 0,
+      hasLabels: labels.length > 0,
+      hasParticipants: participants.length > 0,
       amount: String(deal.amount),
       amount_entered: deal.amountEntered,
       expected_close_date: deal.expectedCloseDate,
@@ -743,6 +879,7 @@ async function insertDeal(
   const lines = await insertNewLines(ctx, { id, currency: deal.currency }, deal.products ?? [])
   if (!lines.ok) return lines
   await insertParticipants(ctx, id, participants)
+  await insertDealLabels(ctx, id, labels)
   const row = await finishNewDeal(ctx, id, custom.value)
   if (participants.length > 0) {
     // Та же строка истории, что у добавления в карточке (changeParticipants).
@@ -889,16 +1026,14 @@ async function createDeal(
           custom: custom ?? {},
           products: products.value,
           participants: participants.value,
+          labels,
           createdAt: fields.value.createdAt,
           close: close.value,
         },
         requirements,
       )
       if (!deal.ok) return deal
-      const warnings = joinWarnings(contactWarnings, deal.value)
-      if (labels.length === 0) return ok({ ...deal.value, ...warnings })
-      await insertDealLabels(ctx, deal.value.id, labels)
-      return ok({ ...(await dealView(ctx, await reloadDeal(ctx, deal.value.id))), ...warnings })
+      return ok({ ...deal.value, ...joinWarnings(contactWarnings, deal.value) })
     })
   // Участники — блокировки ещё нескольких контактов. Email нового контакта есть у другого — ссылка
   // «возможный дубль» уже держит того, и слияние его с участником, у которого id меньше, сцепляется с
@@ -1136,8 +1271,9 @@ async function duplicateDeal(c: Ctx, ctx: DealContext, id: string): Promise<Resu
  * `withProducts` — со строками товаров исходной сделки и в её валюте: цены строк — в ней. Сумма новой
  * сделки и тогда 0 (ADR 0003, «Підставити» — отдельное действие). Право — «сделки: изменять», как у
  * товаров новой сделки. Архивных товаров и организации из корзины в допродаже нет, это названо в
- * `notCopied`. `fill` — обязательные поля новой сделки (тикет crm-fields/11): её товары добавляются к
- * перенесённым, телефон и email пишутся контакту.
+ * `notCopied`. `fill` — обязательные поля новой сделки (тикеты crm-fields/11 и 12): её товары
+ * добавляются к перенесённым, метки и участники ставятся новой сделке, поля контакта и организации
+ * пишутся им. Участники требуют того же права, что товары.
  */
 async function createUpsell(
   c: Ctx,
@@ -1156,8 +1292,9 @@ async function createUpsell(
   if (body.title !== undefined && title === undefined) return invalid('title')
   const { withProducts = false } = body
   if (typeof withProducts !== 'boolean') return invalid('withProducts')
-  const addsProducts = withProducts || (fill !== undefined && fill.products.length > 0)
-  if (addsProducts && !can(ctx.permissions, 'deals', 'edit')) {
+  const adds =
+    withProducts || (fill?.products?.length ?? 0) > 0 || (fill?.participants?.length ?? 0) > 0
+  if (adds && !can(ctx.permissions, 'deals', 'edit')) {
     return refuse(403, 'PERMISSION_DENIED')
   }
   const input = { pipelineId, stageId, title, custom, fill, withProducts }
@@ -1185,13 +1322,22 @@ async function upsellOf(
   },
   requirements: StageRequirements,
 ): Promise<Result<CopiedDeal>> {
-  const filled = await fillContact(ctx, id, ctx.scope.read, fill)
+  const filled = await fillRecords(ctx, id, ctx.scope.read, fill)
   if (!filled.ok) return filled
   const found = await sourceDeal(ctx, id)
   if (!found.ok) return found
   const source = found.value
   const contactId = fill?.fields.primaryContactId ?? source.primary_contact_id
-  if (wroteElsewhere(fill, filled.value, contactId)) return refuse(503, 'RECORDS_BUSY')
+  const organization = await copyOrganization(ctx, source)
+  const organizationId = fill?.fields.organizationId ?? organization.id
+  if (
+    wroteElsewhere(filled.value, { primary_contact_id: contactId, organization_id: organizationId })
+  ) {
+    return refuse(503, 'RECORDS_BUSY')
+  }
+  const labels = fill?.labels ?? []
+  const locked = labelsInFill(await lockLabels(ctx, labels))
+  if (!locked.ok) return locked
   let target = pipelineId
   if (target === undefined) {
     const upsell = await ctx.db
@@ -1209,7 +1355,6 @@ async function upsellOf(
   if (!subject.ok) return subject
   // Телефон и email в название не попадают (тикет crm-integrations-api/21).
   const who = hasPhoneOrEmail(subject.value) ? NAMELESS : subject.value
-  const organization = await copyOrganization(ctx, source)
   const products = withProducts ? await linesToCopy(ctx, source.id) : { lines: [], dropped: false }
   return rollbackOnRefusal(ctx, async () => {
     const deal = await insertDeal(
@@ -1218,7 +1363,7 @@ async function upsellOf(
         title: title ?? `${who} — допродаж`.slice(0, MAX_TITLE_LENGTH),
         ...place,
         contactId,
-        organizationId: fill?.fields.organizationId ?? organization.id,
+        organizationId,
         amount: fill?.fields.amount ?? 0,
         amountEntered: fill?.fields.amount !== undefined,
         currency: withProducts ? (source.currency as DealCurrency) : DEFAULT_CURRENCY,
@@ -1226,10 +1371,16 @@ async function upsellOf(
         expectedCloseDate: fill?.fields.expectedCloseDate ?? null,
         custom: custom ?? {},
         products: [...products.lines, ...(fill?.products ?? [])],
+        participants: fill?.participants ?? [],
+        labels,
       },
       requirements,
     )
-    if (!deal.ok) return deal
+    if (!deal.ok) {
+      // Участники новой сделки пришли в `fill`: отказ о них называет и его.
+      const path = deal.details?.path
+      return typeof path === 'string' && path.startsWith('participants.') ? inFill(deal) : deal
+    }
     await recordChanges(ctx, { type: 'deal', id: deal.value.id }, [
       { field: 'upsellOfDealId', before: null, after: source.id },
     ])
@@ -1408,54 +1559,91 @@ const filling = <T>(
 ): Promise<Result<T>> =>
   fill === undefined ? act() : retryBusy(ctx.db, () => rollbackOnRefusal(ctx, act))
 
+/** Каким контакту и организации записаны поля из `fill`; нет — не записаны. */
+interface FilledRecords {
+  contactId?: string
+  organizationId?: string
+}
+
+/** Отказ «заполнять нечего»: у сделки нет записи, поля которой прислали; назван первый из них. */
+const noRecord = (fields: Record<string, unknown>, { names, custom }: RecordFill) =>
+  invalid(`fill.${Object.entries(names).find(([, name]) => name in fields)?.[0] ?? custom}`)
+
 /**
- * Телефон и email из `fill` — основному контакту сделки `id`: новому (`primaryContactId`) или нынешнему.
- * До строки сделки (порядок «ключи, контакт, потом сделка», тикет crm-intake/12), поэтому нынешний
- * читается без блокировки. Ответ — кому записано: вызывающий сверяет его с заблокированной сделкой
- * (wroteElsewhere); undefined — никому. `scope` — охват сделки: вне его отказ даст само действие.
+ * Поля контакта и организации из `fill` — основному контакту и организации сделки `id`: новым
+ * (`primaryContactId`, `organizationId`) или нынешним. До строки сделки (порядок «ключи, контакт, потом
+ * сделка», тикет crm-intake/12), поэтому нынешние читаются без блокировки. Ответ — кому записано:
+ * вызывающий сверяет его с заблокированной сделкой (wroteElsewhere). `scope` — охват сделки: вне его
+ * отказ даст само действие.
  */
-async function fillContact(
+async function fillRecords(
   ctx: DealContext,
   id: string,
   scope: Scope,
   fill: DealFill | undefined,
-): Promise<Result<string | undefined>> {
-  if (!fill) return ok(undefined)
-  const { phone, email, fields } = fill
-  if (phone === undefined && email === undefined) {
-    if (fields.primaryContactId) await shareContacts(ctx.db, [fields.primaryContactId])
-    return ok(undefined)
-  }
-  const deal = UUID.test(id) ? await findDeal(ctx, id, scope) : undefined
-  if (!deal || deal.deleted_at !== null) return ok(undefined)
-  const contactId = fields.primaryContactId ?? deal.primary_contact_id
-  if (contactId === null) {
-    return invalid(phone === undefined ? 'fill.contactEmail' : 'fill.contactPhone')
-  }
+): Promise<Result<FilledRecords>> {
+  if (!fill) return ok({})
+  const { fields, contact, organization, participants = [] } = fill
   const { permissions } = ctx
-  const written = await addContactKeys(
-    {
-      ...ctx,
-      ip: null,
-      scope: permissions.scopes.contacts,
-      dependents: NO_CONTACT_DEPENDENTS,
-    },
-    contactId,
-    { phone, email },
+  const filled: FilledRecords = {}
+  if (contact || organization) {
+    const deal = UUID.test(id) ? await findDeal(ctx, id, scope) : undefined
+    if (!deal || deal.deleted_at !== null) return ok({})
+    // Права — раньше записей сделки: иначе по коду отказа видно, есть ли у неё контакт и организация и
+    // что в них. Право изменять без права смотреть роли не дают (parseRolePermissions).
+    if (
+      (contact && !can(permissions, 'contacts', 'edit')) ||
+      (organization && !can(permissions, 'organizations', 'edit'))
+    ) {
+      return refuse(403, 'PERMISSION_DENIED')
+    }
+    if (contact) {
+      const contactId = fields.primaryContactId ?? deal.primary_contact_id
+      if (contactId === null) return noRecord(contact, RECORD_FILL.contact)
+      const written = await fillContactFields(
+        {
+          ...ctx,
+          ip: null,
+          scope: permissions.scopes.contacts,
+          dependents: NO_CONTACT_DEPENDENTS,
+        },
+        contactId,
+        contact,
+      )
+      if (!written.ok) return recordRefusal(written, RECORD_FILL.contact)
+      filled.contactId = contactId
+    }
+    if (organization) {
+      const organizationId = fields.organizationId ?? deal.organization_id
+      if (organizationId === null) return noRecord(organization, RECORD_FILL.organization)
+      const written = await fillOrganizationFields(
+        { ...ctx, ip: null },
+        organizationId,
+        organization,
+      )
+      if (!written.ok) {
+        // Коды отказа организации — те же, что у сделки и контакта, кроме её неверного поля.
+        const code = written.code === 'INVALID_ORGANIZATION' ? 'INVALID_DEAL' : written.code
+        return recordRefusal({ ...written, code }, RECORD_FILL.organization)
+      }
+      filled.organizationId = organizationId
+    }
+  }
+  const people = participants.map((person) => person.contactId)
+  await shareContacts(
+    ctx.db,
+    fields.primaryContactId ? [fields.primaryContactId, ...people] : people,
   )
-  if (written.ok) return ok(contactId)
-  const path = written.details?.path
-  if (typeof path !== 'string') return written
-  const field = path.startsWith('phones') ? 'contactPhone' : 'contactEmail'
-  return { ...written, details: { path: `fill.${field}` } }
+  return ok(filled)
 }
 
-/** Телефон или email из `fill` записаны (`written`) не контакту `current`: он сменился, пока ждали сделку. */
+/** Поля из `fill` записаны не тем контакту и организации, что у сделки: они сменились, пока её ждали. */
 const wroteElsewhere = (
-  fill: DealFill | undefined,
-  written: string | undefined,
-  current: string | null,
-): boolean => (fill?.phone !== undefined || fill?.email !== undefined) && written !== current
+  { contactId, organizationId }: FilledRecords,
+  current: Pick<PlacedDeal, 'primary_contact_id' | 'organization_id'>,
+): boolean =>
+  (contactId !== undefined && contactId !== current.primary_contact_id) ||
+  (organizationId !== undefined && organizationId !== current.organization_id)
 
 /** Что записать сделке вместе с постановкой на этап или выигрышем. */
 export interface PlacedValues {
@@ -1464,8 +1652,11 @@ export interface PlacedValues {
    * заполняет пустые).
    */
   custom?: CustomValues | undefined | ((row: DealRow) => CustomValues)
-  /** Системные поля (тикет crm-fields/11). */
-  fill?: DealFill | undefined
+  /**
+   * Системные поля (тикет crm-fields/11); функцией — как `custom`: только поля самой сделки и метки, без
+   * контакта, организации и участников. Повтора и отката у функции здесь нет: их даёт порция.
+   */
+  fill?: DealFill | undefined | ((row: DealRow) => Promise<DealFill>)
 }
 
 /** Сделка `row` после записи полей `fields` — для проверки требований этапа. */
@@ -1494,29 +1685,29 @@ async function placeDeal(
     placed: PlacedDeal,
   ) => Promise<Result<DealSet | null>>,
 ): Promise<Result<DealRow>> {
+  if (typeof fill === 'function') return placeFilled(ctx, id, customInput, fill, {}, place)
   return filling(ctx, fill, async () => {
-    const contact = await fillContact(ctx, id, ctx.scope.write, fill)
-    if (!contact.ok) return contact
-    return placeFilled(ctx, id, customInput, fill, contact.value, place)
+    const records = await fillRecords(ctx, id, ctx.scope.write, fill)
+    if (!records.ok) return records
+    return placeFilled(ctx, id, customInput, fill, records.value, place)
   })
 }
 
-/** Само действие placeDeal; `contactId` — кому записаны телефон и email из `fill`. */
+/** Само действие placeDeal; `records` — кому записаны поля контакта и организации из `fill`. */
 async function placeFilled(
   ctx: DealContext,
   id: string,
   customInput: PlacedValues['custom'],
-  fill: DealFill | undefined,
-  contactId: string | undefined,
+  fillInput: PlacedValues['fill'],
+  records: FilledRecords,
   place: Parameters<typeof placeDeal>[3],
 ): Promise<Result<DealRow>> {
   let custom: CustomWrite | undefined
-  const fields = fill?.fields ?? {}
   const changed = await changeDeal(ctx, id, async (row) => {
+    const fill = typeof fillInput === 'function' ? await fillInput(row) : fillInput
+    const { fields = {}, products = [], labels = [], participants = [] } = fill ?? {}
     const placed = placedDeal(row, fields)
-    if (wroteElsewhere(fill, contactId, placed.primary_contact_id)) {
-      return refuse(503, 'RECORDS_BUSY')
-    }
+    if (wroteElsewhere(records, placed)) return refuse(503, 'RECORDS_BUSY')
     const input = typeof customInput === 'function' ? customInput(row) : (customInput ?? {})
     const prepared = await prepareCustom(ctx, 'deal', row.custom, input)
     if (!prepared.ok) return prepared
@@ -1529,9 +1720,19 @@ async function placeFilled(
     if (!cleared.ok) return cleared
     const filled = await fieldsSet(ctx, row, fields)
     if (!filled.ok) return filled
-    if (fill && fill.products.length > 0) {
-      const lines = inFill(await addLines(ctx, row.id, fill.products))
+    if (products.length > 0) {
+      const lines = inFill(await addLines(ctx, row.id, products))
       if (!lines.ok) return lines
+    }
+    if (labels.length > 0) {
+      const labelled = labelsInFill(await changeDealLabels(ctx, row.id, { add: labels }))
+      if (!labelled.ok) return labelled
+    }
+    if (participants.length > 0) {
+      const added = inFill(
+        await appendParticipants(ctx, row.id, placed.primary_contact_id, participants),
+      )
+      if (!added.ok) return added
     }
     const set = await place(row, customAfter(row.custom, prepared.value), placed)
     if (!set.ok) return set
@@ -2038,15 +2239,17 @@ function readNewParticipants(value: unknown): Result<NewParticipant[]> {
 }
 
 /**
- * Можно ли поставить `people` участниками новой сделки с основным контактом `primaryId`: правила и
- * коды — как у addParticipant, отказ называет участника (`participants.1.contactId`).
+ * Можно ли поставить `people` участниками сделки с основным контактом `primaryId` и участниками
+ * `present` (у новой их нет): правила и коды — как у addParticipant, отказ называет участника
+ * (`participants.1.contactId`).
  */
 async function checkNewParticipants(
   ctx: DealContext,
   primaryId: string | null,
   people: readonly NewParticipant[],
+  present: readonly NewParticipant[] = [],
 ): Promise<Result<null>> {
-  const seen = new Set<string>()
+  const seen = new Set(present.map((person) => person.contactId))
   for (const [index, { contactId }] of people.entries()) {
     const details = { path: `participants.${index}.contactId` }
     if (contactId === primaryId) return refuse(409, 'CONTACT_IS_PRIMARY', details)
@@ -2079,6 +2282,29 @@ async function insertParticipants(
       })),
     )
     .execute()
+}
+
+/** Участники из `fill` — заблокированной сделке `dealId`, к имеющимся; в истории — одной строкой. */
+async function appendParticipants(
+  ctx: DealContext,
+  dealId: string,
+  primaryId: string | null,
+  people: readonly NewParticipant[],
+): Promise<Result<null>> {
+  const before = await ctx.db
+    .selectFrom('deal_participant')
+    .select(['contact_id as contactId', 'role'])
+    .where('deal_id', '=', dealId)
+    .orderBy('created_at')
+    .orderBy('contact_id')
+    .execute()
+  const checked = await checkNewParticipants(ctx, primaryId, people, before)
+  if (!checked.ok) return checked
+  await insertParticipants(ctx, dealId, people)
+  await recordChanges(ctx, { type: 'deal', id: dealId }, [
+    { field: 'participants', before, after: [...before, ...people] },
+  ])
+  return ok(null)
 }
 
 /** Изменение участников сделки: «было → стало» всем списком (поле participants). */

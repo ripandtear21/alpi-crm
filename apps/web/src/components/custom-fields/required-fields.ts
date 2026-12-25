@@ -3,6 +3,7 @@ import {
   type FieldValueProblem,
   fieldGroupAccess,
   isRequirableSystemField,
+  type MissingRecordField,
   type MissingSystemField,
   type PipelineSummary,
   type RequiredFieldName,
@@ -47,7 +48,25 @@ export function readRequiredFieldsMissing(
           typeof (f as MissingSystemField).fillable === 'boolean',
       )
     : []
-  return { fields, names, hiddenCount, ...(system.length > 0 ? { system } : {}) }
+  // Свои поля контакта и организации сделки (тикет crm-fields/12).
+  const records = Array.isArray(details.records)
+    ? details.records.filter(
+        (f): f is MissingRecordField =>
+          typeof f === 'object' &&
+          f !== null &&
+          ['contact', 'organization'].includes((f as MissingRecordField).entity) &&
+          typeof (f as MissingRecordField).code === 'string' &&
+          typeof (f as MissingRecordField).nameUk === 'string' &&
+          typeof (f as MissingRecordField).fillable === 'boolean',
+      )
+    : []
+  return {
+    fields,
+    names,
+    hiddenCount,
+    ...(system.length > 0 ? { system } : {}),
+    ...(records.length > 0 ? { records } : {}),
+  }
 }
 
 /**
@@ -55,15 +74,26 @@ export function readRequiredFieldsMissing(
  * Отказ ничего не записал, поэтому их значения нужны и следующей попытке, а в новом отказе этих
  * полей уже нет. Поле из нового отказа — как в нём; «заповнити не можна» из прежнего — уже не ответ.
  */
-export function mergeSystemMissing(
+export const mergeSystemMissing = (
   asked: readonly MissingSystemField[],
   next: readonly MissingSystemField[],
-): MissingSystemField[] {
-  const answered = asked.filter(
-    (field) => field.fillable && !next.some((item) => item.code === field.code),
-  )
-  return [...answered, ...next]
-}
+): MissingSystemField[] => mergeFillable(asked, next, (a, b) => a.code === b.code)
+
+/** То же для своих полей контакта и организации. */
+export const mergeRecordsMissing = (
+  asked: readonly MissingRecordField[],
+  next: readonly MissingRecordField[],
+): MissingRecordField[] =>
+  mergeFillable(asked, next, (a, b) => a.code === b.code && a.entity === b.entity)
+
+const mergeFillable = <T extends { fillable: boolean }>(
+  asked: readonly T[],
+  next: readonly T[],
+  same: (a: T, b: T) => boolean,
+): T[] => [
+  ...asked.filter((field) => field.fillable && !next.some((item) => same(item, field))),
+  ...next,
+]
 
 /**
  * То же для всего отказа: из своих полей остаются `editable` — те, что человек заполнял в форме.
@@ -79,12 +109,24 @@ export function mergeMissing(
     (name) => kept.includes(name.code) && !next.names.some((item) => item.code === name.code),
   )
   const system = mergeSystemMissing(asked.system ?? [], next.system ?? [])
+  const records = mergeRecordsMissing(asked.records ?? [], next.records ?? [])
   return {
     fields: [...kept, ...next.fields.filter((code) => !kept.includes(code))],
     names: [...named, ...next.names],
     hiddenCount: next.hiddenCount,
     ...(system.length > 0 ? { system } : {}),
+    ...(records.length > 0 ? { records } : {}),
   }
+}
+
+/** Действует ли правило «с этапа `from`» на этапе `stageId`; null — «только при выигрыше». */
+export function requiredAt(
+  pipeline: PipelineSummary,
+  from: string | null,
+  stageId: string,
+): boolean {
+  const order = (id: string | null) => pipeline.stages.findIndex((stage) => stage.id === id)
+  return order(from) !== -1 && order(from) <= order(stageId)
 }
 
 /**
@@ -98,7 +140,6 @@ export function requiredFor(
   pipeline: PipelineSummary,
   to: { stageId: string } | { won: true },
 ): FieldDefinitionSummary[] {
-  const order = (id: string | null) => pipeline.stages.findIndex((stage) => stage.id === id)
   return fields.filter((field) => {
     if (field.archivedAt !== null || field.purgeRequestedAt !== null) return false
     if (!visibleInPipeline(field, pipeline.id)) return false
@@ -106,10 +147,7 @@ export function requiredFor(
     if (field.required.mode !== 'stages') return false
     const rule = field.required.stages.find((s) => s.pipelineId === pipeline.id)
     if (!rule) return false
-    if ('won' in to) return true
-    const from = order(rule.stageId)
-    const target = order(to.stageId)
-    return from !== -1 && target !== -1 && from <= target
+    return 'won' in to || requiredAt(pipeline, rule.stageId, to.stageId)
   })
 }
 

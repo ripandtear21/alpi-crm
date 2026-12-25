@@ -188,6 +188,12 @@ li.directory__card--archived {
   max-width: 36rem;
 }
 
+/* Поля сделки, контакта и организации — частями: заголовок части мельче заголовка блока. */
+.directory .directory__required .directory__required-group > legend {
+  font: 500 var(--fs-body) / var(--lh-meta) var(--ff-text);
+  letter-spacing: normal;
+}
+
 .directory .directory__required label.directory__required-field {
   display: grid;
   grid-template-columns: minmax(8rem, 2fr) minmax(0, 3fr);

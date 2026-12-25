@@ -16,6 +16,7 @@ import {
   type FieldDraft,
   isEmptyFieldValue,
 } from '../../components/custom-fields/field-values.ts'
+import { RequiredFieldInputs } from '../../components/custom-fields/required-field-inputs.tsx'
 import {
   type CollectedValues,
   collectOptional,
@@ -28,10 +29,7 @@ import {
   requiredFor,
   splitByAccess,
 } from '../../components/custom-fields/required-fields.ts'
-import {
-  RequiredFieldInputs,
-  useMissingFieldsText,
-} from '../../components/custom-fields/required-fields-form.tsx'
+import { useMissingFieldsText } from '../../components/custom-fields/required-fields-form.tsx'
 import { DateInput, useDateProblem } from '../../components/date-input/date-input.tsx'
 import { LABEL_LIMITS } from '../../components/deal-labels/deal-label-errors.ts'
 import { dealLabelsQueryKey, useDealLabels } from '../../components/deal-labels/deal-labels-api.tsx'

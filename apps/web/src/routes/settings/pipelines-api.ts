@@ -7,6 +7,8 @@ import type {
   PipelineSummary,
   ProjectAccess,
   ProjectSettings,
+  RecordFieldRule,
+  RequiredRecord,
   StageSummary,
 } from '@alpi/shared'
 import { projectHeaders } from '../../components/project-switcher/projects-api.ts'
@@ -48,6 +50,9 @@ export interface DirectoryChange {
   archived?: boolean
 }
 
+/** Правило на своём поле контакта или организации в запросе. */
+export type RecordRuleInput = Pick<RecordFieldRule, 'fieldId' | 'stageId'>
+
 export interface PipelinesApi {
   /** Свои права в проекте: по ним экран показывает кнопки (section-rights.tsx). */
   access(projectId: string): Promise<ProjectAccess>
@@ -73,6 +78,8 @@ export interface PipelinesApi {
   removeStage(projectId: string, pipelineId: string, stageId: string): Promise<void>
   /** Пользовательские поля сделки, видимые пользователю, без архивных (тикет crm-fields/07). */
   dealFields(projectId: string): Promise<FieldDefinitionSummary[]>
+  /** Свои поля контакта или организации, видимые пользователю (тикет crm-fields/12). */
+  recordFields(projectId: string, entity: RequiredRecord): Promise<FieldDefinitionSummary[]>
   /** Поля карточки канбана воронки (до 3). */
   cardFields(projectId: string, pipelineId: string): Promise<KanbanCardFields>
   setCardFields(
@@ -80,13 +87,14 @@ export interface PipelinesApi {
     pipelineId: string,
     fieldIds: string[],
   ): Promise<KanbanCardFields>
-  /** Обязательные системные поля сделки в воронке (тикет crm-fields/11). */
+  /** Обязательные поля в воронке, кроме своих полей сделки (тикеты crm-fields/11 и 12). */
   requiredFields(projectId: string, pipelineId: string): Promise<PipelineRequiredFields>
-  /** Заменяет правила воронки целиком. */
+  /** Заменяет правила воронки целиком; без `custom` правила на своих полях остаются. */
   setRequiredFields(
     projectId: string,
     pipelineId: string,
     rules: PipelineRequiredFields['rules'],
+    custom?: RecordRuleInput[],
   ): Promise<PipelineRequiredFields>
   listLostReasons(projectId: string): Promise<LostReasonGroupSummary[]>
   /** Настройка проекта «Вимагати причину програшу» (`GET /project`, тикет crm-deals/25). */
@@ -153,14 +161,18 @@ export function createPipelinesApi(
     removeStage: (projectId, pipelineId, stageId) =>
       send(projectId, 'DELETE', `${stages(pipelineId)}/${stageId}`),
     dealFields: (projectId) => send(projectId, 'GET', '/fields?entity=deal'),
+    recordFields: (projectId, entity) => send(projectId, 'GET', `/fields?entity=${entity}`),
     cardFields: (projectId, pipelineId) =>
       send(projectId, 'GET', `/pipelines/${pipelineId}/card-fields`),
     setCardFields: (projectId, pipelineId, fieldIds) =>
       send(projectId, 'PUT', `/pipelines/${pipelineId}/card-fields`, { fieldIds }),
     requiredFields: (projectId, pipelineId) =>
       send(projectId, 'GET', `/pipelines/${pipelineId}/required-fields`),
-    setRequiredFields: (projectId, pipelineId, rules) =>
-      send(projectId, 'PUT', `/pipelines/${pipelineId}/required-fields`, { rules }),
+    setRequiredFields: (projectId, pipelineId, rules, custom) =>
+      send(projectId, 'PUT', `/pipelines/${pipelineId}/required-fields`, {
+        rules,
+        ...(custom === undefined ? {} : { custom }),
+      }),
     listLostReasons: (projectId) => send(projectId, 'GET', '/lost-reasons'),
     lostReasonRequired: async (projectId) =>
       (await send<ProjectSettings>(projectId, 'GET', '/project', undefined, '/api'))

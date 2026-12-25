@@ -1,8 +1,10 @@
+import { REQUIRABLE_SYSTEM_FIELDS } from '@alpi/shared'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createMemoryHistory, RouterProvider } from '@tanstack/react-router'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { I18nextProvider } from 'react-i18next'
 import { describe, expect, it } from 'vitest'
+import { fieldDef } from '../../components/custom-fields/fake-custom-fields-api.ts'
 import { axeViolations } from '../../components/filter-menu/axe.ts'
 import { fakeProjectsApi } from '../../components/project-switcher/fake-projects-api.ts'
 import { createI18n, type Language } from '../../i18n/index.ts'
@@ -369,7 +371,7 @@ describe('обязательные поля угоди в настройке в�
     if (!pipeline) throw new Error('нет воронки')
     const form = await formReady()
     const lists = within(form).getAllByRole('combobox') as HTMLSelectElement[]
-    expect(lists).toHaveLength(8)
+    expect(lists).toHaveLength(REQUIRABLE_SYSTEM_FIELDS.length)
     expect(lists.map((list) => list.value)).toEqual(lists.map(() => ''))
     expect(
       within(lists[0] as HTMLElement)
@@ -416,6 +418,78 @@ describe('обязательные поля угоди в настройке в�
       ),
     ).toBeTruthy()
     expect(screen.queryByRole('form', { name: NAME })).toBeNull()
+  })
+
+  // Тикет crm-fields/12.
+  const club = fieldDef({ groupId: 'g', entity: 'contact', code: 'club', nameUk: 'Клуб' })
+  const size = fieldDef({ groupId: 'g', entity: 'organization', code: 'size', nameUk: 'Штат' })
+
+  it('поля контакта и организации, свои тоже: выбираются и снимаются', async () => {
+    const api = fakePipelinesApi()
+    api.recordFieldList = {
+      contact: [club, { ...club, id: 'archived', nameUk: 'Старе', archivedAt: '2026-12-01' }],
+      organization: [size],
+    }
+    const pipeline = api.pipelines[0]
+    if (!pipeline) throw new Error('нет воронки')
+    await renderAt('/settings/pipelines', { api })
+    const form = await formReady()
+    const contact = within(within(form).getByRole('group', { name: 'Основний контакт' }))
+    expect(contact.queryByLabelText('Старе')).toBeNull()
+    fireEvent.change(contact.getByLabelText('Клуб'), { target: { value: 'won' } })
+    fireEvent.change(contact.getByLabelText('Посада контакту'), { target: { value: 'won' } })
+    fireEvent.change(within(form).getByLabelText('Мітки'), { target: { value: 'won' } })
+    fireEvent.click(within(form).getByRole('button', { name: 'Зберегти обов’язкові поля' }))
+    await waitFor(() => expect(form.isConnected).toBe(false))
+    expect(api.requiredFieldRules[pipeline.id]).toEqual([
+      { field: 'labels', stageId: null },
+      { field: 'contactJobTitle', stageId: null },
+    ])
+    expect(api.recordRules[pipeline.id]).toMatchObject([{ fieldId: club.id, stageId: null }])
+
+    const saved = await formReady()
+    fireEvent.change(within(saved).getByLabelText('Клуб'), { target: { value: '' } })
+    fireEvent.click(within(saved).getByRole('button', { name: 'Зберегти обов’язкові поля' }))
+    await waitFor(() => expect(api.recordRules[pipeline.id]).toEqual([]))
+  })
+
+  it('свои поля не прочитаны: правила на них форма не показывает и не снимает', async () => {
+    const api = fakePipelinesApi()
+    const pipeline = api.pipelines[0]
+    if (!pipeline) throw new Error('нет воронки')
+    const kept = {
+      fieldId: club.id,
+      entity: 'contact' as const,
+      ...{ code: 'club', nameUk: 'Клуб', nameRu: null, stageId: null },
+    }
+    api.recordRules[pipeline.id] = [kept]
+    api.failRecordFields = true
+    await renderAt('/settings/pipelines', { api })
+    const form = await formReady()
+    expect(within(form).getByRole('alert').textContent).toContain('власні поля контакту')
+    fireEvent.change(within(form).getByLabelText('Сума'), { target: { value: 'won' } })
+    fireEvent.click(within(form).getByRole('button', { name: 'Зберегти обов’язкові поля' }))
+    await waitFor(() => expect(api.requiredFieldRules[pipeline.id]).toHaveLength(1))
+    expect(api.recordRules[pipeline.id]).toEqual([kept])
+  })
+
+  it('поля закрытых для роли разделов не названы: сказано, сколько на них требований', async () => {
+    const access = accessOf('admin')
+    access.permissions.actions.contacts = []
+    const api = fakePipelinesApi({ access })
+    api.recordFieldList.contact = [club]
+    const pipeline = api.pipelines[0]
+    if (!pipeline) throw new Error('нет воронки')
+    api.hiddenStages[pipeline.id] = [null, null]
+    await renderAt('/settings/pipelines', { api })
+    const form = await formReady()
+    expect(within(form).getByText('Ще 2 вимоги — на поля, недоступні вашій ролі.')).toBeTruthy()
+    for (const name of ['Клуб', 'Учасники', 'Посада контакту']) {
+      expect(within(form).queryByLabelText(name)).toBeNull()
+    }
+    // Телефон и email названы и без права на контакты, как в тикете 11.
+    expect(within(form).getByLabelText('Телефон контакту')).toBeTruthy()
+    expect(within(form).getByLabelText('Адреса організації')).toBeTruthy()
   })
 })
 

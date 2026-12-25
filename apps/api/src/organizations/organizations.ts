@@ -265,6 +265,22 @@ async function updateOrganization(
   return ok(after)
 }
 
+/**
+ * Поля организации `id` из формы обязательных полей сделки (тикет crm-fields/12, deals/deals.ts):
+ * `fields` — как в PATCH организации. Право «организации: изменять» проверяет вызывающий — до чтения
+ * записей сделки.
+ */
+export async function fillOrganizationFields(
+  ctx: OrganizationContext,
+  id: string,
+  fields: Record<string, unknown>,
+): Promise<Result<null>> {
+  const input = parseInput(fields, false)
+  if (!input.ok) return input
+  const updated = await updateOrganization(ctx, id, input.value)
+  return updated.ok ? ok(null) : updated
+}
+
 /** В корзину. Зовут маршрут и движки отката (history/undo/records.ts). */
 export async function trashOrganization(
   ctx: OrganizationContext,
