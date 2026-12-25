@@ -7,7 +7,7 @@ import {
   ROLE_TEMPLATES,
   type RolePermissions,
 } from '@alpi/shared'
-import type { Transaction } from 'kysely'
+import { sql, type Transaction } from 'kysely'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { CODE_RATE_LIMIT, SESSION_CODE_LIMIT } from '../auth/attempt-limit.ts'
 import { withSyncProject } from '../pipedrive-sync/context.ts'
@@ -1103,25 +1103,26 @@ describe('гонки: сброс посреди запроса самого че
     await expectOnlyTemporary(user, temporary, [user.password, next])
   })
 
-  it('вход создал сессию по прежнему паролю, пока сброс считал хеш временного, и оборвался: сессии нет', async () => {
+  // Сессия появляется, когда сброс прежние сессии уже удалил и пишет временный пароль.
+  it('вход создал сессию по прежнему паролю посреди сброса и оборвался: сессии нет', async () => {
     const user = await newMember()
-    const { res } = await during(
-      passwords,
-      'hash',
-      'after',
-      () => reset(user.id),
-      () =>
-        h.owner
-          .insertInto('session')
-          .values({
-            id: randomUUID(),
-            user_id: user.id,
-            token: randomUUID(),
-            expires_at: new Date(Date.now() + 3_600_000),
-          })
-          .execute(),
-    )
-    expect(res.status).toBe(200)
+    await sql`
+      create function late_session() returns trigger language plpgsql security definer as $$ begin
+        insert into session (id, token, user_id, expires_at)
+          values ('late-session', 'late-session', new.user_id, now() + interval '1 day');
+        return null;
+      end $$
+    `.execute(h.owner)
+    await sql`
+      create trigger late_session after update of password on account
+        for each row execute function late_session()
+    `.execute(h.owner)
+    try {
+      expect((await reset(user.id)).status).toBe(200)
+    } finally {
+      await sql`drop trigger late_session on account`.execute(h.owner)
+      await sql`drop function late_session()`.execute(h.owner)
+    }
     expect(await loginState(user.id)).toMatchObject({ sessions: 0 })
   })
 

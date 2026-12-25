@@ -9,7 +9,7 @@ Kind: pr · Epic: crm-build · Ticket: 37 · PR: - · Language: ru
 
 ## 2. Кто меняет своё имя
 
-Code: `apps/api/src/members/service.ts:909-918` · key lines: 912, 913, 914, 915
+Code: `apps/api/src/members/service.ts:905-914` · key lines: 908, 909, 910, 911
 ```ts
   const { userId, isAdmin } = ctx.actor
   const account = await lockAccount(ctx.db, { id: userId })
@@ -30,7 +30,7 @@ Code: `apps/api/src/members/service.ts:909-918` · key lines: 912, 913, 914, 915
 
 ## 3. Email здесь не принимается
 
-Code: `apps/api/src/members/members.ts:241-249` · key lines: 245
+Code: `apps/api/src/members/members.ts:243-251` · key lines: 247
 ```ts
       .patch('/me', async (c) => {
         if (!(await requestAccess(c))) return problem(c, 403, 'PERMISSION_DENIED')
@@ -77,7 +77,7 @@ Code: `apps/web/src/routes/settings/members-page.tsx:181-182` · key lines: 182
 
 ## 6. Команда не действует без подтверждения
 
-Code: `apps/api/src/cli/reset-owner-sign-in.ts:66-71` · key lines: 66, 71
+Code: `apps/api/src/cli/reset-owner-sign-in.ts:65-70` · key lines: 65, 70
 ```ts
   const early = refusal(await lockAccount(db, { email }), email)
   if (early) {
@@ -94,7 +94,7 @@ Code: `apps/api/src/cli/reset-owner-sign-in.ts:66-71` · key lines: 66, 71
 
 ## 7. Сброс один на всех
 
-Code: `apps/api/src/members/service.ts:830-838` · key lines: 830, 831, 832, 838
+Code: `apps/api/src/members/service.ts:827-835` · key lines: 827, 828, 829, 835
 ```ts
   await deleteSessions(db, account.id)
   await storeTemporaryPassword(db, account, password)
@@ -110,18 +110,18 @@ Code: `apps/api/src/members/service.ts:830-838` · key lines: 830, 831, 832, 838
 - Почему здесь: код уже был у сброса участнику, он вынесен без изменений порядка. Сессии удаляются дважды: причина — в комментарии над функцией.
 - Без него: в команде был бы второй экземпляр сброса, и забытый в нём шаг оставил бы кому-то вход.
 - Требование: [Что сделать](../issues/37-own-name-owner-sign-in.md#что-сделать)
-- Риски и пробелы test-ов: вход, который заканчивается одновременно с командой, отдельным тестом не проверен; его отклоняет прежний `auth/sign-in-guard.ts`.
+- Риски и пробелы test-ов: известный браузер и сессия, которые появились во время сброса, проверены вставкой посередине транзакции. Настоящий одновременный вход не проверен, его отклоняет прежний `auth/sign-in-guard.ts`.
 
 ## 8. След в журнале, без секретов
 
-Code: `apps/api/src/cli/reset-owner-sign-in.ts:89-102` · key lines: 92, 93, 94, 96
+Code: `apps/api/src/cli/reset-owner-sign-in.ts:87-100` · key lines: 90, 91, 92, 94
 ```ts
   const failure = await db.transaction().execute(async (trx) => {
     const account = await lockAccount(trx, { email })
     // Пока вводили пароль, учётную запись могли изменить.
     const late = refusal(account, email)
     if (!account || late) return late
-    await replaceSignIn(trx, account, hash)
+    await replaceSignIn(trx, account, password)
     await audit.recordSystem(trx, {
       action: 'auth.owner_sign_in_reset',
       actorId: null,
@@ -152,10 +152,10 @@ Code: `apps/api/src/cli/reset-owner-sign-in.ts:89-102` · key lines: 92, 93, 94,
 
 1. Человек — администратор в одном проекте и менеджер в другом. Сменит ли он своё имя?
    - Ответ: нет. Имя одно на все проекты, и правка была бы видна там, где он не администратор. Владельца системы это правило не касается.
-   - Строки: `apps/api/src/members/service.ts:909-918`
+   - Строки: `apps/api/src/members/service.ts:905-914`
 2. Почему владельца системы проверяют в команде дважды?
    - Ответ: между первой проверкой и записью человек вводит пароль. За это время учётную запись могли заблокировать или снять с неё роль; вторая проверка идёт под блокировкой строки.
-   - Строки: `apps/api/src/cli/reset-owner-sign-in.ts:89-102`
+   - Строки: `apps/api/src/cli/reset-owner-sign-in.ts:87-100`
 3. Что получит администратор, если отправит в запросе своё новое имя вместе с новым email?
    - Ответ: отказ целиком, имя тоже останется прежним. Email — это вход, его меняет другой администратор.
-   - Строки: `apps/api/src/members/members.ts:241-249`
+   - Строки: `apps/api/src/members/members.ts:243-251`
