@@ -192,10 +192,14 @@ describe('цены товара по валютам проекта', () => {
       const archived = pathError('CURRENCY_ARCHIVED', 'prices.USD')
       const id = await stored({ USD: 40 })
       expect((await product(id)).prices.USD).toBe(40)
-      expect(await json(await change(id, { name: 'Нова назва', prices: { USD: 40 } }))).toMatchObject(
-        { name: 'Нова назва', prices: { USD: 40 } },
+      expect(
+        await json(await change(id, { name: 'Нова назва', prices: { USD: 40 } })),
+      ).toMatchObject({ name: 'Нова назва', prices: { USD: 40 } })
+      await refused(
+        await change(id, { name: 'Ще одна', prices: { EUR: 1, USD: 41 } }),
+        422,
+        archived,
       )
-      await refused(await change(id, { name: 'Ще одна', prices: { EUR: 1, USD: 41 } }), 422, archived)
       expect(await product(id)).toMatchObject({
         name: 'Нова назва',
         prices: { EUR: null, UAH: null, USD: 40 },

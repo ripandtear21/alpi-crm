@@ -409,8 +409,7 @@ describe('валюты проекта', () => {
       const res = await call(admin, 'POST', '/currencies', { code: 'GBP' })
       await refused(res, 409, {
         code: 'CURRENCY_ADD_CLOSED',
-        detail:
-          'Добавлять валюты пока нельзя: итоги в гривне считаются только по EUR, UAH и USD.',
+        detail: 'Добавлять валюты пока нельзя: итоги в гривне считаются только по EUR, UAH и USD.',
       })
       expect(await all()).toEqual(before)
     })
@@ -606,10 +605,15 @@ describe('валюты проекта', () => {
     })
 
     it('копия и допродажа с товарами сохраняют архивную валюту исходной сделки', async () => {
+      // Цену в долларах поставили, пока он действовал; потом его убрали в архив.
+      const setArchived = async (archived: boolean) =>
+        json(await call(admin, 'PUT', '/currencies/USD', { archived }))
+      await setArchived(false)
       const product = await send<ProductSummary>('/products', {
         name: `Курс ${++counter}`,
         prices: { USD: 40 },
       })
+      await setArchived(true)
       const id = await oldDeal()
       const line = { productId: product.id, quantity: 1 }
       await json(await call(admin, 'POST', `/deals/${id}/products`, line), 201)

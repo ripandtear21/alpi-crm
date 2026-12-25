@@ -1620,7 +1620,9 @@ describe('pnpm seed', () => {
         .returning('id')
         .executeTakeFirstOrThrow()
       const [handProduct, lonelyProduct] = [
-        { id: await insertProduct(h.owner, { project_id: alpi, name: 'Ручний товар' }, { EUR: 10 }) },
+        {
+          id: await insertProduct(h.owner, { project_id: alpi, name: 'Ручний товар' }, { EUR: 10 }),
+        },
         {
           id: await insertProduct(
             h.owner,

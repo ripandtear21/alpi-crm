@@ -1,19 +1,22 @@
-import type { ProductPrices, ProductSummary, ProjectAccess } from '@alpi/shared'
+import type { CurrencyCode, ProductSummary, ProjectAccess } from '@alpi/shared'
 import { projectHeaders } from '../../components/project-switcher/projects-api.ts'
 import { projectAccess, RolesApiError } from './roles-api.ts'
 
 // Запросы каталога товаров к API (apps/api/src/products/products.ts): `/api/v1/products`, в
 // контексте проекта. Отказ — RolesApiError с кодом ответа, как у остальных экранов настроек.
 
+/** Цены в запросе: только названные валюты. */
+type PriceInput = Record<CurrencyCode, number | null>
+
 export interface ProductInput {
   name: string
-  prices: Partial<ProductPrices>
+  prices: PriceInput
 }
 
 /** Изменение товара: названные поля; цена null — убрать цену в этой валюте. */
 export interface ProductChange {
   name?: string
-  prices?: Partial<ProductPrices>
+  prices?: PriceInput
   archived?: boolean
 }
 

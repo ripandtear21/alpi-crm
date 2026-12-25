@@ -546,9 +546,7 @@ describe('справочники Pipedrive', () => {
     const rows = await counts()
     // Цены — снова столбцами, как их загрузил прежний код, и перенесены миграцией ещё раз.
     for (const step of [down, up]) {
-      await sync.owner
-        .transaction()
-        .execute((trx) => step(trx as unknown as Kysely<unknown>))
+      await sync.owner.transaction().execute((trx) => step(trx as unknown as Kysely<unknown>))
     }
     expect(await catalog()).toEqual(before)
     await syncDictionaries(sync.appDb, await onlyA())

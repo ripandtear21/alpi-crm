@@ -209,8 +209,7 @@ export function currenciesRoutes() {
   app.delete('/:code', settings, deleteCurrency)
   return app.post('/', settings, (c) =>
     problem(c, 409, 'CURRENCY_ADD_CLOSED' satisfies CurrenciesErrorCode, {
-      detail:
-        'Добавлять валюты пока нельзя: итоги в гривне считаются только по EUR, UAH и USD.',
+      detail: 'Добавлять валюты пока нельзя: итоги в гривне считаются только по EUR, UAH и USD.',
     }),
   )
 }

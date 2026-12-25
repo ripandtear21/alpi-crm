@@ -305,6 +305,13 @@ describe('цены товара отдельной таблицей (0097_produc
     const [first, second] = [await add('Перший'), await add('Другий')]
     await owner.deleteFrom('product').where('id', '=', first).execute()
     expect([await prices(first), await prices(second)]).toEqual([{}, { USD: '3.00' }])
+    // Очередь каскадов задаёт номер внешнего ключа: созданный заново товар встаёт после списка валют.
+    // Цена должна уйти и тогда, раньше проверки ссылки на валюту.
+    await sql`
+      alter table product drop constraint product_project_id_fkey,
+        add constraint product_project_id_fkey
+          foreign key (project_id) references project (id) on delete cascade
+    `.execute(owner)
     await owner.deleteFrom('project').where('id', '=', id).execute()
     expect(await prices(second)).toEqual({})
   })
