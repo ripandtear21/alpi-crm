@@ -410,8 +410,9 @@ curl -X PATCH -H "$AUTH" -H "$JSON" -H 'Idempotency-Key: call-0001-note-v2' "$CR
 
 ### Файлы
 
-У сделок, контактов и организаций маршруты одинаковые: `/v1/deals/{id}/files`, `/v1/contacts/{id}/files`,
-`/v1/organizations/{id}/files`.
+У сделок, контактов, организаций и задач маршруты одинаковые: `/v1/deals/{id}/files`,
+`/v1/contacts/{id}/files`, `/v1/organizations/{id}/files`, `/v1/tasks/{id}/files`. Права на файл задачи —
+права на саму задачу.
 
 | № | Pipedrive | CRM | Что иначе |
 |---|---|---|---|
@@ -627,7 +628,7 @@ curl -X PATCH -H "$AUTH" -H "$JSON" -H 'Idempotency-Key: camp-0002-label' \
 | В1 | изменение сделки (`updated.deal`, `change.deal`) с прошлым этапом | событие `deal.stage_changed` с `from` и `to` | Приходит только смена этапа. Значений полей в событии нет: дочитайте С3 |
 | В4 | `updated.deal`, `updated.person`, `updated.organization` — любые поля | `deal.updated`, `contact.updated`, `organization.updated` | Одна правка — одно событие. `changed_fields` — какие поля изменились, без значений: прежних и новых в событии нет, дочитайте запись. Воронка, этап, итог, ответственный и архив сделки — свои события, в `deal.updated` их нет |
 | В5 | `added.organization`, `added.note` | `organization.created`, `note.created`, `note.updated`, `file.created` | У заметки и файла — id записи, к которой они прикреплены |
-| В6 | `deleted.deal`, `deleted.person` и другие удаления | `deal.trashed`, `contact.trashed`, `organization.trashed`, `note.trashed`, `file.trashed`; возврат — `deal.restored`, `contact.restored`, `organization.restored`, `note.restored`, `file.restored` | «Удалить» в CRM — убрать в корзину. Файл, удалённый человеком, стирается сразу и не возвращается. О стирании из корзины через 30 дней события нет |
+| В6 | `deleted.deal`, `deleted.person` и другие удаления | `deal.trashed`, `contact.trashed`, `organization.trashed`, `note.trashed`, `file.trashed`; возврат — `deal.restored`, `contact.restored`, `organization.restored`, `note.restored`, `file.restored` | «Удалить» в CRM — убрать в корзину. Файл сделки, контакта или организации, удалённый человеком, стирается сразу и не возвращается; файл задачи уходит в корзину. О стирании из корзины через 30 дней события нет |
 | В2 | `updated.activity` | `task.updated`, `task.completed` | Только задачи. Сигнала о звонках нет: открытый вопрос, решается до дня перехода |
 | В3 | `POST {pipeline, stage}` от автоматизации | `deal.stage_changed` | Счётчики — по `to.pipeline_id` и `to.stage_id` |
 
@@ -1170,7 +1171,7 @@ curl -G -H "$AUTH" "$CRM/api/v1/registrations" -d limit=200 \
    удалили, а сделку оставили.
    Основное, что **не сдвигает**: участники сделки; новые регистрации; создание и правка
    невыполненной задачи, снятие отметки о выполнении; правка, закрепление и удаление заметки,
-   удаление файла; правка полей контакта и организации, их заметки и файлы.
+   удаление файла, файлы задач; правка полей контакта и организации, их заметки и файлы.
    Перечень не полный, и по `updatedAt` нельзя судить, что именно изменилось: сравнивайте сами данные.
 2. Листайте по возрастанию `updatedAt`: сделка, которую изменили посреди выгрузки, уйдёт в конец и
    придёт ещё раз. Повторы убирайте по `id`, оставляя последнюю версию.

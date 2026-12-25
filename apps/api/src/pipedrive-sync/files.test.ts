@@ -1317,14 +1317,14 @@ describe('файлы Pipedrive: доработка круга 1', () => {
     await runFiles(options({ now: () => DAY_6 }))
     const passed = await filesState(app)
     expect(passed.failures).toEqual({})
-    // Файл только задачи: в CRM его не к чему привязать — пройден, в done.
-    addFile(7971, { deal_id: null, activity_id: 5 })
+    // Файл только товара: в CRM его не к чему привязать — пройден, в done.
+    addFile(7971, { deal_id: null, product_id: 5 })
     await fresh({ complete: false, start: 0 })
     const run = await runFiles(options({ now: () => DAY_6 }))
     expect(run.status).toBe('done')
     let state = await filesState(app)
     expect(state.failures).toEqual({})
-    expect(state.settled['7971']).toBe('no_target')
+    expect(state.settled['7971']).toBe('no_record')
     expect(state.done).toBe(passed.done + 1)
     expect(state.done).toBe(state.total)
 

@@ -213,7 +213,7 @@ describe('задачи pnpm seed', () => {
   )
 
   it(
-    '--reset: проект, где руками поставили задачу без сделки, контакта и организации, остаётся',
+    '--reset: проект, где руками поставили задачу без сделки, контакта и организации, остаётся; задача seed с приложенным руками файлом — тоже',
     async () => {
       await h.owner.deleteFrom('project').execute()
       expect(await runSeed(deps, SCALE)).toBe(0)
@@ -241,11 +241,27 @@ describe('задачи pnpm seed', () => {
         })
         .returning('id')
         .executeTakeFirstOrThrow()
+      const withFile = await h.owner
+        .selectFrom('task')
+        .select('id')
+        .where('project_id', '=', franch)
+        .where('id', '!=', hand.id)
+        .orderBy('id')
+        .executeTakeFirstOrThrow()
+      await sql`
+        insert into file (id, project_id, task_id, name, external_url, author_id)
+        values (gen_random_uuid(), ${franch}::uuid, ${withFile.id}::uuid, 'Програма',
+          'https://files.example.com/a', ${owner.id})
+      `.execute(h.owner)
 
       expect(await runSeed(deps, ['--reset'])).toBe(0)
 
       const tasks = await h.owner.selectFrom('task').select(['id', 'project_id']).execute()
-      expect(tasks).toEqual([{ id: hand.id, project_id: franch }])
+      expect(new Set(tasks.map((t) => t.id))).toEqual(new Set([hand.id, withFile.id]))
+      expect(tasks.every((t) => t.project_id === franch)).toBe(true)
+      expect(await h.owner.selectFrom('file').select('task_id').execute()).toEqual([
+        { task_id: withFile.id },
+      ])
       expect(await projectId('franch')).toBe(franch)
       const alpi = await h.owner
         .selectFrom('project')

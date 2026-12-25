@@ -1,12 +1,15 @@
-import type { TaskBusy, TaskPriority } from '@alpi/shared'
+import type { ProjectAccess, TaskBusy, TaskPriority } from '@alpi/shared'
 import type { TaskTypeSummary } from '../../routes/settings/task-types-api.ts'
 import { projectHeaders } from '../project-switcher/projects-api.ts'
+import { createTimelineApi } from '../timeline/timeline-api.ts'
 
 // Запросы задач к API (apps/api/src/tasks, тикет crm-tasks/04): `/api/v1/tasks`, всё — в
 // контексте проекта. Дата — YYYY-MM-DD, время — HH:MM в часовом поясе проекта; без времени —
 // задача на день. Форме ещё нужны типы задач (`/api/v1/task-types`), подписи сделки, людей и
 // организации (`/api/v1/deals|contacts|organizations/:id`) и поиск по ним (`/api/v1/search`).
-// Отказ — TasksApiError с кодом и `details.path` ответа: форма пишет по ним понятный текст.
+// Отказ — TasksApiError с кодом и `details.path` ответа: форма пишет по ним понятный текст. Файл задачи
+// (тикет crm-pipedrive-sync/46) отправляют, скачивают и удаляют запросы файлов ленты, с их отказом —
+// TimelineApiError.
 
 export type { TaskTypeSummary }
 
@@ -107,6 +110,21 @@ export interface TaskAnchor {
   id: string
 }
 
+/** Файл задачи, как его отдаёт `/tasks/:id/files` (apps/api/src/files/files.ts, FileView). */
+export interface TaskFile {
+  id: string
+  name: string
+  /** Файл-ссылка: адрес https; тогда типа и размера нет. */
+  url: string | null
+  contentType: string | null
+  size: number | null
+  /** Автор-пользователь; null — ключ API. */
+  authorId: string | null
+  /** Имя пользователя или название ключа; null — автор в этом проекте не состоит. */
+  authorName: string | null
+  createdAt: string
+}
+
 export class TasksApiError extends Error {
   readonly status: number
   readonly code: string
@@ -143,6 +161,14 @@ export interface TasksApi {
   ): Promise<TaskLinks>
   /** Поиск сделок, людей или организаций для привязки. */
   search(projectId: string, kind: TaskLinkKind, query: string): Promise<TaskLinkRef[]>
+  /** Права пользователя в проекте: можно ли приложить и убрать файл задачи. */
+  access(projectId: string): Promise<Pick<ProjectAccess, 'permissions'>>
+  /** Все файлы задачи, новые сверху. */
+  files(projectId: string, taskId: string): Promise<TaskFile[]>
+  uploadFile(projectId: string, taskId: string, file: File): Promise<unknown>
+  downloadFile(projectId: string, taskId: string, fileId: string): Promise<Blob>
+  /** Убрать файл в корзину проекта. */
+  deleteFile(projectId: string, taskId: string, fileId: string): Promise<void>
 }
 
 /** Размер страницы списка задач — наибольший, что принимает API (PAGE_LIMIT_MAX). */
@@ -190,15 +216,18 @@ export function contactName(contact: { firstName: string; lastName: string | nul
 }
 
 export function createTasksApi(fetchImpl: typeof fetch = (...args) => fetch(...args)): TasksApi {
+  const attached = createTimelineApi(fetchImpl)
+
   async function send<T>(
     projectId: string,
     method: string,
     path: string,
     body?: unknown,
+    root = '/api/v1',
   ): Promise<T> {
     const headers = projectHeaders(projectId)
     if (body !== undefined) headers.set('content-type', 'application/json')
-    const res = await fetchImpl(`/api/v1${path}`, {
+    const res = await fetchImpl(`${root}${path}`, {
       method,
       headers,
       credentials: 'same-origin',
@@ -214,6 +243,24 @@ export function createTasksApi(fetchImpl: typeof fetch = (...args) => fetch(...a
       )
     }
     return (await res.json()) as T
+  }
+
+  /** Все страницы списка `path` подряд. */
+  async function pages<T>(projectId: string, path: string, params: URLSearchParams): Promise<T[]> {
+    const items: T[] = []
+    params.set('limit', String(PAGE_LIMIT))
+    let cursor: string | null = null
+    do {
+      if (cursor) params.set('cursor', cursor)
+      const page: { data: T[]; next_cursor: string | null } = await send(
+        projectId,
+        'GET',
+        `${path}?${params}`,
+      )
+      items.push(...page.data)
+      cursor = page.next_cursor
+    } while (cursor)
+    return items
   }
 
   /** Запись по id; не видна или удалена — null: подпись «нет доступа» вместо отказа формы. */
@@ -245,23 +292,11 @@ export function createTasksApi(fetchImpl: typeof fetch = (...args) => fetch(...a
 
   return {
     async list(projectId, query) {
-      const tasks: Task[] = []
-      let cursor: string | null = null
-      do {
-        const params = new URLSearchParams({ limit: String(PAGE_LIMIT) })
-        for (const [key, value] of Object.entries(query)) {
-          if (value !== undefined) params.set(key, value)
-        }
-        if (cursor) params.set('cursor', cursor)
-        const page: { data: Task[]; next_cursor: string | null } = await send(
-          projectId,
-          'GET',
-          `/tasks?${params}`,
-        )
-        tasks.push(...page.data)
-        cursor = page.next_cursor
-      } while (cursor)
-      return tasks
+      const params = new URLSearchParams({ limit: String(PAGE_LIMIT) })
+      for (const [key, value] of Object.entries(query)) {
+        if (value !== undefined) params.set(key, value)
+      }
+      return pages<Task>(projectId, '/tasks', params)
     },
     get: (projectId, taskId) => send(projectId, 'GET', `/tasks/${encodeURIComponent(taskId)}`),
     create: (projectId, input) => send(projectId, 'POST', '/tasks', input),
@@ -328,5 +363,14 @@ export function createTasksApi(fetchImpl: typeof fetch = (...args) => fetch(...a
       }
       return (found.organizations?.items ?? []).map((org) => ({ id: org.id, name: org.name }))
     },
+
+    access: (projectId) => send(projectId, 'GET', '/project/access', undefined, '/api'),
+    files: (projectId, taskId) =>
+      pages(projectId, `/tasks/${encodeURIComponent(taskId)}/files`, new URLSearchParams()),
+    uploadFile: (projectId, taskId, file) => attached.uploadFile(projectId, 'tasks', taskId, file),
+    downloadFile: (projectId, taskId, fileId) =>
+      attached.downloadFile(projectId, 'tasks', taskId, fileId),
+    deleteFile: (projectId, taskId, fileId) =>
+      attached.deleteFile(projectId, 'tasks', taskId, fileId),
   }
 }

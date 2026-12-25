@@ -363,7 +363,8 @@
     "recordTypes": {
       "deal": "Сделка",
       "contact": "Контакт",
-      "organization": "Организация"
+      "organization": "Организация",
+      "task": "Задача"
     },
     "deletedAt": "Удалено",
     "deletedBy": "Кто удалил",
