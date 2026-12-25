@@ -33,6 +33,8 @@ const LEVEL = key('f')
 const PERSON_NEW = `a${'44'.padStart(39, '0')}`
 const SIZE = `b${'44'.padStart(39, '0')}`
 const PLACE = `c${'44'.padStart(39, '0')}`
+const PERSON_SUM = `d${'44'.padStart(39, '0')}`
+const ORG_SUM = `e${'44'.padStart(39, '0')}`
 
 const LEAD = '5f1d2c3b-0a1b-4c2d-8e3f-000000000043'
 const OTHER_LEAD = '5f1d2c3b-0a1b-4c2d-8e3f-000000000044'
@@ -420,44 +422,323 @@ describe('поле и вариант появились между чтения�
     await runReconcile(options(base, cache, 91))
     expect(await priority()).toBe('high')
   })
+})
 
-  it('деньги в валюте, которой нет в списке: валюту добавили — лиду их дописывает ночная сверка, сделке — новая правка в Pipedrive или загрузка (тикет crm-build/40)', async () => {
-    const { base, cache } = await opened('late_currency')
-    describeNew(base)
-    const money = (amount: number) => ({ [SUM]: { value: amount, currency: 'PLN' } })
-    setDeals(base, { 1003: money(100), 1007: money(200) })
-    const { leads } = base.fake.state
-    leads.set(LEAD, lead(LEAD, { [SUM]: 90, [`${SUM}_currency`]: 'PLN', update_time: AT }))
-    await pollWithin(base, cache)
-    await runPoll(options(base, cache, 61))
-    const amounts = async () => [
-      await valuesOf(base, 'deal', 1003),
-      await valuesOf(base, 'deal', 1007),
-      await valuesOf(base, 'lead', LEAD),
-    ]
-    const written = (amount: number) => ({ 'Сума договору': { amount, currency: 'PLN' } })
-    const issue = [`deal_field ${SUM} UNMAPPED_FIELD`]
-    expect(await fieldNames(base, 'alpi')).toContain('Сума договору')
-    expect(await amounts()).toEqual([{}, {}, {}])
-    expect(await unmapped(base)).toEqual(issue)
+describe('деньги своего поля ждут валюту, которой нет в списке проекта (тикет crm-build/41)', () => {
+  const money = (value: number, currency = 'PLN') => ({ value, currency })
+  const sum = (amount: number, currency = 'PLN') => ({ 'Сума договору': { amount, currency } })
 
-    await sql`
+  /** Злотый в списке проекта ALPI; у «Франча» его нет. */
+  const addZloty = (base: Base) =>
+    sql`
       insert into project_currency (project_id, code, position)
       values (${projectOf(base, 'alpi')}::uuid, 'PLN', 4)
     `.execute(base.owner)
+
+  /** Человек ставит своему полю `name` сумму (null — очищает): запись и журнал, как в сервисах CRM. */
+  async function editSum(
+    base: Base,
+    type: 'deal' | 'contact',
+    id: number,
+    name: string,
+    value: { amount: number; currency: string } | null,
+  ) {
+    const project = projectOf(base, 'alpi')
+    const record = await idOf(base, 'alpi', type, id)
+    const { rows } = await sql<{ code: string }>`
+      select code from field_definition
+      where project_id = ${project}::uuid and entity = ${type} and name_uk = ${name}
+    `.execute(base.owner)
+    const code = rows[0]?.code ?? ''
+    const set = JSON.stringify(value === null ? {} : { [code]: value })
+    await sql`
+      update ${sql.table(type)} set custom = (custom - ${code}::text) || ${set}::jsonb, updated_at = now()
+      where id = ${record}::uuid
+    `.execute(base.owner)
+    await sql`
+      insert into change_log (project_id, entity_type, entity_id, field, after)
+      values (${project}::uuid, ${type}, ${record}::uuid, ${`custom.${code}`},
+        ${JSON.stringify(value)}::jsonb)
+    `.execute(base.owner)
+  }
+
+  it('валюту добавили — ночная сверка дописывает сделке, лиду, контакту и организации, повтор ничего не меняет', async () => {
+    const { base, cache } = await opened('late_currency')
+    const { fake } = base
+    describeNew(base)
+    fake.extra.personFields.push(field(PERSON_SUM, 'Сума клієнта', 'monetary'))
+    fake.extra.organizationFields.push(field(ORG_SUM, 'Сума компанії', 'monetary'))
+    setDeals(base, { 1002: { [SUM]: money(20) }, 1003: { [SUM]: money(100) } })
+    const late = { [SUM]: 90, [`${SUM}_currency`]: 'PLN', update_time: AT }
+    fake.state.leads.set(LEAD, lead(LEAD, late))
+    for (const [kind, id, own] of [
+      ['persons', 903, PERSON_SUM],
+      ['organizations', 803, ORG_SUM],
+    ] as const) {
+      fake.change(kind, id, { custom_fields: { [own]: money(id) }, update_time: AT })
+      fake.change(kind, id + 1, { update_time: LATER })
+    }
+    await pollWithin(base, cache)
+    await runPoll(options(base, cache, 61))
     await runReconcile(options(base, cache, 62))
-    // Проблема записана на поле, а не на сделку: та же версия сделки ночью не перечитывается.
-    expect(await amounts()).toEqual([{}, {}, written(90)])
-    expect(await unmapped(base)).toEqual(issue)
 
-    base.fake.change('deals', 1003, { update_time: '2026-12-14T11:00:00Z' })
-    await runPoll(options(base, cache, 130))
-    expect(await amounts()).toEqual([written(100), {}, written(90)])
+    const all = async () => [
+      await valuesOf(base, 'deal', 1003),
+      await valuesOf(base, 'lead', LEAD),
+      await valuesOf(base, 'contact', 903),
+      await valuesOf(base, 'organization', 803),
+    ]
+    const times = async () => {
+      const { rows } = await sql`
+        select l.entity_type, coalesce(d.updated_at, c.updated_at, o.updated_at) as at
+        from external_link l left join deal d on d.id::text = l.entity_id
+        left join contact c on c.id::text = l.entity_id
+        left join organization o on o.id::text = l.entity_id
+        where l.external_id in ('1003', ${LEAD}, '903', '803') order by 1
+      `.execute(base.owner)
+      return rows
+    }
+    expect(await all()).toEqual([{}, {}, {}, {}])
+    const before = await times()
+    expect(before.length).toBeGreaterThanOrEqual(4)
+    const waits = ['contact 903', 'deal 1002', 'deal 1003', `lead ${LEAD}`, 'organization 803']
+    expect(await waiting(base)).toEqual(waits)
 
-    expect(await load(base)).not.toBeNull()
-    expect(await amounts()).toEqual([written(100), written(200), written(90)])
+    await addZloty(base)
+    fake.mark()
+    await runReconcile(options(base, cache, 63))
+    const asking = fake.paths().sort()
+    const written = [
+      sum(100),
+      sum(90),
+      { 'Сума клієнта': { amount: 903, currency: 'PLN' } },
+      { 'Сума компанії': { amount: 803, currency: 'PLN' } },
+    ]
+    expect(await all()).toEqual(written)
+    expect(await times()).toEqual(before)
+    // «Франч» злотого не добавлял: его сделка ждёт дальше, и проблема открыта только у него.
+    expect(await valuesOf(base, 'deal', 1002, 'franch')).toEqual({})
+    expect(await waiting(base)).toEqual(['deal 1002'])
+    expect(await unmapped(base)).toEqual([`deal_field ${SUM} UNMAPPED_FIELD`])
+
+    fake.mark()
+    await runReconcile(options(base, cache, 64))
+    // Дописывание не стоило ни одного запроса к Pipedrive: сверка без него спрашивает то же самое.
+    expect(fake.paths().sort()).toEqual(asking)
+    expect(await all()).toEqual(written)
+    expect(await times()).toEqual(before)
+  })
+
+  it('правка и очистка человеком остаются, старая версия Pipedrive новую не побеждает', async () => {
+    const { base, cache } = await opened('late_currency_edited')
+    const { fake } = base
+    describeNew(base)
+    fake.extra.personFields.push(field(PERSON_SUM, 'Сума клієнта', 'monetary'))
+    const waits = { [SUM]: money(100) }
+    setDeals(base, { 1003: waits, 1007: waits, 1009: waits, 1013: waits })
+    const person = { custom_fields: { [PERSON_SUM]: money(50) }, update_time: AT }
+    fake.change('persons', 903, person)
+    fake.change('persons', 904, { update_time: LATER })
+    await pollWithin(base, cache)
+    const newer = { custom_fields: { [SUM]: money(7, 'EUR') }, update_time: '2026-12-14T09:40:00Z' }
+    fake.change('deals', 1013, newer)
+    await runPoll(options(base, cache, 61))
+
+    await editSum(base, 'deal', 1007, 'Сума договору', { amount: 5, currency: 'EUR' })
+    for (const value of [{ amount: 5, currency: 'EUR' }, null]) {
+      await editSum(base, 'deal', 1009, 'Сума договору', value)
+      await editSum(base, 'contact', 903, 'Сума клієнта', value)
+    }
+    await addZloty(base)
+    // Отставший список: 1013 — снова прежней версией.
+    fake.change('deals', 1013, { custom_fields: waits, update_time: AT })
+    for (const minutes of [62, 63]) {
+      await runReconcile(options(base, cache, minutes))
+      expect(await valuesOf(base, 'deal', 1003)).toEqual(sum(100))
+      expect(await valuesOf(base, 'deal', 1007)).toEqual(sum(5, 'EUR'))
+      expect(await valuesOf(base, 'deal', 1009)).toEqual({})
+      expect(await valuesOf(base, 'deal', 1013)).toEqual(sum(7, 'EUR'))
+      expect(await valuesOf(base, 'contact', 903)).toEqual({})
+    }
     expect(await waiting(base)).toEqual([])
     expect(await unmapped(base)).toEqual([])
+  })
+
+  it('список валют прежний — записи не просматриваются; валюту удалили и добавили снова — просматриваются', async () => {
+    const { base, cache } = await opened('late_currency_once')
+    describeNew(base)
+    setDeals(base, { 1003: { [SUM]: money(100) } })
+    await pollWithin(base, cache)
+    await runPoll(options(base, cache, 61))
+    await addZloty(base)
+    await runReconcile(options(base, cache, 62))
+    expect(await valuesOf(base, 'deal', 1003)).toEqual(sum(100))
+
+    // Значение снова ждёт, а список валют тот же, что в прошлую сверку.
+    const deal = await idOf(base, 'alpi', 'deal', 1003)
+    await sql`update deal set custom = '{}' where id = ${deal}::uuid`.execute(base.owner)
+    const data = JSON.stringify({ custom_fields: { [SUM]: money(100) } })
+    await sql`
+      insert into pipedrive_unmapped (project_id, entity_type, entity_id, data)
+      values (${projectOf(base, 'alpi')}::uuid, 'deal', '1003', ${data}::jsonb)
+      on conflict (project_id, entity_type, entity_id) do update set data = excluded.data
+    `.execute(base.owner)
+    await sql`
+      update pipedrive_issue set resolved_at = null where pipedrive_id = ${SUM}
+    `.execute(base.owner)
+    await runReconcile(options(base, cache, 63))
+    expect(await valuesOf(base, 'deal', 1003)).toEqual({})
+
+    await sql`
+      update project_currency set created_at = now() where code = 'PLN'
+    `.execute(base.owner)
+    await runReconcile(options(base, cache, 64))
+    expect(await valuesOf(base, 'deal', 1003)).toEqual(sum(100))
+    expect(await unmapped(base)).toEqual([])
+  })
+
+  it('поле в Pipedrive больше не денежное — прежняя сумма в него не пишется', async () => {
+    const { base, cache } = await opened('late_currency_retyped')
+    describeNew(base)
+    setDeals(base, { 1003: { [SUM]: money(100) } })
+    await pollWithin(base, cache)
+    await runPoll(options(base, cache, 61))
+    await addZloty(base)
+    base.fake.extra.dealFields = [cityField, field(SUM, 'Сума договору', 'double')]
+    await runReconcile(options(base, cache, 62))
+    expect(await valuesOf(base, 'deal', 1003)).toEqual({})
+    expect(await waiting(base)).toEqual(['deal 1003'])
+
+    // Тип вернули — сумма дописывается, хотя список валют тот же.
+    describeNew(base)
+    await runReconcile(options(base, cache, 63))
+    expect(await valuesOf(base, 'deal', 1003)).toEqual(sum(100))
+    expect(await waiting(base)).toEqual([])
+  })
+
+  it('запись слита в CRM — сумма ждёт на виду и проблема открыта; слияние отменили — дописывается', async () => {
+    const { base, cache } = await opened('late_currency_merged')
+    const { fake } = base
+    describeNew(base)
+    fake.extra.personFields.push(field(PERSON_SUM, 'Сума клієнта', 'monetary'))
+    setDeals(base, { 1003: { [SUM]: money(100) }, 1007: { [SUM]: money(70) } })
+    fake.change('persons', 903, { custom_fields: { [PERSON_SUM]: money(50) }, update_time: AT })
+    fake.change('persons', 904, { update_time: LATER })
+    await pollWithin(base, cache)
+    await runPoll(options(base, cache, 61))
+
+    const merged = [
+      ['deal', await idOf(base, 'alpi', 'deal', 1003)],
+      ['contact', await idOf(base, 'alpi', 'contact', 903)],
+    ] as const
+    for (const [type, id] of merged) {
+      const { rows } = await sql<{ id: string }>`
+        select o.id from ${sql.table(type)} o join ${sql.table(type)} t on t.project_id = o.project_id
+        where t.id = ${id}::uuid and o.id <> t.id and o.deleted_at is null order by o.id limit 1
+      `.execute(base.owner)
+      const survivor = rows[0]?.id ?? ''
+      await sql`
+        update ${sql.table(type)} set merged_into_id = ${survivor}::uuid, merged_at = now()
+        where id = ${id}::uuid
+      `.execute(base.owner)
+      await sql`
+        insert into merge_record (project_id, entity_type, survivor_id, merged_id, merged_by, undo_until)
+        select ${projectOf(base, 'alpi')}::uuid, ${type}, ${survivor}::uuid, ${id}::uuid, u.id,
+          now() + interval '1 day'
+        from "user" u limit 1
+      `.execute(base.owner)
+    }
+    await addZloty(base)
+    for (const minutes of [62, 63]) {
+      await runReconcile(options(base, cache, minutes))
+      expect(await valuesOf(base, 'deal', 1003)).toEqual({})
+      expect(await valuesOf(base, 'deal', 1007)).toEqual(sum(70))
+      expect(await valuesOf(base, 'contact', 903)).toEqual({})
+      expect(await waiting(base)).toEqual(['contact 903', 'deal 1003'])
+      expect((await unmapped(base)).sort()).toEqual([
+        `deal_field ${SUM} UNMAPPED_FIELD`,
+        `person_field ${PERSON_SUM} UNMAPPED_FIELD`,
+      ])
+    }
+
+    for (const [type, id] of merged) {
+      await sql`
+        update ${sql.table(type)} set merged_into_id = null, merged_at = null where id = ${id}::uuid
+      `.execute(base.owner)
+    }
+    await sql`update merge_record set undone_at = now(), undone_by = merged_by`.execute(base.owner)
+    await runReconcile(options(base, cache, 64))
+    expect(await valuesOf(base, 'deal', 1003)).toEqual(sum(100))
+    expect(await valuesOf(base, 'contact', 903)).toEqual({
+      'Сума клієнта': { amount: 50, currency: 'PLN' },
+    })
+    expect(await waiting(base)).toEqual([])
+    expect(await unmapped(base)).toEqual([])
+  })
+
+  it('сбой в одном проекте остальных не держит: он в журнале, следующая сверка повторяет', async () => {
+    const { base, cache } = await opened('late_currency_failed')
+    describeNew(base)
+    setDeals(base, { 1002: { [SUM]: money(20) }, 1003: { [SUM]: money(100) } })
+    await pollWithin(base, cache)
+    await runPoll(options(base, cache, 61))
+    await sql`
+      insert into project_currency (project_id, code, position) select id, 'PLN', 4 from project
+      where code in ('alpi', 'franch')
+    `.execute(base.owner)
+    const log: string[] = []
+    const reconcile = (minutes: number) =>
+      runReconcile({ ...options(base, cache, minutes), log: (line) => log.push(line) })
+    const failures = () => log.filter((line) => line.includes('деньги своих полей'))
+
+    // Каждый проект — по очереди: порядок проектов — по id, и сбой первого не должен скрыть второго.
+    await sql`
+      create function refuse_fill() returns trigger language plpgsql as $$
+      begin raise exception 'відмова'; end $$
+    `.execute(base.owner)
+    for (const code of ['alpi', 'franch']) {
+      const [broken, other] = code === 'alpi' ? [1003, 1002] : [1002, 1003]
+      await sql`
+        create trigger refuse_fill before update on pipedrive_unmapped for each row
+        when (old.entity_id = ${sql.lit(String(broken))}) execute function refuse_fill()
+      `.execute(base.owner)
+      log.length = 0
+      expect((await reconcile(code === 'alpi' ? 62 : 64)).status).toBe('done')
+      expect(failures()).toHaveLength(1)
+      expect(failures()[0]).toContain(projectOf(base, code))
+      expect(await valuesOf(base, 'deal', broken, code)).toEqual({})
+      const others = code === 'alpi' ? 'franch' : 'alpi'
+      expect(await valuesOf(base, 'deal', other, others)).toEqual(sum(other === 1002 ? 20 : 100))
+      await sql`drop trigger refuse_fill on pipedrive_unmapped`.execute(base.owner)
+
+      log.length = 0
+      await reconcile(code === 'alpi' ? 63 : 65)
+      expect(failures()).toEqual([])
+      expect(await valuesOf(base, 'deal', broken, code)).toEqual(sum(broken === 1002 ? 20 : 100))
+      expect(await waiting(base)).toEqual([])
+      if (code === 'franch') break
+
+      // Обе суммы снова ждут, а валюту добавили заново.
+      for (const [project, id, amount] of [
+        ['franch', 1002, 20],
+        ['alpi', 1003, 100],
+      ] as const) {
+        const deal = await idOf(base, project, 'deal', id)
+        await sql`update deal set custom = '{}' where id = ${deal}::uuid`.execute(base.owner)
+        const data = JSON.stringify({ custom_fields: { [SUM]: money(amount) } })
+        await sql`
+          insert into pipedrive_unmapped (project_id, entity_type, entity_id, data)
+          values (${projectOf(base, project)}::uuid, 'deal', ${String(id)}, ${data}::jsonb)
+          on conflict (project_id, entity_type, entity_id) do update set data = excluded.data
+        `.execute(base.owner)
+      }
+      await sql`
+        update pipedrive_issue set resolved_at = null where pipedrive_id = ${SUM}
+      `.execute(base.owner)
+      await sql`
+        update project_currency set created_at = now() where code = 'PLN'
+      `.execute(base.owner)
+    }
   })
 })
 

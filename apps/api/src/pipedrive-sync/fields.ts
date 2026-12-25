@@ -50,6 +50,8 @@ import { emptyCopies } from './routes.ts'
 // - Описания опрос читает раз в час, а поле заводит по записям прохода, поэтому значение приходит
 //   и раньше своего поля или варианта. Оно ждёт в `pipedrive_unmapped`: проход полей заводит поле и
 //   ради него (waitingKeys) и в той же транзакции дописывает его в записи (fillWaiting; тикет 43).
+// - Так же ждут деньги в валюте, которой нет в списке проекта: валюту добавили — их дописывает ночная
+//   сверка (fillAddedCurrencies; тикет crm-build/41).
 // - Неверная дата — та же проблема: своё поле, «Дата брони», ожидаемая дата сделки и лида
 //   (`deal_field`), срок задачи (`activity_field`). У года вне границ (DATE_YEAR_MIN–MAX) id
 //   проблемы — `<ключ>:<день Pipedrive>`: исходное значение видно в самой проблеме (тикет
@@ -479,20 +481,25 @@ type OpenedFields = Map<string, { code: string; type: FieldType; options: PdFiel
 const FILL_BATCH = 500
 
 /**
- * Дописывает в записи проекта значения полей `opened`, которые пришли раньше поля или варианта, и закрывает
+ * Дописывает в записи проекта значения полей `opened`, которые пришли раньше поля, варианта или валюты, и закрывает
  * проблемы UNMAPPED_FIELD, если больше ничего не ждёт. Версия и время записи не меняются. Значение, которое
  * не легло и теперь, ждёт дальше. Не пишется и больше не ждёт то, что решено позже этой версии: поле уже
- * заполнено или его правил человек (журнал CRM), либо номер Pipedrive слит в другую запись.
+ * заполнено или его правил человек (журнал CRM), либо номер Pipedrive слит в другую запись. `skipMerged` —
+ * запись, слитую в другую в самой CRM, не трогать: значение ждёт и видно в оставшейся.
  */
 async function fillWaiting(
   trx: Transaction<Database>,
   entity: FieldEntity,
   opened: OpenedFields,
+  { skipMerged = false }: { skipMerged?: boolean } = {},
 ): Promise<void> {
   const keys = [...opened.keys()]
   const optionLinks = await linkedIds(trx, 'field_option')
   const currencies = await projectCurrencies(trx, { lock: true, archivedUsable: true })
   const table = sql.table(entity)
+  // У организации слияния в CRM нет.
+  const unmerged =
+    skipMerged && entity !== 'organization' ? sql`and t.merged_into_id is null` : sql``
   for (const type of UNMAPPED_TYPES[entity]) {
     let last: string | null = ''
     while (last !== null) {
@@ -520,7 +527,7 @@ async function fillWaiting(
           ) as edited
         from ${unmappedRecords(entity)}
         where u.project_id = ${currentProject} and u.entity_type = ${type} and u.entity_id > ${last}
-          and u.data -> ${CUSTOM_FIELDS_KEY}::text ?| ${keys}::text[]
+          and u.data -> ${CUSTOM_FIELDS_KEY}::text ?| ${keys}::text[] ${unmerged}
         order by u.entity_id limit ${FILL_BATCH}
       `.execute(trx)
       const done: { id: string; rest: object; record: string; custom: object }[] = []
@@ -563,6 +570,76 @@ async function fillWaiting(
     }
   }
   await closeFilled(trx, sql`and i.pipedrive_id = any(${keys}::text[])`)
+}
+
+/**
+ * От чего зависит, лягут ли ждущие деньги своих полей проекта (тикет crm-build/41), одной строкой: список
+ * валют со временем добавления (видна и удалённая, добавленная снова), последняя отмена слияния (слитую
+ * запись дописывание пропускает) и денежные поля, чей тип в Pipedrive сменился. Строка прежняя — смотреть
+ * ждущие значения незачем. `fields` — описания полей Pipedrive.
+ */
+export async function waitingMoneyState(
+  db: Kysely<Database>,
+  projectId: string,
+  fields: ReadonlyMap<FieldEntity, ReadonlyMap<string, PdField>>,
+): Promise<string> {
+  const { rows } = await withSyncProject(db, projectId, (trx) =>
+    sql<{
+      currencies: string | null
+      undone: string | null
+      money: { entity: FieldEntity; key: string }[] | null
+    }>`
+      select
+        (select string_agg(code || ' ' || extract(epoch from created_at), ', ' order by code)
+          from project_currency where project_id = ${currentProject}) as currencies,
+        (select extract(epoch from max(undone_at))::text
+          from merge_record where project_id = ${currentProject}) as undone,
+        (select json_agg(json_build_object('entity', d.entity, 'key', l.external_id)
+            order by d.entity, l.external_id)
+          from field_definition d join external_link l on l.project_id = d.project_id
+            and l.source = 'pipedrive' and l.entity_type = 'field' and l.entity_id = d.id::text
+          where d.project_id = ${currentProject} and d.type = 'money') as money
+    `.execute(trx),
+  )
+  const { currencies = null, undone = null, money = null } = rows[0] ?? {}
+  const retyped = (money ?? []).filter(({ entity, key }) => {
+    const pd = fields.get(entity)?.get(key)
+    return pd && crmFieldType(pd.type) !== 'money'
+  })
+  return JSON.stringify([currencies, undone, retyped.map(({ entity, key }) => `${entity} ${key}`)])
+}
+
+/**
+ * Дописывает в записи проекта деньги своих полей, которые ждали валюту: её добавили в список (тикет
+ * crm-build/41). Поля — только с открытой проблемой UNMAPPED_FIELD; нет таких — один запрос, и
+ * `pipedrive_unmapped` не просматривается. `fields` — описания полей Pipedrive: сменился тип — значение
+ * нового вида ждёт дальше (pairedField). Запись, слитая в CRM, пропускается: её значение видно в
+ * оставшейся (from-pipedrive/unaccepted.ts), а в скрытой оно пропало бы.
+ */
+export async function fillAddedCurrencies(
+  db: Kysely<Database>,
+  projectId: string,
+  entity: FieldEntity,
+  fields: ReadonlyMap<string, PdField>,
+): Promise<void> {
+  await withSyncProject(db, projectId, async (trx) => {
+    const { rows } = await sql<{ key: string; code: string }>`
+      select l.external_id as key, d.code from pipedrive_issue i
+      join external_link l on l.project_id = i.project_id and l.source = 'pipedrive'
+        and l.entity_type = 'field' and l.external_id = i.pipedrive_id
+      join field_definition d on d.project_id = l.project_id and d.id::text = l.entity_id
+      where i.project_id = ${currentProject} and i.entity = ${ISSUE_ENTITY[entity]}
+        and i.code = ${UNMAPPED_FIELD} and i.resolved_at is null
+        and d.entity = ${entity} and d.type = 'money'
+    `.execute(trx)
+    const opened: OpenedFields = new Map()
+    for (const { key, code } of rows) {
+      const pd = fields.get(key)
+      if (pd && crmFieldType(pd.type) !== 'money') continue
+      opened.set(key, { code, type: 'money', options: [] })
+    }
+    if (opened.size > 0) await fillWaiting(trx, entity, opened, { skipMerged: true })
+  })
 }
 
 /** Код из названия, как у конструктора полей: первый свободный из base, base_2, base_3… */
