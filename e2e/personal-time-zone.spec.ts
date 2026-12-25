@@ -6,8 +6,10 @@ import { seedUser, stackInfo } from './support/env.ts'
 
 // Свой часовой пояс (тикет crm-build/35) в настоящем браузере: компьютер менеджера — в Нью-Йорке,
 // проект и администратор — в Киеве. Предложение пояса, время задач в обе стороны, открытие экрана без
-// мигания, смена пояса в другой вкладке, второе устройство, «сегодня» и «просрочено». Общий стенд e2e/global-setup.ts; менеджер
-// и задачи — только этого сценария. Зимой Нью-Йорк — GMT-5, Киев — GMT+2, Токио — GMT+9.
+// мигания, смена пояса в другой вкладке, второе устройство, «сегодня» и «просрочено». Общий стенд
+// e2e/global-setup.ts; менеджер, контакт и задачи — только этого сценария. Сделок он не создаёт:
+// приёмка (acceptance.spec.ts, шаг 7) ждёт, что сегодняшних в «Новий лід» нет. Зимой Нью-Йорк —
+// GMT-5, Киев — GMT+2, Токио — GMT+9.
 
 const NEW_YORK = 'America/New_York'
 const MANAGER = 'seed.manager05@example.com'
@@ -162,23 +164,16 @@ test('Часовой пояс человека: предложение, врем
   await device.getByLabel('Часовий пояс').selectOption(far ?? '')
   await expect(device.getByLabel('Часовий пояс')).toBeEnabled()
   const headers = { 'X-Project-Id': project?.id ?? '' }
-  const pipelines = await json<{ id: string; code: string }[]>(
-    await device.request.get('/api/v1/pipelines', { headers }),
-  )
   const types = await json<{ id: string }[]>(
     await device.request.get('/api/v1/task-types', { headers }),
   )
   const session = await json<{ user: { id: string } }>(
     await device.request.get('/api/auth/get-session'),
   )
-  const deal = await json<{ id: string }>(
-    await device.request.post('/api/v1/deals', {
+  const contact = await json<{ id: string }>(
+    await device.request.post('/api/v1/contacts', {
       headers,
-      data: {
-        title: `${TAG}: угода`,
-        pipelineId: pipelines.find((p) => p.code === 'alpi')?.id,
-        contact: { firstName: 'Клієнт', lastName: TAG },
-      },
+      data: { firstName: 'Клієнт', lastName: TAG },
     }),
     201,
   )
@@ -192,14 +187,14 @@ test('Часовой пояс человека: предложение, врем
           subject: `${TAG}: ${due}`,
           typeId: types[0]?.id,
           ownerId: session.user.id,
-          dealId: deal.id,
+          contactIds: [contact.id],
           startDate,
         },
       }),
       201,
     )
   }
-  await device.goto(`/p/alpi/deals/${deal.id}`)
+  await device.goto(`/p/alpi/contacts/${contact.id}`)
   for (const due of Object.keys(days)) {
     const item = device.locator('li.focus__item', { hasText: `${TAG}: ${due}` })
     await expect(item.locator('[data-due]')).toHaveAttribute('data-due', due)
