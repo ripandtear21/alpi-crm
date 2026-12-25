@@ -20,6 +20,8 @@ const OLD = 31 * DAY_MS
 const NEW = 29 * DAY_MS
 /** Блокировка, на которой тест останавливает доставщика. */
 const HOLD = 4343
+/** Ответы приёмника по пути; прочие — 500. */
+const ANSWERS: Record<string, number> = { '/ok': 200, '/gone': 410 }
 
 describe('очистка событий одновременно с доставкой', () => {
   let h: ApiHarness
@@ -37,7 +39,7 @@ describe('очистка событий одновременно с достав
       req.resume()
       req.on('end', () => {
         received.push(String(req.headers['webhook-id']))
-        res.writeHead(req.url === '/gone' ? 410 : 500)
+        res.writeHead(ANSWERS[req.url ?? ''] ?? 500)
         res.end()
       })
     })
@@ -209,24 +211,56 @@ describe('очистка событий одновременно с достав
     expect(received.filter((id) => id === oldEvent)).toHaveLength(1)
   })
 
+  /** Очистка взяла адреса и ждёт доставку `deliveryId`: её держит тест, пока идёт `act`. */
+  function duringPurge<T extends object>(deliveryId: string, act: () => Promise<T>) {
+    return h.owner.transaction().execute(async (trx) => {
+      await sql`select id from webhook_delivery where id = ${deliveryId} for update`.execute(trx)
+      const purged = purgeWebhookLog(h.appDb)
+      await waiting(1)
+      return { purged, ...(await act()) }
+    })
+  }
+
+  it.each([
+    ['успех', '/ok', { state: 'active', reason: null, failing: false, succeeded: true }],
+    ['неудача', '/fail', { state: 'active', reason: null, failing: true, succeeded: false }],
+    ['410', '/gone', { state: 'disabled', reason: 'gone_410', failing: false, succeeded: false }],
+  ])('%s, а доставку удалила очистка: адрес обновлён, без повтора', async (_, path, expected) => {
+    const target = await endpoint(path)
+    const oldDelivery = await delivery(target, await event(OLD))
+
+    const run = await duringPurge(oldDelivery, async () => {
+      // Запрос ушёл и вернулся; доставщик ждёт адрес, который держит очистка.
+      const delivered = Promise.allSettled([deliver(oldDelivery)])
+      await waiting(2)
+      return { delivered }
+    })
+
+    expect(await run.purged).toBe(1)
+    expect(await run.delivered).toEqual([{ status: 'fulfilled', value: undefined }])
+    expect(await deliveries()).toEqual([])
+    const { rows } = await sql`
+      select state, disabled_reason as reason, failing_since is not null as failing,
+        last_success_at is not null as succeeded
+      from webhook_endpoint where id = ${target}
+    `.execute(h.owner)
+    expect(rows).toEqual([expected])
+  })
+
   it('рассылка нового события не ждёт очистку', async () => {
     const target = await endpoint('/fail')
     const oldEvent = await event(OLD)
     const oldDelivery = await delivery(target, oldEvent)
     const freshEvent = await event(NEW)
 
-    const run = await h.owner.transaction().execute(async (trx) => {
-      // Очистка уже взяла адреса и ждёт эту доставку.
-      await sql`select id from webhook_delivery where id = ${oldDelivery} for update`.execute(trx)
-      const purged = purgeWebhookLog(h.appDb)
-      await waiting(1)
+    const run = await duringPurge(oldDelivery, async () => {
       let done = false
       const message = { projectId: project, eventId: freshEvent }
       const fanned = fanoutEvent(h.appDb, message).finally(() => {
         done = true
       })
       const waited = await waiting(2, () => done)
-      return { purged, fanned, waited }
+      return { fanned, waited }
     })
 
     expect(run.waited).toBe(false)

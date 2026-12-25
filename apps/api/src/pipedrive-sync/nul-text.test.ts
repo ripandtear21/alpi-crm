@@ -33,7 +33,7 @@ function withNul(state: State) {
 async function copied(base: Base, type: string, id: number, column: string): Promise<unknown> {
   const { rows } = await sql<{ value: unknown }>`
     select r.${sql.ref(column)} as value
-    from ${sql.table(type)} r join external_link l on l.entity_id = r.id
+    from ${sql.table(type)} r join external_link l on l.entity_id = r.id::text
     where l.entity_type = ${type} and l.external_id = ${String(id)}
   `.execute(base.owner)
   return rows[0]?.value

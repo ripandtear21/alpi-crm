@@ -9,6 +9,14 @@ export function hasNul(text: string): boolean {
   return text.includes(NUL)
 }
 
+/**
+ * Может ли символ с кодом 0 быть в значениях или ключах текста JSON: запись у него там одна —
+ * `\u0000`, сырой байт 0 внутри строки разбор не пропускает. Нет её — нет и символа.
+ */
+export function jsonMayHaveNul(text: string): boolean {
+  return text.includes('\\u0000')
+}
+
 /** Значение JSON без символа с кодом 0: в строках и ключах, на любой глубине. */
 export function withoutNul(value: unknown): unknown {
   if (typeof value === 'string') return value.replaceAll(NUL, '')
@@ -21,9 +29,9 @@ export function withoutNul(value: unknown): unknown {
 
 /**
  * JSON.parse для данных, где отказ потерял бы запись (Pipedrive): символ с кодом 0 убирается,
- * остальной текст остаётся. В JSON у символа одна запись — `\u0000`; нет её — нет и обхода.
+ * остальной текст остаётся.
  */
 export function parseJsonWithoutNul(text: string): unknown {
   const value: unknown = JSON.parse(text)
-  return text.includes('\\u0000') ? withoutNul(value) : value
+  return jsonMayHaveNul(text) ? withoutNul(value) : value
 }

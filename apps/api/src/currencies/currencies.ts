@@ -72,10 +72,19 @@ const invalid = (path: string): Refusal<CurrenciesErrorCode> =>
   refuse(400, 'INVALID_INPUT', path === '' ? undefined : { path })
 
 /**
- * Весь список проекта для правки: до конца транзакции другие правки списка ждут — валюта по
- * умолчанию одна, и две правки сразу её не раздвоят. Строка меняемой валюты `code` берётся под FOR
- * UPDATE: он ждёт запись, которая прямо сейчас ставит эту валюту (checkCurrency), и читает отметку
- * уже после неё.
+ * До конца транзакции другие правки списка проекта ждут: валюта по умолчанию одна, и две правки
+ * сразу её не раздвоят.
+ */
+async function lockList(db: Kysely<Database>, projectId: string): Promise<void> {
+  await sql`select pg_advisory_xact_lock(hashtextextended(${`project_currency:${projectId}`}, 0))`.execute(
+    db,
+  )
+}
+
+/**
+ * Весь список проекта для правки (lockList). Строка меняемой валюты `code` берётся под FOR UPDATE:
+ * он ждёт запись, которая прямо сейчас ставит эту валюту (checkCurrency), и читает отметку уже
+ * после неё.
  *
  * Остальные строки не блокируются (тикет crm-build/43). Сделка берёт валюты по одной, в своём
  * порядке: сначала валюту суммы, потом список для денег своих полей. Правка, взявшая весь список по
@@ -86,9 +95,7 @@ async function lockCurrencies(
   projectId: string,
   code?: string,
 ): Promise<CurrencyRow[]> {
-  await sql`select pg_advisory_xact_lock(hashtextextended(${`project_currency:${projectId}`}, 0))`.execute(
-    db,
-  )
+  await lockList(db, projectId)
   const list = db
     .selectFrom('project_currency')
     .select(COLUMNS)
@@ -134,8 +141,9 @@ async function addCurrency(c: Ctx) {
       outcome === 'added' ? 201 : 200,
     )
 
-  await lockCurrencies(db, projectId)
-  // Сначала вставка, а не чтение: список, прочитанный блокировкой, строки соседа ещё не видел.
+  await lockList(db, projectId)
+  // Сначала вставка, а не чтение: эту блокировку берут только правки списка. Запись, переехавшая из
+  // другого проекта, вставляет свои валюты без неё (keepMovedCurrencies, store.ts) — в любой миг.
   const added = await db
     .insertInto('project_currency')
     .values({

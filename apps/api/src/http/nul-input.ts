@@ -1,4 +1,4 @@
-import { hasNul } from '@alpi/shared'
+import { hasNul, jsonMayHaveNul } from '@alpi/shared'
 import type { Context } from 'hono'
 import { createMiddleware } from 'hono/factory'
 import { AUTH_BASE_PATH } from '../auth/auth.ts'
@@ -78,8 +78,7 @@ async function nulInBody(c: Context): Promise<string | null> {
       : null
     if (field !== null) return field
   }
-  // В JSON у символа одна запись — `\u0000`: сырой байт 0 внутри строки разбор не пропускает.
-  if (!text.includes('\\u0000')) return null
+  if (!jsonMayHaveNul(text)) return null
   // JSON — при любом Content-Type: маршруты его не проверяют, а у curl по умолчанию — форма.
   try {
     return nulInJson(JSON.parse(text))

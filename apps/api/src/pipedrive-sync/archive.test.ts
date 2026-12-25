@@ -73,7 +73,10 @@ describe('archive', () => {
   it('архив, выгруженный с символом 0, читается без него: подряд, целиком и по ключу', async () => {
     const dir = root()
     const run = await createRun(dir, NOW)
-    const items = [{ id: 1, content: 'пер\u0000ша' }, { id: 2, content: 'дру\u0000га' }]
+    const items = [
+      { id: 1, content: 'пер\u0000ша' },
+      { id: 2, content: 'дру\u0000га' },
+    ]
     await writeList(dir, run, 'notes', items, SECRET)
     const clean = [
       { id: 1, content: 'перша' },
