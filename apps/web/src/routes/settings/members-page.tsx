@@ -22,7 +22,7 @@ import type { MembersApi } from './members-api.ts'
 import { type RolesApi, RolesApiError } from './roles-api.ts'
 import { useRoleName } from './roles-page.tsx'
 import { RightsFailed, useSectionRights } from './section-rights.tsx'
-import { recordsTotal, TransferDialog } from './transfer-dialog.tsx'
+import { closedKindsOf, recordsTotal, TransferDialog } from './transfer-dialog.tsx'
 import './members.css'
 import './settings.css'
 import { Button } from '../../ui/button.tsx'
@@ -192,8 +192,12 @@ function MembersEditor({
         (kind) => rights.can(kind, 'edit') && (kind !== 'deals' || rights.has('transfer_deals')),
       )
     : []
-  const transferable = (member: MemberListEntry) =>
+  /** Ждут передачи: открытые записи или идущая передача. */
+  const waiting = (member: MemberListEntry) =>
     kinds.some((kind) => (member.records?.[kind] ?? 0) > 0) || Boolean(member.transferJobId)
+  /** Закрытые сделки и выполненные задачи передают по желанию: ради них окно само не открывается. */
+  const transferable = (member: MemberListEntry) =>
+    waiting(member) || closedKindsOf(member, kinds).length > 0
 
   const seesKeys = rights.can('integrations', 'view')
 
@@ -218,7 +222,7 @@ function MembersEditor({
         ? teams.data.filter((team) => team.leadUserId === member.userId)
         : []
       await api.disable(projectId, member.userId)
-      if (led.length > 0 || transferable(member)) {
+      if (led.length > 0 || waiting(member)) {
         setTransfer({ userId: member.userId, teamIds: led.map((team) => team.id) })
       } else {
         void keysToShow(member.userId).then((show) => {

@@ -1,5 +1,6 @@
 import type { Database } from '@alpi/db'
 import {
+  type ClosedTransferKind,
   type MemberListEntry,
   type MemberRecords,
   ROLE_TEMPLATES,
@@ -151,8 +152,18 @@ describe('передача записей участника', () => {
 
   const disable = (userId: string) => call(admin, 'POST', `/members/${userId}/disable`)
 
-  const start = (who: SignedInUser, userId: string, kinds: TransferKind[], toUserIds: string[]) =>
-    call(who, 'POST', `/v1/members/${userId}/transfer`, { kinds, toUserIds })
+  const start = (
+    who: SignedInUser,
+    userId: string,
+    kinds: TransferKind[],
+    toUserIds: string[],
+    closedKinds?: ClosedTransferKind[],
+  ) =>
+    call(who, 'POST', `/v1/members/${userId}/transfer`, {
+      kinds,
+      toUserIds,
+      ...(closedKinds ? { closedKinds } : {}),
+    })
 
   const run = (bulkJobId: string, options: { batchSize?: number; signal?: AbortSignal } = {}) =>
     runBulkJob(
@@ -166,8 +177,14 @@ describe('передача записей участника', () => {
     json<BulkJobDetails>(await call(admin, 'GET', `/v1/bulk-jobs/${id}`))
 
   /** Передать от имени администратора и выполнить до конца. */
-  async function transfer(userId: string, kinds: TransferKind[], toUserIds: string[]) {
-    const { id } = await json<BulkJobSummary>(await start(admin, userId, kinds, toUserIds), 202)
+  async function transfer(
+    userId: string,
+    kinds: TransferKind[],
+    toUserIds: string[],
+    closedKinds?: ClosedTransferKind[],
+  ) {
+    const started = await start(admin, userId, kinds, toUserIds, closedKinds)
+    const { id } = await json<BulkJobSummary>(started, 202)
     await run(id)
     const job = await jobOf(id)
     expect(job).toMatchObject({ status: 'done', failed: 0, errors: [] })
@@ -356,6 +373,327 @@ describe('передача записей участника', () => {
     expect(report.items.find((item) => item.entityId === tasks[0])).toMatchObject({
       reason: 'REFUSED',
       detail: 'TASK_DONE',
+    })
+  })
+
+  // ---- Закрытые сделки и выполненные задачи (тикет crm-build/36) ----------------------------------
+
+  describe('закрытые сделки и выполненные задачи', () => {
+    const CLOSED: ClosedTransferKind[] = ['deals', 'tasks']
+    const WON_AT = '2026-03-05T10:00:00.000Z'
+    const LOST_AT = '2026-04-06T11:00:00.000Z'
+    const DONE_AT = '2026-05-07T12:00:00.000Z'
+
+    const wonOf = (ownerId: string, more: Record<string, unknown> = {}) =>
+      dealOf(ownerId, {
+        status: 'won',
+        won_at: WON_AT,
+        amount: 1500,
+        amount_entered: true,
+        ...more,
+      })
+    const lostOf = (ownerId: string, more: Record<string, unknown> = {}) =>
+      dealOf(ownerId, { status: 'lost', lost_at: LOST_AT, ...more })
+    const doneOf = (ownerId: string, more: Record<string, unknown> = {}) =>
+      taskOf(ownerId, { done_at: DONE_AT, ...more })
+
+    /** Выигранная сделка с двумя задачами, проигранная, отдельная выполненная задача и корзина. */
+    async function closedOf(ownerId: string) {
+      const won = await wonOf(ownerId)
+      return {
+        won,
+        deals: [won, await lostOf(ownerId)],
+        done: [await doneOf(ownerId, { deal_id: won }), await doneOf(ownerId)],
+        /** Невыполненная задача закрытой сделки. */
+        open: await taskOf(ownerId, { deal_id: won }),
+        trash: {
+          deal: [await wonOf(ownerId, { deleted_at: new Date() })],
+          task: [await doneOf(ownerId, { deleted_at: new Date() })],
+        },
+      }
+    }
+
+    /** Строки таблицы целиком, без ответственного и времени правки: остальное передача не меняет. */
+    async function rowsOf(table: Table, ids: readonly string[]): Promise<unknown[]> {
+      const { rows } = await sql<{ row: unknown }>`
+        select to_jsonb(r) - 'owner_id' - 'updated_at' as row from ${sql.table(table)} r
+        where id = any(${[...ids]}::uuid[]) order by id
+      `.execute(h.owner)
+      expect(rows).toHaveLength(ids.length)
+      return rows.map(({ row }) => row)
+    }
+
+    const noticesOf = (userId: string) =>
+      h.owner
+        .selectFrom('notification')
+        .select(['kind', 'task_id', 'count'])
+        .where('user_id', '=', userId)
+        .execute()
+
+    it('без `closedKinds` — прежняя передача: закрытое и выполненное остаётся, и у запущенной раньше', async () => {
+      const [from, to] = [await newUser(), await newUser()]
+      const { won, deals, done, open } = await closedOf(from.id)
+      expect(await memberOf(from.id)).toMatchObject({
+        records: { ...NONE, tasks: 1 },
+        closedRecords: { deals: 2, tasks: 2 },
+      })
+      expect((await transfer(from.id, ALL, [to.id], [])).total).toBe(1)
+      expect(await owners('task', [open])).toEqual([to.id])
+
+      // Операция, которую запустили до появления поля.
+      const later = await taskOf(from.id, { deal_id: won })
+      const { id } = await json<BulkJobSummary>(await start(admin, from.id, ALL, [to.id]), 202)
+      await sql`update bulk_job set params = params - 'closedKinds' where id = ${id}`.execute(
+        h.owner,
+      )
+      await run(id)
+      expect(await jobOf(id)).toMatchObject({ status: 'done', total: 1, failed: 0 })
+
+      expect(await owners('task', [later, ...done])).toEqual([to.id, from.id, from.id])
+      expect(await owners('deal', deals)).toEqual([from.id, from.id])
+      expect((await memberOf(from.id)).closedRecords).toEqual({ deals: 2, tasks: 2 })
+    })
+
+    it('с галочкой передаются; статус, даты, сумма и этап те же; отмена возвращает всё', async () => {
+      const [from, to] = [await newUser(), await newUser()]
+      const { deals, done, open, trash } = await closedOf(from.id)
+      await json(await disable(from.id))
+      const before = [await rowsOf('deal', deals), await rowsOf('task', [...done, open])]
+
+      const job = await transfer(from.id, ALL, [to.id], CLOSED)
+
+      // Открытая задача закрытой сделки ушла вместе с ней: своей строки у неё нет.
+      expect(job.total).toBe(4)
+      expect(await owners('deal', deals)).toEqual([to.id, to.id])
+      expect(await owners('task', [...done, open])).toEqual([to.id, to.id, to.id])
+      expect([await rowsOf('deal', deals), await rowsOf('task', [...done, open])]).toEqual(before)
+      for (const table of ['deal', 'task'] as const) {
+        expect(await owners(table, trash[table]), table).toEqual([from.id])
+      }
+      const history = await historyOf([...deals, ...done, open])
+      expect(history).toHaveLength(5)
+      for (const row of history) {
+        expect(row).toMatchObject({ field: 'ownerId', before: from.id, after: to.id })
+      }
+      expect(await memberOf(from.id)).toMatchObject({
+        records: NONE,
+        closedRecords: { deals: 0, tasks: 0 },
+      })
+      // Одно уведомление, и в нём только невыполненная задача.
+      expect(await noticesOf(to.id)).toEqual([{ kind: 'task_assigned', task_id: open, count: 1 }])
+      const journal = await h.owner
+        .selectFrom('audit_log')
+        .select('details')
+        .where('entity_id', '=', job.id)
+        .executeTakeFirstOrThrow()
+      expect(journal.details).toMatchObject({
+        records: { ...NONE, tasks: 1 },
+        closedRecords: { deals: 2, tasks: 2 },
+      })
+
+      const report = await undo(job.id)
+      expect(report.counts.records).toEqual({ reverted: 4, skipped: 0 })
+      expect(await owners('deal', deals)).toEqual([from.id, from.id])
+      expect(await owners('task', [...done, open])).toEqual([from.id, from.id, from.id])
+      expect([await rowsOf('deal', deals), await rowsOf('task', [...done, open])]).toEqual(before)
+      expect(await noticesOf(from.id)).toEqual([{ kind: 'task_assigned', task_id: open, count: 1 }])
+    })
+
+    it('только закрытое: открытые записи остаются, уведомления о выполненных задачах нет', async () => {
+      const [from, to] = [await newUser(), await newUser()]
+      const kept = { deal: await dealOf(from.id), contact: await contactOf(from.id) }
+      const done = [await doneOf(from.id, { deal_id: kept.deal }), await doneOf(from.id)]
+      const won = await wonOf(from.id)
+      const job = await transfer(from.id, [], [to.id], CLOSED)
+      expect(job.total).toBe(3)
+      expect(await owners('task', done)).toEqual([to.id, to.id])
+      expect(await owners('deal', [won, kept.deal])).toEqual([to.id, from.id])
+      expect(await owners('contact', [kept.contact])).toEqual([from.id])
+      expect(await noticesOf(to.id)).toEqual([])
+      await undo(job.id)
+      expect(await owners('task', done)).toEqual([from.id, from.id])
+      expect(await noticesOf(from.id)).toEqual([])
+    })
+
+    it('только сделки или только задачи; открытая задача непереданной закрытой сделки идёт отдельно', async () => {
+      const [from, to] = [await newUser(), await newUser()]
+      const { deals, done, open } = await closedOf(from.id)
+      expect((await transfer(from.id, ['tasks'], [to.id], ['tasks'])).total).toBe(3)
+      expect(await owners('task', [...done, open])).toEqual([to.id, to.id, to.id])
+      expect(await owners('deal', deals)).toEqual([from.id, from.id])
+      expect((await transfer(from.id, [], [to.id], ['deals'])).total).toBe(2)
+      expect(await owners('deal', deals)).toEqual([to.id, to.id])
+    })
+
+    it('нескольким поровну; задачи закрытой сделки — тому же, кому она', async () => {
+      const from = await newUser()
+      const to = [await newUser(), await newUser(), await newUser()].map((u) => u.id)
+      const deals = await many(7, () => wonOf(from.id))
+      const done: string[] = []
+      const open: string[] = []
+      for (const deal_id of deals) {
+        done.push(await doneOf(from.id, { deal_id }))
+        open.push(await taskOf(from.id, { deal_id }))
+      }
+      const separate = await many(6, () => doneOf(from.id))
+      await transfer(from.id, ALL, to, CLOSED)
+      const each = (list: (string | null)[]) =>
+        to.map((id) => list.filter((owner) => owner === id).length).sort()
+      const got = await owners('deal', deals)
+      expect(each(got)).toEqual([2, 2, 3])
+      expect(await owners('task', done)).toEqual(got)
+      expect(await owners('task', open)).toEqual(got)
+      expect(each(await owners('task', separate))).toEqual([2, 2, 2])
+    })
+
+    it('открытые записи — тем же людям, что и без галочки; закрытые — поровну после них', async () => {
+      const from = await newUser()
+      const to = [await newUser(), await newUser(), await newUser()].map((u) => u.id)
+      // Вперемежку: id случайные, и закрытые сделки стоят между открытыми.
+      const open: string[] = []
+      const won: string[] = []
+      for (let i = 0; i < 7; i++) {
+        won.push(await wonOf(from.id))
+        if (i < 5) open.push(await dealOf(from.id))
+      }
+      const tasks = await many(4, () => taskOf(from.id))
+      const contacts = await many(5, () => contactOf(from.id))
+      const organizations = await many(5, () => organizationOf(from.id))
+      // Без галочки она — «інша відкрита задача» и занимает место в круге, с галочкой идёт за сделкой.
+      const ofWon = await taskOf(from.id, { deal_id: won[0] })
+      const done = await doneOf(from.id, { deal_id: open[0] })
+      const got = async () => ({
+        deals: await owners('deal', open),
+        tasks: await owners('task', tasks),
+        contacts: await owners('contact', contacts),
+        organizations: await owners('organization', organizations),
+      })
+
+      const without = await transfer(from.id, ALL, to)
+      const expected = await got()
+      await undo(without.id)
+      expect(new Set(Object.values(await got()).flat())).toEqual(new Set([from.id]))
+      await transfer(from.id, ALL, to, CLOSED)
+
+      expect(await got()).toEqual(expected)
+      const closed = await owners('deal', won)
+      expect(to.map((id) => closed.filter((owner) => owner === id).length).sort()).toEqual([
+        2, 2, 3,
+      ])
+      expect(await owners('task', [ofWon, done])).toEqual([closed[0], expected.deals[0]])
+    })
+
+    it('без ответственного: закрытые сделки — да, выполненные задачи — отказ', async () => {
+      const from = await newUser()
+      const { deals, done, open } = await closedOf(from.id)
+      const refused = await start(admin, from.id, ['contacts'], [], CLOSED)
+      expect([refused.status, await problemOf(refused)]).toMatchObject([
+        400,
+        { code: 'INVALID_MEMBER', details: { path: 'toUserIds' } },
+      ])
+      await transfer(from.id, [], [], ['deals'])
+      expect(await owners('deal', deals)).toEqual([null, null])
+      expect(await owners('task', [...done, open])).toEqual([from.id, from.id, from.id])
+    })
+
+    it('сделку открыли снова, пока передача шла, — она остаётся: просили только закрытые', async () => {
+      const [from, to] = [await newUser(), await newUser()]
+      const deals = (await many(4, () => wonOf(from.id))).sort()
+      const { id } = await json<BulkJobSummary>(
+        await start(admin, from.id, [], [to.id], ['deals']),
+        202,
+      )
+      const stop = new AbortController()
+      stop.abort()
+      await expect(run(id, { signal: stop.signal })).rejects.toThrow('остановлен')
+      const last = deals[3] as string
+      await h.owner
+        .updateTable('deal')
+        .set({ status: 'open', won_at: null })
+        .where('id', '=', last)
+        .execute()
+      await run(id)
+      expect(await jobOf(id)).toMatchObject({ status: 'done', failed: 0 })
+      expect(await owners('deal', deals)).toEqual([to.id, to.id, to.id, from.id])
+    })
+
+    it('списки по датам выигрыша и проигрыша те же, меняется только ответственный', async () => {
+      const [from, to] = [await newUser(), await newUser()]
+      const other = await newUser()
+      for (const [i, owner] of [from, other, from].entries()) {
+        await wonOf(owner.id, { won_at: `2019-02-0${i + 1}T10:00:00.000Z`, amount: 100 + i })
+        await lostOf(owner.id, { lost_at: `2019-02-0${i + 1}T10:00:00.000Z` })
+      }
+      const list = async (field: 'wonAt' | 'lostAt') => {
+        const query = new URLSearchParams({
+          status: field === 'wonAt' ? 'won' : 'lost',
+          filter: JSON.stringify({
+            and: [
+              { field, op: 'gte', value: '2019-02-01T00:00:00.000Z' },
+              { field, op: 'lt', value: '2019-03-01T00:00:00.000Z' },
+            ],
+          }),
+          sort: `${field}:desc`,
+        })
+        const { data } = await json<{ data: { ownerId: string; updatedAt: string }[] }>(
+          await call(admin, 'GET', `/v1/deals?${query}`),
+        )
+        return {
+          owners: data.map((deal) => deal.ownerId),
+          rest: data.map(({ ownerId: _owner, updatedAt: _updated, ...deal }) => deal),
+        }
+      }
+      const before = { won: await list('wonAt'), lost: await list('lostAt') }
+      expect(before.won.owners).toEqual([from.id, other.id, from.id])
+      expect(before.lost.owners).toEqual([from.id, other.id, from.id])
+
+      await transfer(from.id, [], [to.id], ['deals'])
+
+      for (const [name, was] of Object.entries(before)) {
+        const now = await list(name === 'won' ? 'wonAt' : 'lostAt')
+        expect(now.rest, name).toEqual(was.rest)
+        expect(now.owners, name).toEqual([to.id, other.id, to.id])
+      }
+    })
+
+    it('права — те же, что на открытые записи; неверный `closedKinds` — 400', async () => {
+      const hr = await userWith('head', (permissions) => {
+        Object.assign(permissions.actions, { users_roles: ['view', 'edit'], tasks: ['view'] })
+        permissions.standalone = permissions.standalone.filter((p) => p !== 'transfer_deals')
+      })
+      const lead = await userWith('teamlead', (permissions) => {
+        Object.assign(permissions.actions, { users_roles: ['view', 'edit'] })
+      })
+      const [from, to] = [await newUser(), await newUser()]
+      const { deals, done } = await closedOf(from.id)
+      for (const kind of CLOSED) {
+        const res = await start(hr, from.id, ['contacts'], [to.id], [kind])
+        expect([res.status, await problemOf(res)]).toEqual([
+          403,
+          { code: 'PERMISSION_DENIED', details: { kind } },
+        ])
+      }
+      // Охват «команда»: чужой сотрудник и его закрытые сделки — вне её.
+      expect((await start(lead, from.id, [], [lead.id], ['deals'])).status).toBe(403)
+      const seen = await json<MemberListEntry[]>(
+        await call(lead, 'GET', '/members?include=records'),
+      )
+      expect(seen.find((m) => m.userId === from.id)?.closedRecords).toEqual({ deals: 0, tasks: 0 })
+
+      for (const closedKinds of [['contacts'], ['notes'], 'deals', null]) {
+        const res = await call(admin, 'POST', `/v1/members/${from.id}/transfer`, {
+          kinds: ['deals'],
+          closedKinds,
+          toUserIds: [to.id],
+        })
+        expect([res.status, await problemOf(res)]).toMatchObject([
+          400,
+          { code: 'INVALID_MEMBER', details: { path: 'closedKinds' } },
+        ])
+      }
+      expect((await start(admin, from.id, [], [to.id], [])).status).toBe(400)
+      expect(await owners('deal', deals)).toEqual([from.id, from.id])
+      expect(await owners('task', done)).toEqual([from.id, from.id])
     })
   })
 

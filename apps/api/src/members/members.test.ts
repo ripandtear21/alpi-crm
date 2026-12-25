@@ -127,6 +127,7 @@ describe('участники проекта', () => {
         hasPassword: true,
         systemOwner: true,
         records: { deals: 0, tasks: 0, contacts: 0, organizations: 0 },
+        closedRecords: { deals: 0, tasks: 0 },
         transferJobId: null,
       })
     })
