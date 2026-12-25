@@ -15,13 +15,7 @@ import { runReconcile } from '../pipedrive-sync/reconcile.ts'
 import { setRoute } from '../pipedrive-sync/routes.ts'
 import { fakePipedrive } from '../pipedrive-sync/testing/fake-pipedrive.ts'
 import { syncOptions } from '../pipedrive-sync/testing/load-bench.ts'
-import {
-  type Bench,
-  files,
-  loaded,
-  move,
-  projectOf,
-} from '../pipedrive-sync/testing/moved-deal.ts'
+import { type Bench, files, loaded, move, projectOf } from '../pipedrive-sync/testing/moved-deal.ts'
 import {
   BIG,
   BOOKING_FIELD,
@@ -142,7 +136,9 @@ const short = (text: string) => (text.length > 40 ? `${text.slice(0, 3)}…${tex
 const lines = (values: readonly UnacceptedValue[]) =>
   values
     .map(({ kind, field, name, key, value, label, reason, size }) => {
-      const what = [kind === 'field' ? null : kind, name, key, field].filter((part) => part !== null)
+      const what = [kind === 'field' ? null : kind, name, key, field].filter(
+        (part) => part !== null,
+      )
       const said = [value === null ? null : short(value), label && `(${label})`, size]
       return `${what.join(' ')}: ${said.filter((part) => part !== null).join(' ')} — ${reason}`
     })

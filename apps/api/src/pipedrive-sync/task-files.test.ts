@@ -393,43 +393,40 @@ describe('зеркало проекта выключили посреди пер
   it.each([
     ['помечен прежним кодом', 'no_target'],
     ['найден проходом списка', undefined],
-  ] as const)(
-    'файл %s — отметка прежняя, после включения он появляется',
-    async (way, mark) => {
-      const base = await opened(mark ? 'task_files_off_marked' : 'task_files_off_listed')
-      // В списке он после файла сделки: тот перенесён, и зеркало ещё включено.
-      taskFile(base, TASK_FILE, TASK, { update_time: '2025-01-01 00:00:00' })
-      if (mark) await skippedByOldCode(base, [TASK_FILE])
-      else await updateFilesState(base.app, (s) => ({ ...s, complete: false, start: 0 }))
-      const mirror = (on: boolean) =>
-        sql`
+  ] as const)('файл %s — отметка прежняя, после включения он появляется', async (way, mark) => {
+    const base = await opened(mark ? 'task_files_off_marked' : 'task_files_off_listed')
+    // В списке он после файла сделки: тот перенесён, и зеркало ещё включено.
+    taskFile(base, TASK_FILE, TASK, { update_time: '2025-01-01 00:00:00' })
+    if (mark) await skippedByOldCode(base, [TASK_FILE])
+    else await updateFilesState(base.app, (s) => ({ ...s, complete: false, start: 0 }))
+    const mirror = (on: boolean) =>
+      sql`
           update project set pipedrive_mirror = ${on} where id = ${projectOf(base, 'alpi')}::uuid
         `.execute(base.owner)
-      const storage: FileStorage = {
-        ...base.storage,
-        put: async (key, body) => {
-          await base.storage.put(key, body)
-          await mirror(false)
-        },
-      }
-      const run = await files(base, 100, { storage })
-      expect(run, way).toMatchObject({ status: 'done', files: { no_mirror: 1 }, failed: [] })
-      expect(await living(base)).toEqual([`alpi deal ${DEAL} ${FILE}`])
-      const { settled, failures, checked } = await filesState(base.app)
-      expect({ settled, failures, checked }).toEqual({
-        settled: mark ? { [TASK_FILE]: mark } : {},
-        failures: {},
-        checked: [],
-      })
-      await expectNoOrphans(base)
+    const storage: FileStorage = {
+      ...base.storage,
+      put: async (key, body) => {
+        await base.storage.put(key, body)
+        await mirror(false)
+      },
+    }
+    const run = await files(base, 100, { storage })
+    expect(run, way).toMatchObject({ status: 'done', files: { no_mirror: 1 }, failed: [] })
+    expect(await living(base)).toEqual([`alpi deal ${DEAL} ${FILE}`])
+    const { settled, failures, checked } = await filesState(base.app)
+    expect({ settled, failures, checked }).toEqual({
+      settled: mark ? { [TASK_FILE]: mark } : {},
+      failures: {},
+      checked: [],
+    })
+    await expectNoOrphans(base)
 
-      await mirror(true)
-      expect((await files(base)).failed).toEqual([])
-      expect(await living(base)).toEqual([`alpi deal ${DEAL} ${FILE}`, 'alpi task 3001 5101'])
-      expect(await filesState(base.app)).toMatchObject({ settled: {}, retry: [] })
-      await expectQuiet(base)
-    },
-  )
+    await mirror(true)
+    expect((await files(base)).failed).toEqual([])
+    expect(await living(base)).toEqual([`alpi deal ${DEAL} ${FILE}`, 'alpi task 3001 5101'])
+    expect(await filesState(base.app)).toMatchObject({ settled: {}, retry: [] })
+    await expectQuiet(base)
+  })
 })
 
 describe('задача переехала, объединена или удалена', () => {

@@ -594,10 +594,12 @@ export function timelineRoutes(type: EntityType) {
  */
 export function entityRecordsRoutes(type: EntityType, storage: FileStorage) {
   // OpenAPIHono: заметки, открытые ключу API (notes/openapi.ts), попадают в описание /api/v1.
-  return new OpenAPIHono<PermissionsEnv>()
-    .route('/', notesRoutes(type))
-    .route('/', filesRoutes(type, storage))
-    .route('/', timelineRoutes(type))
-    // Непринятые значения Pipedrive (тикет crm-pipedrive-sync/45): …/:id/from-pipedrive.
-    .route('/', fromPipedriveRoutes(type))
+  return (
+    new OpenAPIHono<PermissionsEnv>()
+      .route('/', notesRoutes(type))
+      .route('/', filesRoutes(type, storage))
+      .route('/', timelineRoutes(type))
+      // Непринятые значения Pipedrive (тикет crm-pipedrive-sync/45): …/:id/from-pipedrive.
+      .route('/', fromPipedriveRoutes(type))
+  )
 }

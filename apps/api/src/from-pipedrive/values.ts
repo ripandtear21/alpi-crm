@@ -19,7 +19,9 @@ import { readExternalUrl } from '../files/external-url.ts'
 //   запасом, а негодное становится пустым значением, не ошибкой карточки.
 // - Адрес с ключом или временной подписью отдаётся без них (publicText).
 
-const item = (part: Pick<UnacceptedValue, 'kind' | 'reason'> & Partial<UnacceptedValue>): UnacceptedValue => ({
+const item = (
+  part: Pick<UnacceptedValue, 'kind' | 'reason'> & Partial<UnacceptedValue>,
+): UnacceptedValue => ({
   field: null,
   name: null,
   nameRu: null,
@@ -55,7 +57,8 @@ function publicUrl(raw: string): string {
     return raw.split(/[?#]/, 1)[0] ?? ''
   }
   const secret =
-    isPipedrive(url.hostname) || [...url.searchParams.keys()].some((name) => SECRET_PARAM.test(name))
+    isPipedrive(url.hostname) ||
+    [...url.searchParams.keys()].some((name) => SECRET_PARAM.test(name))
   if (!secret && url.username === '' && url.password === '') return raw
   url.username = ''
   url.password = ''
@@ -224,7 +227,10 @@ const percent = (raw: unknown, isPercent: boolean) => {
 const LINE_PARTS: Partial<
   Record<
     UnacceptedField,
-    (raw: unknown, line: Record<string, unknown>) => Pick<UnacceptedValue, 'reason'> & Partial<UnacceptedValue>
+    (
+      raw: unknown,
+      line: Record<string, unknown>,
+    ) => Pick<UnacceptedValue, 'reason'> & Partial<UnacceptedValue>
   >
 > = {
   product_variation_id: (raw) => ({ value: valueText(raw), reason: 'no_field' }),
