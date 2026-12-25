@@ -39,6 +39,7 @@ import {
   emptyResult,
   entityDef,
   fetchParticipants,
+  fieldFailures,
   idField,
   isNotFound,
   LOAD_ENTITIES,
@@ -1665,9 +1666,14 @@ export async function runLoad(options: LoadOptions): Promise<LoadResult> {
   // Есть ли у поля значения в проекте, видно только теперь: сделки и лиды записаны.
   if ((['field', 'deal', 'lead'] as const).some((name) => written.has(name))) {
     const dealFields = [...(await ctx.fields('deal')).values()]
-    for (const id of ids) await syncFieldPipelines(db, id, dealFields)
+    for (const id of ids) {
+      const refused = fieldFailures(await syncFieldPipelines(db, id, dealFields))
+      if (refused.length === 0) continue
+      const result = results.get('field') ?? emptyResult()
+      results.set('field', { ...result, failed: [...result.failed, ...refused] })
+    }
   }
-  // Поле, которое база не приняла в прошлой загрузке, с тех пор мог записать опрос: его проблема закрыта.
+  // Поле, которому база отказала до обрыва загрузки, с тех пор мог записать опрос: его проблема закрыта.
   const fields = results.get('field')
   if (fields && fields.failed.length > 0) {
     const still = new Set<string>()

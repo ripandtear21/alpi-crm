@@ -847,7 +847,9 @@ export async function runRefresh(
     await stopOnWrongRoutes(opts)
     const { ctx, writeFields } = await prepareContext(opts, projects)
     // Иначе каждое перечитывание до ближайшего опроса читало бы описания заново.
-    await writeFields?.()
+    const result = await writeFields?.()
+    const fields = result ? [{ name: 'field', result }] : []
+    logUnwritten(opts.log, 'Перечитывание Pipedrive', fields, [], '')
     return refreshRecord(opts, ctx, entity, pipedriveId)
   })
   if (!run.locked) throw new SyncBusy('запись синхронизации Pipedrive занята: повтор позже')

@@ -55,8 +55,8 @@ import { emptyCopies } from './routes.ts'
 // - Так же ждут деньги в валюте, которой нет в списке проекта: валюту добавили — их дописывает ночная
 //   сверка (fillAddedCurrencies; тикет crm-build/41).
 // - Поле, которое база не приняла (fieldFailure), пропускается с блокирующей проблемой (FIELD_FAILURES), а
-//   остальные поля и записи идут дальше (тикет 48). Новое поле с такой проблемой заводится снова каждым
-//   проходом полей: раз в час и ночью. Значения до тех пор ждут, как у любого поля, которого ещё нет.
+//   остальные поля и записи идут дальше (тикет 48). Пробует его снова каждый проход полей: раз в час и
+//   ночью. Значения до тех пор ждут. Не принято одно ждавшее значение — ждёт только оно, поле записано.
 // - Неверная дата — та же проблема: своё поле, «Дата брони», ожидаемая дата сделки и лида
 //   (`deal_field`), срок задачи (`activity_field`). У года вне границ (DATE_YEAR_MIN–MAX) id
 //   проблемы — `<ключ>:<день Pipedrive>`: исходное значение видно в самой проблеме (тикет
@@ -121,7 +121,7 @@ export const FIELD_RULE_CONFLICT = 'FIELD_RULE_CONFLICT'
 export const FIELD_PURGED = 'FIELD_PURGED'
 /** Проблема: база не приняла описание, варианты или ждавшие значения поля. */
 export const FIELD_REJECTED = 'FIELD_REJECTED'
-/** Почему поле не записано: проблема поля открыта, пока оно не запишется. */
+/** Отказы базы полю: проблема открыта, пока поле и ждавшие его значения не запишутся. */
 const FIELD_FAILURES: readonly string[] = [FIELD_RULE_CONFLICT, FIELD_PURGED, FIELD_REJECTED]
 
 /** SQLSTATE триггеров 0016_fields и 0017_field_values: правило «с этапа» — не для видимой воронки. */
@@ -148,6 +148,9 @@ export interface FailedField {
   problem: string
   code: string
 }
+
+/** Ключ поля меток сделки в проблемах `deal_field`: их ведёт справочник меток (labels.ts). */
+export const LABEL_FIELD_KEY = 'label'
 
 /** Ключ `pipedrive_unmapped.data` для значений пользовательских полей (mapCustomValues). */
 export const CUSTOM_FIELDS_KEY = 'custom_fields'
@@ -290,7 +293,7 @@ export interface FieldSyncReport {
   unmapped: string[]
   /** Новые поля, оставленные не в своей группе из-за прав роли (field-groups.ts). */
   groupRestricted: string[]
-  /** Поля, которые база не приняла: в CRM они прежние (FIELD_FAILURES). */
+  /** Поля, которым база отказала: само поле в CRM прежнее или не легли ждавшие значения. */
   failed: FailedField[]
 }
 
@@ -303,9 +306,8 @@ const optionKey = (key: string, id: number) => `${key}:${id}`
  * Проход полей сущности `entity` в проекте `projectId`: заводит поля из `fields` (порядок
  * Pipedrive), у которых есть значения в проекте (`filled` и waitingKeys), обновляет уже связанные и
  * дописывает значения, которые ждали поля или варианта (fillWaiting).
- * Запись — одной транзакцией синхронизации; проблемы — после неё, своими транзакциями. База не приняла одно
- * поле (fieldFailure) — транзакция идёт ещё раз, каждое поле в своей точке сохранения: такие пропущены
- * (`failed`), остальные записаны.
+ * Запись — одной транзакцией синхронизации (writeFieldsApart); проблемы — после неё, своими транзакциями.
+ * `complete` — `filled` собран по полным спискам Pipedrive (загрузка, сверка), а не по изменениям.
  */
 export async function syncProjectFields(
   db: Kysely<Database>,
@@ -313,33 +315,21 @@ export async function syncProjectFields(
   entity: FieldEntity,
   fields: readonly PdField[],
   filled: ReadonlySet<string>,
+  { complete = false }: { complete?: boolean } = {},
 ): Promise<FieldSyncReport> {
-  const write = (apart: boolean) =>
-    withSyncProject(db, projectId, (trx) =>
-      writeProjectFields(trx, projectId, entity, fields, filled, apart),
-    )
-  let written: Awaited<ReturnType<typeof write>>
-  try {
-    written = await write(false)
-  } catch (error) {
-    if (fieldFailure(error) === null) throw error
-    written = await write(true)
-  }
-  const { report, open } = written
+  const { report, open, untried } = await writeFieldsApart(db, projectId, (trx, apart) =>
+    writeProjectFields(trx, projectId, entity, fields, filled, apart),
+  )
 
-  const issue = (key: string, code: string): PipedriveIssue => ({
-    entity: ISSUE_ENTITY[entity],
-    pipedriveId: key,
-    projectId,
-    code,
-    blocking: false,
-  })
-  for (const key of report.unmapped) await raiseIssue(db, issue(key, UNMAPPED_FIELD))
-  for (const key of report.deleted) await raiseIssue(db, issue(key, FIELD_DELETED))
-  for (const key of report.retyped) await raiseIssue(db, issue(key, FIELD_TYPE_CHANGED))
-  for (const field of report.failed) await raiseIssue(db, failedIssue(projectId, entity, field))
+  const raise = (key: string, code: string) =>
+    raiseIssue(db, fieldIssue(projectId, entity, key, code))
+  for (const key of report.unmapped) await raise(key, UNMAPPED_FIELD)
+  for (const key of report.deleted) await raise(key, FIELD_DELETED)
+  for (const key of report.retyped) await raise(key, FIELD_TYPE_CHANGED)
+  for (const { key, problem } of report.failed) await raise(key, problem)
   // Проблема, которой в этом проходе нет, закрывается (тикет 16): поле снова есть в Pipedrive,
   // вернулось к прежнему типу, записалось, или сопоставление снято (ссылки или поля CRM больше нет).
+  // Поле, у которого среди изменений значений нет, не пробовали: его проблему закроет полный список.
   const still = new Set([
     ...report.deleted.map((key) => `${FIELD_DELETED}:${key}`),
     ...report.retyped.map((key) => `${FIELD_TYPE_CHANGED}:${key}`),
@@ -347,6 +337,7 @@ export async function syncProjectFields(
   ])
   for (const row of open) {
     if (still.has(`${row.code}:${row.pipedrive_id}`)) continue
+    if (!complete && untried.has(row.pipedrive_id)) continue
     await resolveIssue(db, {
       entity: ISSUE_ENTITY[entity],
       pipedriveId: row.pipedrive_id,
@@ -357,17 +348,18 @@ export async function syncProjectFields(
   return report
 }
 
-/** Проблема поля, которое база не приняла: только ключ и причина, без названия и значений. */
-const failedIssue = (
+/** Проблема поля: только ключ и код, без названия и значений. Блокирующая — отказ базы. */
+export const fieldIssue = (
   projectId: string,
   entity: FieldEntity,
-  { key, problem }: FailedField,
+  key: string,
+  code: string,
 ): PipedriveIssue => ({
   entity: ISSUE_ENTITY[entity],
   pipedriveId: key,
   projectId,
-  code: problem,
-  blocking: true,
+  code,
+  blocking: FIELD_FAILURES.includes(code),
 })
 
 /** Ключи полей проекта с открытой проблемой FIELD_FAILURES. */
@@ -383,25 +375,38 @@ export async function failedFieldKeys(db: Kysely<Database>, projectId: string): 
   return rows.map((row) => row.pipedrive_id)
 }
 
-/** Запись одного поля в своей точке сохранения: его отказ (fieldFailure) — в `failed`. */
-async function writeApart(
-  trx: Transaction<Database>,
-  key: string,
-  failed: FailedField[],
-  write: () => Promise<void>,
-): Promise<void> {
+/**
+ * Запись полей проекта `write` одной транзакцией. База отказала одному полю (fieldFailure) — транзакция
+ * идёт ещё раз, `apart`: каждое поле — в своей точке сохранения (writeApart).
+ */
+async function writeFieldsApart<T>(
+  db: Kysely<Database>,
+  projectId: string,
+  write: (trx: Transaction<Database>, apart: boolean) => Promise<T>,
+): Promise<T> {
+  try {
+    return await withSyncProject(db, projectId, (trx) => write(trx, false))
+  } catch (error) {
+    if (fieldFailure(error) === null) throw error
+    return withSyncProject(db, projectId, (trx) => write(trx, true))
+  }
+}
+
+/** `write` в своей точке сохранения; отказ одному полю (fieldFailure) откатывает только его. */
+async function writeApart(trx: Transaction<Database>, write: () => Promise<void>) {
   try {
     await inSavepoint(trx, write)
+    return null
   } catch (error) {
     const failure = fieldFailure(error)
     if (failure === null) throw error
-    failed.push({ key, ...failure })
+    return failure
   }
 }
 
 /**
- * Проход полей (syncProjectFields) в транзакции проекта. `apart` — каждое поле вместе с его ждущими
- * значениями в своей точке сохранения. `open` — проблемы полей, открытые до прохода.
+ * Проход полей (syncProjectFields) в транзакции проекта; `apart` — writeFieldsApart. `open` — проблемы
+ * полей, открытые до прохода; `untried` — поля с отказом, которых нет ни в CRM, ни среди значений.
  */
 async function writeProjectFields(
   trx: Transaction<Database>,
@@ -410,7 +415,11 @@ async function writeProjectFields(
   fields: readonly PdField[],
   filled: ReadonlySet<string>,
   apart: boolean,
-): Promise<{ report: FieldSyncReport; open: { pipedrive_id: string; code: string }[] }> {
+): Promise<{
+  report: FieldSyncReport
+  open: { pipedrive_id: string; code: string }[]
+  untried: ReadonlySet<string>
+}> {
   const report: FieldSyncReport = {
     created: [],
     renamed: [],
@@ -425,6 +434,7 @@ async function writeProjectFields(
     .selectFrom('pipedrive_issue')
     .select(['pipedrive_id', 'code'])
     .where('entity', '=', ISSUE_ENTITY[entity])
+    .where('pipedrive_id', '<>', LABEL_FIELD_KEY)
     .where('code', 'in', [FIELD_DELETED, FIELD_TYPE_CHANGED, ...FIELD_FAILURES])
     .where('resolved_at', 'is', null)
     .execute()
@@ -453,15 +463,14 @@ async function writeProjectFields(
   const takenCodes = new Set(codes.map((r) => r.code))
   const crmField = (pd: PdField) => crmById.get(fieldLinks.get(pd.key) ?? '')
   const absent = fields.filter((pd) => !crmField(pd) && becomesField(entity, pd))
-  // Поле, которое не записалось раньше, — тоже: иначе проход без его значений закрыл бы проблему.
-  const wanted = (key: string) => filled.has(key) || failedBefore.has(key)
   const waiting = await waitingKeys(
     trx,
     entity,
-    absent.flatMap((pd) => (wanted(pd.key) ? [] : [pd.key])),
+    absent.flatMap((pd) => (filled.has(pd.key) ? [] : [pd.key])),
   )
-  const isNew = (pd: PdField) => absent.includes(pd) && (wanted(pd.key) || waiting.has(pd.key))
-  /** Поля, которые этот проход завёл или дополнил вариантами: ключ → чем записать их значения. */
+  const isNew = (pd: PdField) => absent.includes(pd) && (filled.has(pd.key) || waiting.has(pd.key))
+  const idle = absent.filter((pd) => failedBefore.has(pd.key) && !isNew(pd))
+  /** Поля, чьи ждущие значения теперь могут лечь: ключ → чем их записать. */
   const opened: OpenedFields = new Map()
   const { groupOf, restricted } = await groupsForNewFields(
     trx,
@@ -525,29 +534,38 @@ async function writeProjectFields(
     }
     if (seenIn) await writePipelines(trx, projectId, fieldId, seenIn(pd, code))
     const added = hasOptions(type) && (await syncOptions(trx, projectId, fieldId, pd, optionLinks))
-    // Тип в Pipedrive сменился — значения нового вида в CRM не пишутся (pairedField).
-    if (!existing || (added && pdType === type)) {
-      const field = { code, type, options: pd.options }
-      if (apart) await fillWaiting(trx, entity, new Map([[pd.key, field]]))
-      else opened.set(pd.key, field)
+    // Итог поля — когда записано всё: откат точки сохранения его не вернёт. Ждавшие значения — у нового
+    // поля, нового варианта и после отказа. Тип в Pipedrive сменился — значения нового вида в CRM не
+    // пишутся (pairedField).
+    if (!existing || ((added || failedBefore.has(pd.key)) && pdType === type)) {
+      opened.set(pd.key, { code, type, options: pd.options })
     }
-    // Итог поля — когда записано всё: откат точки сохранения его не вернёт.
     takenCodes.add(code)
     if (!existing) report.created.push(pd.key)
     else if (existing.name_uk !== name) report.renamed.push(pd.key)
     if (existing && added) report.optionsAdded.push(pd.key)
   }
   for (const [index, pd] of fields.entries()) {
-    if (apart) await writeApart(trx, pd.key, report.failed, () => writeField(pd, index + 1))
-    else await writeField(pd, index + 1)
+    if (!apart) {
+      await writeField(pd, index + 1)
+      continue
+    }
+    const failure = await writeApart(trx, () => writeField(pd, index + 1))
+    if (failure) report.failed.push({ key: pd.key, ...failure })
   }
-  if (opened.size > 0) await fillWaiting(trx, entity, opened)
+  // По одному полю: отказ значению одного не держит значений другого в той же записи.
+  const fills = apart ? [...opened].map((field) => new Map([field])) : [opened]
+  for (const fill of fills) {
+    if (fill.size === 0) continue
+    const failure = await fillWaiting(trx, entity, fill, { apart })
+    if (failure) for (const key of fill.keys()) report.failed.push({ key, ...failure })
+  }
 
   const seen = new Set(fields.map((pd) => pd.key))
   for (const [key, id] of fieldLinks) {
     if (!seen.has(key) && crmById.has(id)) report.deleted.push(key)
   }
-  return { report, open }
+  return { report, open, untried: new Set(idle.map((pd) => pd.key)) }
 }
 
 /** Типы записей `pipedrive_unmapped` с полями сущности: лид — сделка CRM. */
@@ -600,18 +618,19 @@ const FILL_BATCH = 500
  * проблемы UNMAPPED_FIELD, если больше ничего не ждёт. Версия и время записи не меняются. Значение, которое
  * не легло и теперь, ждёт дальше. Не пишется и больше не ждёт то, что решено позже этой версии: поле уже
  * заполнено или его правил человек (журнал CRM), либо номер Pipedrive слит в другую запись. `skipMerged` —
- * запись, слитую в другую в самой CRM, не трогать: значение ждёт и видно в оставшейся.
+ * запись, слитую в другую в самой CRM, не трогать: значение ждёт и видно в оставшейся. `apart` — запись,
+ * чьё значение база не приняла, ждёт дальше, остальные записаны; возвращает её отказ (последний).
  */
 async function fillWaiting(
   trx: Transaction<Database>,
   entity: FieldEntity,
   opened: OpenedFields,
-  { skipMerged = false }: { skipMerged?: boolean } = {},
-): Promise<void> {
+  { skipMerged = false, apart = false }: { skipMerged?: boolean; apart?: boolean } = {},
+): Promise<ReturnType<typeof fieldFailure>> {
+  let failure: ReturnType<typeof fieldFailure> = null
   const keys = [...opened.keys()]
   const optionLinks = await linkedIds(trx, 'field_option')
   const currencies = await projectCurrencies(trx, { lock: true, archivedUsable: true })
-  const table = sql.table(entity)
   // У организации слияния в CRM нет.
   const unmerged =
     skipMerged && entity !== 'organization' ? sql`and t.merged_into_id is null` : sql``
@@ -645,7 +664,7 @@ async function fillWaiting(
           and u.data -> ${CUSTOM_FIELDS_KEY}::text ?| ${keys}::text[] ${unmerged}
         order by u.entity_id limit ${FILL_BATCH}
       `.execute(trx)
-      const done: { id: string; rest: object; record: string; custom: object }[] = []
+      const done: FilledRecord[] = []
       for (const row of rows) {
         const custom: Record<string, FieldValue> = {}
         const settled = new Set<string>()
@@ -666,25 +685,46 @@ async function fillWaiting(
         const rest = Object.entries(row.waiting).filter(([key]) => !settled.has(key))
         done.push({ id: row.id, rest: Object.fromEntries(rest), record: row.record_id, custom })
       }
-      if (done.length > 0) {
-        const values = JSON.stringify(done)
-        await sql`
-          update ${table} t set custom = v.custom || t.custom
-          from jsonb_to_recordset(${values}::jsonb) as v(record uuid, custom jsonb)
-          where t.id = v.record and v.custom <> '{}'::jsonb
-        `.execute(trx)
-        await sql`
-          update pipedrive_unmapped u set data = case when v.rest = '{}'::jsonb
-            then u.data - ${CUSTOM_FIELDS_KEY}::text
-            else jsonb_set(u.data, array[${CUSTOM_FIELDS_KEY}::text], v.rest) end
-          from jsonb_to_recordset(${values}::jsonb) as v(id uuid, rest jsonb)
-          where u.id = v.id
-        `.execute(trx)
+      if (!apart) await writeFilled(trx, entity, done)
+      else if (await writeApart(trx, () => writeFilled(trx, entity, done))) {
+        for (const record of done) {
+          failure = (await writeApart(trx, () => writeFilled(trx, entity, [record]))) ?? failure
+        }
       }
       last = rows.length < FILL_BATCH ? null : (rows.at(-1)?.entity_id ?? null)
     }
   }
   await closeFilled(trx, sql`and i.pipedrive_id = any(${keys}::text[])`)
+  return failure
+}
+
+/** Запись CRM `record` получает значения `custom`, в её строке `id` остаётся ждать `rest`. */
+interface FilledRecord {
+  id: string
+  rest: object
+  record: string
+  custom: object
+}
+
+async function writeFilled(
+  trx: Transaction<Database>,
+  entity: FieldEntity,
+  records: readonly FilledRecord[],
+): Promise<void> {
+  if (records.length === 0) return
+  const values = JSON.stringify(records)
+  await sql`
+    update ${sql.table(entity)} t set custom = v.custom || t.custom
+    from jsonb_to_recordset(${values}::jsonb) as v(record uuid, custom jsonb)
+    where t.id = v.record and v.custom <> '{}'::jsonb
+  `.execute(trx)
+  await sql`
+    update pipedrive_unmapped u set data = case when v.rest = '{}'::jsonb
+      then u.data - ${CUSTOM_FIELDS_KEY}::text
+      else jsonb_set(u.data, array[${CUSTOM_FIELDS_KEY}::text], v.rest) end
+    from jsonb_to_recordset(${values}::jsonb) as v(id uuid, rest jsonb)
+    where u.id = v.id
+  `.execute(trx)
 }
 
 /**
@@ -802,16 +842,16 @@ async function fieldPipelines(
 /**
  * Видимость полей сделки ещё раз — когда записаны сделки: проход полей идёт раньше них и значений
  * ещё не видит. Нужна только проекту с пустыми копиями воронок. Отказ одного поля — его проблема, как в
- * syncProjectFields.
+ * syncProjectFields, и в ответе; закроет её проход полей.
  */
 export async function syncFieldPipelines(
   db: Kysely<Database>,
   projectId: string,
-  fields: Iterable<PdField>,
-): Promise<void> {
-  const failed: FailedField[] = []
-  await withSyncProject(db, projectId, async (trx) => {
-    if ((await emptyCopies(trx, projectId)).size === 0) return
+  fields: readonly PdField[],
+): Promise<FailedField[]> {
+  const failed = await writeFieldsApart(db, projectId, async (trx, apart) => {
+    const refused: FailedField[] = []
+    if ((await emptyCopies(trx, projectId)).size === 0) return refused
     const seenIn = await fieldPipelines(trx, projectId)
     const links = await linkedIds(trx, 'field')
     const rows = await trx
@@ -824,15 +864,27 @@ export async function syncFieldPipelines(
       const id = links.get(pd.key)
       const code = id && codes.get(id)
       if (!id || !code) continue
-      await writeApart(trx, pd.key, failed, () =>
-        writePipelines(trx, projectId, id, seenIn(pd, code)),
-      )
+      const write = () => writePipelines(trx, projectId, id, seenIn(pd, code))
+      if (!apart) {
+        await write()
+        continue
+      }
+      const failure = await writeApart(trx, write)
+      if (failure) refused.push({ key: pd.key, ...failure })
     }
+    return refused
   })
-  for (const field of failed) await raiseIssue(db, failedIssue(projectId, 'deal', field))
+  for (const { key, problem } of failed) {
+    await raiseIssue(db, fieldIssue(projectId, 'deal', key, problem))
+  }
+  return failed
 }
 
-/** Видимость поля сделки: пустой список — во всех воронках. Меняет, только если отличается. */
+/**
+ * Видимость поля сделки: пустой список — во всех воронках. Меняет, только если отличается, и только
+ * разницу. Правило «обязательно с этапа» в воронке, где поле видно и теперь, остаётся; в воронке, которая
+ * уходит, — отказ базы (PIPELINE_HIDDEN): само правило не снимается.
+ */
 async function writePipelines(
   trx: Transaction<Database>,
   projectId: string,
@@ -845,23 +897,59 @@ async function writePipelines(
     .where('field_id', '=', fieldId)
     .execute()
   const want = new Set(pipelines)
-  if (current.length === want.size && current.every((r) => want.has(r.pipeline_id))) return
-  await trx.deleteFrom('field_pipeline').where('field_id', '=', fieldId).execute()
-  await trx
-    .updateTable('field_definition')
-    .set({ pipeline_visibility: want.size === 0 ? 'all' : 'selected' })
-    .where('id', '=', fieldId)
+  const had = new Set(current.map((r) => r.pipeline_id))
+  const gone = [...had].filter((id) => !want.has(id))
+  const added = [...want].filter((id) => !had.has(id))
+  if (gone.length === 0 && added.length === 0) return
+  const turns = (had.size === 0) !== (want.size === 0)
+  // Между «во всех» и «в выбранных» база не пускает поле с любым правилом: их строки снимаются и
+  // ставятся обратно (как в fields/fields.ts, writePipelinesAndRequirement).
+  const rules = turns ? await takeRules(trx, fieldId, want) : []
+  if (gone.length > 0) {
+    await trx
+      .deleteFrom('field_pipeline')
+      .where('field_id', '=', fieldId)
+      .where('pipeline_id', 'in', gone)
+      .execute()
+  }
+  if (turns) {
+    await trx
+      .updateTable('field_definition')
+      .set({ pipeline_visibility: want.size === 0 ? 'all' : 'selected' })
+      .where('id', '=', fieldId)
+      .execute()
+  }
+  if (added.length > 0) {
+    await trx
+      .insertInto('field_pipeline')
+      .values(
+        added.map((pipelineId) => ({
+          project_id: projectId,
+          field_id: fieldId,
+          pipeline_id: pipelineId,
+        })),
+      )
+      .execute()
+  }
+  if (rules.length > 0) await trx.insertInto('field_required_stage').values(rules).execute()
+}
+
+/**
+ * Снимает правила «обязательно с этапа» поля и возвращает их строки, если во всех воронках правил поле
+ * останется видно (`want`; пустой — во всех). Иначе не трогает ни одного.
+ */
+async function takeRules(trx: Transaction<Database>, fieldId: string, want: ReadonlySet<string>) {
+  const rules = await trx
+    .selectFrom('field_required_stage')
+    .select('pipeline_id')
+    .where('field_id', '=', fieldId)
     .execute()
-  if (want.size === 0) return
-  await trx
-    .insertInto('field_pipeline')
-    .values(
-      [...want].map((pipelineId) => ({
-        project_id: projectId,
-        field_id: fieldId,
-        pipeline_id: pipelineId,
-      })),
-    )
+  if (rules.length === 0) return []
+  if (want.size > 0 && rules.some((rule) => !want.has(rule.pipeline_id))) return []
+  return trx
+    .deleteFrom('field_required_stage')
+    .where('field_id', '=', fieldId)
+    .returning(['project_id', 'field_id', 'pipeline_id', 'stage_id'])
     .execute()
 }
 
@@ -1387,13 +1475,7 @@ export function unmappedFieldIssues(
   entity: FieldEntity,
   keys: readonly string[],
 ): PipedriveIssue[] {
-  return [...new Set(keys)].map((key) => ({
-    entity: ISSUE_ENTITY[entity],
-    pipedriveId: key,
-    projectId,
-    code: UNMAPPED_FIELD,
-    blocking: false,
-  }))
+  return [...new Set(keys)].map((key) => fieldIssue(projectId, entity, key, UNMAPPED_FIELD))
 }
 
 /** Проблемы UNMAPPED_FIELD по ключам полей (unmappedFieldIssues) — своими транзакциями. */

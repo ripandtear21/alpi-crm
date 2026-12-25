@@ -22,9 +22,8 @@ import {
   recordId,
 } from './entities.ts'
 import { tableGroup } from './field-groups.ts'
-import { filledFieldKeys, isPurchaseField, UNMAPPED_FIELD } from './fields.ts'
+import { filledFieldKeys, isPurchaseField, LABEL_FIELD_KEY, UNMAPPED_FIELD } from './fields.ts'
 import { PARTICIPANT_ENTITY, PENDING_LINK, REJECTED_ISSUES } from './issues.ts'
-import { LABEL_FIELD_KEY } from './labels.ts'
 import { leadCustomFields } from './leads.ts'
 import { PIPEDRIVE_SOURCE, type PipedriveEntityType } from './links.ts'
 import { NOTE_TEXT_INVALID } from './notes.ts'
@@ -832,7 +831,9 @@ export async function checkLists(
       if (found.ids.length < MAX_IDS) found.ids.push(id)
     }
     const result = state.results.get(entity)
-    const failed = new Set(result?.failed.map((f) => String(f.id)))
+    // Отказ справочнику меток сделок — под ключом `label`; такой же ключ у поля меток контактов не о нём.
+    const failures = list === 'person_labels' ? [] : (result?.failed ?? [])
+    const failed = new Set(failures.map((f) => String(f.id)))
     const verdictOf = await judge(list)
     const waits = (id: string) =>
       has(RECORDS, list) && issues.get(`${RECORDS[list].issue}:${id}`)?.has(PENDING_LINK) === true

@@ -9,7 +9,14 @@ import {
 import { type Kysely, sql, type Transaction } from 'kysely'
 import { withSyncProject } from './context.ts'
 import type { DealWrite } from './deals.ts'
-import { fieldFailure, unmappedFieldIssues } from './fields.ts'
+import {
+  type FailedField,
+  FIELD_REJECTED,
+  fieldFailure,
+  fieldIssue,
+  LABEL_FIELD_KEY,
+  UNMAPPED_FIELD,
+} from './fields.ts'
 import {
   DEAL_LABEL_LIMIT,
   newIssues,
@@ -61,9 +68,6 @@ import { pdTimes, pipedriveIdSchema } from './pd-schema.ts'
 
 /** Ключ системного поля меток в `/api/v2/dealFields`. */
 export const LABEL_FIELD_CODES: readonly string[] = ['label', 'label_ids']
-
-/** Ключ поля меток в проблеме UNMAPPED_FIELD (`deal_field`, `label`). */
-export const LABEL_FIELD_KEY = 'label'
 
 const LABEL_ISSUE_CODES = [DEAL_LABEL_LIMIT, PENDING_LABEL] as const
 
@@ -441,28 +445,35 @@ async function syncProjectLabels(
  * списку `deal_labels` (fetchDealLabelField). Список пуст — поля меток нет в ответе Pipedrive:
  * справочник не трогается. Каждый проект — своя транзакция `withSyncProject`, затем проблема
  * UNMAPPED_FIELD поля `label`: открывается, если вариант не лёг, иначе закрывается. База не приняла
- * поле (fieldFailure) — справочник проекта остаётся прежним с той же проблемой, проход идёт дальше.
+ * справочник (fieldFailure) — он остаётся прежним с проблемой FIELD_REJECTED и отказом в `failed`, проход
+ * идёт дальше.
  */
 export async function syncLabelDictionary(
   db: Kysely<Database>,
   projectIds: Iterable<string>,
   list: readonly unknown[],
-): Promise<LabelDictionaryReport> {
-  const total = emptyReport()
+): Promise<LabelDictionaryReport & { failed: FailedField[] }> {
+  const total = { ...emptyReport(), failed: [] as FailedField[] }
   const field = list.map(readLabelField).find((f) => f !== null)
   if (!field) return total
   for (const projectId of projectIds) {
-    let report = { ...emptyReport(), unmapped: Math.max(1, field.options.length) }
+    let report: LabelDictionaryReport
+    const rejected = fieldIssue(projectId, 'deal', LABEL_FIELD_KEY, FIELD_REJECTED)
     try {
       report = await withSyncProject(db, projectId, (trx) =>
         syncProjectLabels(trx, projectId, field),
       )
     } catch (error) {
-      if (fieldFailure(error) === null) throw error
+      const failure = fieldFailure(error)
+      if (failure === null) throw error
+      await raiseIssue(db, rejected)
+      total.failed.push({ key: LABEL_FIELD_KEY, ...failure })
+      continue
     }
-    const [issue] = unmappedFieldIssues(projectId, 'deal', [LABEL_FIELD_KEY])
-    if (issue && report.unmapped > 0) await raiseIssue(db, issue)
-    else if (issue) await resolveIssue(db, issue)
+    await resolveIssue(db, rejected)
+    const unmapped = fieldIssue(projectId, 'deal', LABEL_FIELD_KEY, UNMAPPED_FIELD)
+    if (report.unmapped > 0) await raiseIssue(db, unmapped)
+    else await resolveIssue(db, unmapped)
     total.created += report.created
     total.updated += report.updated
     total.deleted += report.deleted

@@ -46,7 +46,13 @@ import {
 } from './deal-products.ts'
 import { dealPages, fetchDeals, upsertDeal } from './deals.ts'
 import { fetchDictionaries, syncDictionaries } from './dictionaries.ts'
-import { fetchPdFields, filledFieldKeys, type PdField, syncProjectFields } from './fields.ts'
+import {
+  type FailedField,
+  fetchPdFields,
+  filledFieldKeys,
+  type PdField,
+  syncProjectFields,
+} from './fields.ts'
 import { recordErrorCode } from './issues.ts'
 import { labelFieldList, personLabels, syncLabelDictionary, writeDealLabels } from './labels.ts'
 import {
@@ -500,6 +506,10 @@ export function createLoadContext(
   return ctx
 }
 
+/** Поля, которым база отказала, — ошибками сущности `field`: ключ и код. */
+export const fieldFailures = (failed: readonly FailedField[]): EntityResult['failed'] =>
+  failed.map(({ key, code }) => ({ id: key, code }))
+
 /** Пишет одну запись `fn`; исходы — в `result`, ошибка одной записи — в `failed`. */
 async function recordWrite(
   result: EntityResult,
@@ -908,6 +918,7 @@ export const ENTITIES: readonly EntityDef[] = [
             entity,
             [...(await ctx.fields(entity)).values()],
             filled.get(`${projectId}:${entity}`) ?? new Set(),
+            { complete: ctx.complete },
           )
           add(result, 'created', report.created.length)
           add(result, 'renamed', report.renamed.length)
@@ -916,18 +927,19 @@ export const ENTITIES: readonly EntityDef[] = [
           add(result, 'retyped', report.retyped.length)
           add(result, 'unmapped', report.unmapped.length)
           add(result, 'group_restricted', report.groupRestricted.length)
-          result.failed.push(...report.failed.map(({ key, code }) => ({ id: key, code })))
+          result.failed.push(...fieldFailures(report.failed))
         }
       }
       // Справочник меток — в проекты маршрутов среди проектов записи.
       const routed = new Set((await ctx.routes()).values())
-      const labels = await syncLabelDictionary(
+      const { failed, ...labels } = await syncLabelDictionary(
         ctx.db,
         [...ctx.projects].filter((id) => routed.has(id)).sort(),
         await ctx.list('deal_labels'),
       )
       for (const [outcome, n] of Object.entries(labels))
         if (n > 0) add(result, `labels_${outcome}`, n)
+      result.failed.push(...fieldFailures(failed))
       return result
     },
   },

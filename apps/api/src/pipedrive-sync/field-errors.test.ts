@@ -8,8 +8,8 @@ import {
   UNMAPPED_FIELD,
 } from './fields.ts'
 import { LinkTaken } from './links.ts'
-import { failedRecords, type LoadResult } from './load.ts'
-import { CITY_KEY } from './load-fake.ts'
+import { failedRecords, type LoadResult, loadFailures } from './load.ts'
+import { CITY_KEY, SOURCE_KEY } from './load-fake.ts'
 import { type FieldCache, newFieldCache, runPoll, runRefresh } from './poll.ts'
 import { runReconcile } from './reconcile.ts'
 import { runRouteCommand } from './routes.ts'
@@ -22,6 +22,7 @@ import {
   type Raw,
   type State,
   setSettings,
+  stopAt,
   syncOptions,
 } from './testing/load-bench.ts'
 import { idOf, projectOf } from './testing/moved-deal.ts'
@@ -42,15 +43,21 @@ const LEVEL = key('d')
 const SIZE = key('e')
 
 const AT = '2026-12-14T08:50:00Z'
-/** Название, которое PostgreSQL не хранит: 22021. */
-const BAD_NAME = 'Таємна\u0000назва'
+const LATER = '2026-12-14T08:55:00Z'
+/** Название, которое база этих тестов не принимает (test_name, 23514). */
+const BAD_NAME = 'Таємна назва'
 const SECRET = 'Таємне значення'
 
 const FIELD_PATHS = ['activityFields', 'dealFields', 'organizationFields', 'personFields'].map(
   (name) => `/api/v2/${name}`,
 )
 
-const field = (code: string, name: string, labels?: string[], pipelines?: number[]) => ({
+const field = (
+  code: string,
+  name: string,
+  labels?: readonly string[],
+  pipelines?: readonly number[],
+) => ({
   field_name: name,
   field_code: code,
   field_type: labels ? 'enum' : 'varchar',
@@ -86,8 +93,20 @@ async function described(name: string, fields: Raw[], change: (state: State) => 
     organizations.set(805, { ...organizations.get(805), custom_fields: { [SIZE]: 1 } })
     change(state)
   })
+  for (const [table, column] of [
+    ['field_definition', 'name_uk'],
+    ['deal_label', 'name'],
+  ] as const) {
+    await sql`
+      alter table ${sql.table(table)}
+        add constraint test_name check (${sql.ref(column)} <> ${sql.lit(BAD_NAME)})
+    `.execute(base.owner)
+  }
   base.fake.extra.dealFields = fields
-  base.fake.extra.personFields = [field(LEVEL, 'Рівень', ['Перший', 'Другий'])]
+  base.fake.extra.personFields = [
+    field(SOURCE_KEY, 'Джерело'),
+    field(LEVEL, 'Рівень', ['Перший', 'Другий']),
+  ]
   base.fake.extra.organizationFields = [field(SIZE, 'Розмір', ['Мала', 'Велика'])]
   return base
 }
@@ -105,8 +124,8 @@ const describeDeals = ({ fake }: Base, ...fields: Raw[]) => {
   fake.extra.dealFields = fields
 }
 
-const setDeal = ({ fake }: Base, id: number, custom_fields: Record<string, unknown>) =>
-  fake.change('deals', id, { custom_fields, update_time: AT })
+const setDeal = ({ fake }: Base, id: number, custom_fields: Raw, update_time = AT) =>
+  fake.change('deals', id, { custom_fields, update_time })
 
 const asked = ({ fake }: Base) =>
   fake
@@ -115,7 +134,7 @@ const asked = ({ fake }: Base) =>
     .sort()
 
 /** Своё поле записи по названию, у списка — название варианта; поля или значения нет — null. */
-async function valueOf(
+async function customValue(
   { owner }: Base,
   type: 'deal' | 'contact' | 'organization',
   id: number,
@@ -173,6 +192,50 @@ async function requireAtWin(base: Base, name: string, pipeline: string) {
     sql`delete from field_required_stage where field_id = ${id}::uuid`.execute(base.owner)
 }
 
+/** Воронки ALPI, где видно поле `name` («усі» — во всех), и воронки его правил. */
+async function visibility(base: Base, name: string) {
+  const { rows } = await sql<{ seen: string; rules: string | null }>`
+    select
+      case when d.pipeline_visibility = 'all' then 'усі' else (
+        select string_agg(p.code, ', ' order by p.code) from field_pipeline v
+        join pipeline p on p.id = v.pipeline_id where v.field_id = d.id
+      ) end as seen,
+      (select string_agg(p.code, ', ' order by p.code) from field_required_stage r
+        join pipeline p on p.id = r.pipeline_id where r.field_id = d.id) as rules
+    from field_definition d
+    where d.project_id = ${projectOf(base, 'alpi')}::uuid and d.name_uk = ${name}
+  `.execute(base.owner)
+  return rows[0]
+}
+
+/** Воронки 1 и 2 — в ALPI; «Спосіб» видно в воронке 1, и там оно обязательно при выигрыше. */
+async function ruled(name: string) {
+  const fields = [cityField, field(WAY, 'Спосіб', ['Перший'], [1])]
+  const base = await described(name, fields, () => {})
+  await setSettings(base, { routes: { 1: ['alpi'], 2: ['alpi'] } })
+  expect(await load(base)).not.toBeNull()
+  const cache = newFieldCache()
+  await runPoll(options(base, cache, 0))
+  expect(await problems(base)).toEqual([])
+  return { base, cache, drop: await requireAtWin(base, 'Спосіб', 'pd-1') }
+}
+
+/** База, где до загрузки у сделки 1003 есть значение поля, которое база не примет, и поля рядом. */
+const withBadField = (name: string) =>
+  described(
+    name,
+    [field(BAD, BAD_NAME), cityField, wayField, field(GOOD, 'Нове поле')],
+    ({ deals }) => {
+      const custom_fields = { [BAD]: SECRET, [GOOD]: 'Значення' }
+      deals.set(1003, { ...deals.get(1003), custom_fields })
+    },
+  )
+
+/** Ошибки записи в итоге загрузки и строки, из-за которых её код выхода — 1. */
+const failed = (result: LoadResult | null) => result && failedRecords(result)
+const failures = (result: LoadResult | null) => result && loadFailures(result)
+const NOT_WRITTEN = 'Не записано записей: 1 — id и коды в итоге'
+
 /** Новое поле `name` база не принимает с кодом `code`; возвращает «причина ушла». */
 async function failInsert({ owner }: Base, name: string, code: string) {
   await sql`
@@ -217,17 +280,17 @@ describe('одно поле база не принимает никогда', ()
       fake.change('activities', 3001, { subject: 'Нова тема', update_time: AT })
 
       await pass(first)
-      expect(await valueOf(base, 'deal', 1003, 'Нове поле')).toBe('Значення')
-      expect(await valueOf(base, 'deal', 1003, 'Спосіб')).toBe('Перший')
-      expect(await valueOf(base, 'contact', 903, 'Рівень')).toBe('Другий')
-      expect(await valueOf(base, 'organization', 803, 'Розмір')).toBe('Велика')
+      expect(await customValue(base, 'deal', 1003, 'Нове поле')).toBe('Значення')
+      expect(await customValue(base, 'deal', 1003, 'Спосіб')).toBe('Перший')
+      expect(await customValue(base, 'contact', 903, 'Рівень')).toBe('Другий')
+      expect(await customValue(base, 'organization', 803, 'Розмір')).toBe('Велика')
       const { rows: tasks } = await sql<{ subject: string }>`
         select subject from task where id = ${await idOf(base, 'alpi', 'task', 3001)}::uuid
       `.execute(base.owner)
       expect(tasks).toEqual([{ subject: 'Нова тема' }])
       expect(await problems(base)).toEqual([rejected(BAD), waits(BAD)])
       if (name === 'poll') expect(await cursors(base)).not.toEqual(before)
-      expect(log.filter((line) => line.includes(`${BAD} 22021`))).toHaveLength(1)
+      expect(log.filter((line) => line.includes(`${BAD} 23514`))).toHaveLength(1)
       expect(log.filter((line) => line.includes('Таємн'))).toEqual([])
 
       // В том же часу описания не читаются заново, дальше — раз в час, и проблема остаётся одна.
@@ -251,8 +314,8 @@ describe('одно поле база не принимает никогда', ()
         field(GOOD, 'Нове поле'),
       )
       await pass(third)
-      expect(await valueOf(base, 'deal', 1003, 'Відкрита назва')).toBe(SECRET)
-      expect(await valueOf(base, 'deal', 1003, 'Нове поле')).toBe('Значення')
+      expect(await customValue(base, 'deal', 1003, 'Відкрита назва')).toBe(SECRET)
+      expect(await customValue(base, 'deal', 1003, 'Нове поле')).toBe('Значення')
       expect(await problems(base)).toEqual([])
       expect(await issueRows(base, BAD, FIELD_REJECTED)).toHaveLength(1)
     },
@@ -264,13 +327,18 @@ describe('одно поле база не принимает никогда', ()
     await runPoll(options(base, cache, 1))
     describeDeals(base, field(CITY_KEY, BAD_NAME), wayField)
     base.fake.change('persons', 903, { custom_fields: { [LEVEL]: 2 }, update_time: AT })
+    const log: string[] = []
     const refresh = (minutes: number) =>
-      runRefresh(options(base, cache, minutes), { entity: 'contact', pipedriveId: 903 })
+      runRefresh(
+        { ...options(base, cache, minutes), log: (line) => log.push(line) },
+        { entity: 'contact', pipedriveId: 903 },
+      )
     base.fake.mark()
     expect(await refresh(61)).toBe('written')
     expect(asked(base)).toEqual(FIELD_PATHS)
-    expect(await valueOf(base, 'contact', 903, 'Рівень')).toBe('Другий')
-    expect(await valueOf(base, 'deal', 1003, 'Місто')).toBe('Львів')
+    expect(log).toEqual([expect.stringContaining(`${CITY_KEY} 23514`)])
+    expect(await customValue(base, 'contact', 903, 'Рівень')).toBe('Другий')
+    expect(await customValue(base, 'deal', 1003, 'Місто')).toBe('Львів')
     expect(await problems(base)).toEqual([rejected(CITY_KEY)])
     base.fake.mark()
     await refresh(62)
@@ -278,55 +346,73 @@ describe('одно поле база не принимает никогда', ()
 
     describeDeals(base, field(CITY_KEY, 'Населений пункт'), wayField)
     await runPoll(options(base, cache, 122))
-    expect(await valueOf(base, 'deal', 1003, 'Населений пункт')).toBe('Львів')
+    expect(await customValue(base, 'deal', 1003, 'Населений пункт')).toBe('Львів')
     expect(await problems(base)).toEqual([])
   })
 
   it('первичная загрузка: доходит до конца с ошибкой поля, исправленное поле дописывает опрос', async () => {
-    const base = await described(
-      'field_load',
-      [field(BAD, BAD_NAME), cityField, wayField, field(GOOD, 'Нове поле')],
-      ({ deals }) => {
-        deals.set(1003, {
-          ...deals.get(1003),
-          custom_fields: { [BAD]: SECRET, [GOOD]: 'Значення' },
-        })
-      },
-    )
-    const failed = (result: LoadResult | null) => result && failedRecords(result)
-    expect(failed(await load(base))).toEqual([{ entity: 'field', id: BAD, code: '22021' }])
-    expect(await valueOf(base, 'deal', 1003, 'Нове поле')).toBe('Значення')
-    expect(await valueOf(base, 'deal', 1005, 'Спосіб')).toBe('Перший')
+    const base = await withBadField('field_load')
+    const first = await load(base)
+    expect(failed(first)).toEqual([{ entity: 'field', id: BAD, code: '23514' }])
+    expect(failures(first)).toEqual([NOT_WRITTEN])
+    expect(await customValue(base, 'deal', 1003, 'Нове поле')).toBe('Значення')
+    expect(await customValue(base, 'deal', 1005, 'Спосіб')).toBe('Перший')
     expect(await problems(base)).toEqual([rejected(BAD), waits(BAD)])
-    // Повтор, пока поле не исправлено, ошибку не прячет.
-    expect(failed(await load(base))).toEqual([{ entity: 'field', id: BAD, code: '22021' }])
 
     describeDeals(base, field(BAD, 'Відкрита назва'), cityField, wayField, field(GOOD, 'Нове поле'))
     await runPoll(options(base, newFieldCache(), 1))
-    expect(await valueOf(base, 'deal', 1003, 'Відкрита назва')).toBe(SECRET)
+    expect(await customValue(base, 'deal', 1003, 'Відкрита назва')).toBe(SECRET)
     expect(await problems(base)).toEqual([])
     expect(failed(await load(base))).toEqual([])
   })
 
-  it('правило «обязательно с этапа» не даёт сменить воронки: значения целы, новый вариант ждёт', async () => {
-    const { base, cache } = await opened('field_rule')
-    const drop = await requireAtWin(base, 'Спосіб', 'pd-1')
+  it('прерванная загрузка: поле записал опрос — в итоге продолжения его ошибки нет', async () => {
+    const base = await withBadField('field_resumed')
+    const resume = await stopAt(base, 'task', 3018)
+    expect(await load(base)).toBeNull()
+    await resume()
+    expect(await problems(base)).toEqual([rejected(BAD), waits(BAD)])
+    describeDeals(base, field(BAD, 'Відкрита назва'), cityField, wayField, field(GOOD, 'Нове поле'))
+    await runPoll(options(base, newFieldCache(), 1))
+    expect(await problems(base)).toEqual([])
+    expect(failed(await load(base))).toEqual([])
+    expect(await customValue(base, 'deal', 1003, 'Відкрита назва')).toBe(SECRET)
+  })
+
+  it('воронки сменились, а правило «обязательно с этапа» остаётся на видимой — это не отказ', async () => {
+    const { base, cache } = await ruled('field_rule_kept')
+    for (const [minutes, pipelines, seen] of [
+      [61, [1, 2], 'pd-1, pd-2'],
+      [122, undefined, 'усі'],
+      [183, [1], 'pd-1'],
+    ] as const) {
+      describeDeals(base, cityField, field(WAY, 'Спосіб', ['Перший'], pipelines))
+      await runPoll(options(base, cache, minutes))
+      expect(await visibility(base, 'Спосіб')).toEqual({ seen, rules: 'pd-1' })
+      expect(await problems(base)).toEqual([])
+    }
+  })
+
+  it('правило «обязательно с этапа» на воронке, которую убрали: оно и значения целы, новый вариант ждёт', async () => {
+    const { base, cache, drop } = await ruled('field_rule')
     describeDeals(
       base,
-      field(WAY, 'Спосіб', ['Перший', 'Другий'], [1]),
       cityField,
+      field(WAY, 'Спосіб', ['Перший', 'Другий'], [2]),
       field(GOOD, 'Нове поле'),
     )
     setDeal(base, 1003, { [WAY]: 2, [GOOD]: 'Значення' })
     await runPoll(options(base, cache, 61))
     expect(await problems(base)).toEqual([rejected(WAY, FIELD_RULE_CONFLICT), waits(WAY)])
-    expect(await valueOf(base, 'deal', 1005, 'Спосіб')).toBe('Перший')
-    expect(await valueOf(base, 'deal', 1003, 'Спосіб')).toBeNull()
-    expect(await valueOf(base, 'deal', 1003, 'Нове поле')).toBe('Значення')
+    expect(await visibility(base, 'Спосіб')).toEqual({ seen: 'pd-1', rules: 'pd-1' })
+    expect(await customValue(base, 'deal', 1005, 'Спосіб')).toBe('Перший')
+    expect(await customValue(base, 'deal', 1003, 'Спосіб')).toBeNull()
+    expect(await customValue(base, 'deal', 1003, 'Нове поле')).toBe('Значення')
 
     await drop()
     await runPoll(options(base, cache, 122))
-    expect(await valueOf(base, 'deal', 1003, 'Спосіб')).toBe('Другий')
+    expect(await customValue(base, 'deal', 1003, 'Спосіб')).toBe('Другий')
+    expect(await visibility(base, 'Спосіб')).toEqual({ seen: 'pd-2', rules: null })
     expect(await problems(base)).toEqual([])
   })
 
@@ -349,58 +435,105 @@ describe('одно поле база не принимает никогда', ()
     expect(await problems(base)).not.toContain(rejected(WAY, FIELD_PURGED))
   })
 
-  it('не принято ждавшее значение: поле откатилось вместе с ним, соседнее записано', async () => {
+  it('не принято одно ждавшее значение: поле и значения других записей на месте, оно ждёт и доходит', async () => {
     const { base, cache } = await opened('field_value')
     setDeal(base, 1003, { [BAD]: 'Відмова', [GOOD]: 'Значення' })
+    setDeal(base, 1007, { [BAD]: 'Прийнято' })
+    setDeal(base, 1011, {}, LATER)
     await runPoll(options(base, cache, 30))
     expect(await problems(base)).toEqual([waits(BAD), waits(GOOD)])
     await sql`
       alter table deal add constraint test_custom check (custom::text not like '%Відмова%')
     `.execute(base.owner)
     describeDeals(base, field(BAD, 'Поле'), cityField, wayField, field(GOOD, 'Нове поле'))
-    await runPoll(options(base, cache, 61))
-    expect(await valueOf(base, 'deal', 1003, 'Нове поле')).toBe('Значення')
-    expect(await problems(base)).toEqual([rejected(BAD), waits(BAD)])
-    const { rows } = await sql`
-      select id from field_definition where name_uk = 'Поле'
-    `.execute(base.owner)
-    expect(rows).toEqual([])
+    for (const minutes of [61, 122]) {
+      await runPoll(options(base, cache, minutes))
+      expect(await customValue(base, 'deal', 1003, 'Нове поле')).toBe('Значення')
+      expect(await customValue(base, 'deal', 1007, 'Поле')).toBe('Прийнято')
+      expect(await customValue(base, 'deal', 1003, 'Поле')).toBeNull()
+      expect(await problems(base)).toEqual([rejected(BAD), waits(BAD)])
+    }
 
     await sql`alter table deal drop constraint test_custom`.execute(base.owner)
-    await runPoll(options(base, cache, 122))
-    expect(await valueOf(base, 'deal', 1003, 'Поле')).toBe('Відмова')
+    await runPoll(options(base, cache, 183))
+    expect(await customValue(base, 'deal', 1003, 'Поле')).toBe('Відмова')
     expect(await problems(base)).toEqual([])
   })
 
-  it('справочник меток: проход дошёл до конца, проблема поля меток закрылась сама', async () => {
+  it('значение в Pipedrive убрали, причину исправили: пустое поле не заводится, проблему закрывает сверка', async () => {
+    const { base, cache } = await opened('field_emptied')
+    describeDeals(base, field(BAD, BAD_NAME), cityField, wayField)
+    setDeal(base, 1003, { [BAD]: SECRET })
+    await runPoll(options(base, cache, 61))
+    expect(await problems(base)).toEqual([rejected(BAD), waits(BAD)])
+
+    describeDeals(base, field(BAD, 'Відкрита назва'), cityField, wayField)
+    setDeal(base, 1003, {}, LATER)
+    await runPoll(options(base, cache, 90))
+    await runPoll(options(base, cache, 122))
+    expect(await problems(base)).toContain(rejected(BAD))
+    await runReconcile(options(base, cache, 123))
+    expect(await problems(base)).not.toContain(rejected(BAD))
+    const { rows } = await sql`
+      select id from field_definition where name_uk = 'Відкрита назва'
+    `.execute(base.owner)
+    expect(rows).toEqual([])
+  })
+
+  it('справочник меток: опрос дошёл до конца, проблема поля меток одна на проект и закрылась сама', async () => {
     const { base, cache } = await opened('field_labels')
     describeDeals(base, cityField, wayField, labelField(['Гаряча', BAD_NAME]))
     setDeal(base, 1003, { [CITY_KEY]: 'Львів' })
-    expect((await runPoll(options(base, cache, 61))).status).toBe('done')
-    expect(await valueOf(base, 'deal', 1003, 'Місто')).toBe('Львів')
-    expect(await problems(base)).toEqual([waits('label'), waits('label')])
+    for (const minutes of [61, 122]) {
+      const { status, entities } = await runPoll(options(base, cache, minutes))
+      expect(status).toBe('done')
+      // Отказ — ошибкой, а не выдуманным числом вариантов без метки.
+      const { result } = entities.find(({ name }) => name === 'field') ?? {}
+      expect(result?.failed.map(({ id, code }) => `${id} ${code}`)).toEqual([
+        'label 23514',
+        'label 23514',
+      ])
+      expect(result?.outcomes).not.toHaveProperty('labels_unmapped')
+    }
+    expect(await customValue(base, 'deal', 1003, 'Місто')).toBe('Львів')
+    expect(await problems(base)).toEqual([rejected('label'), rejected('label')])
+    expect(await issueRows(base, 'label', FIELD_REJECTED)).toHaveLength(2)
 
     describeDeals(base, cityField, wayField, labelField(['Гаряча', 'Нова']))
-    await runPoll(options(base, cache, 122))
+    await runPoll(options(base, cache, 183))
     expect(await problems(base)).toEqual([])
   })
 
-  it('видимость полей в конце загрузки: загрузка дошла до конца, правило сняли — проблема закрылась', async () => {
-    const base = await described(
-      'field_pipelines',
-      [cityField, field(WAY, 'Спосіб', ['Перший'], [2])],
-      () => {},
-    )
+  it('справочник меток в загрузке: отказ в итоге и в коде выхода, исправили — следующая загрузка чистая', async () => {
+    const fields = [cityField, wayField, labelField(['Гаряча', BAD_NAME])]
+    const base = await described('field_labels_load', fields, () => {})
+    const first = await load(base)
+    expect(failed(first)).toEqual([{ entity: 'field', id: 'label', code: '23514' }])
+    expect(failures(first)).toEqual([NOT_WRITTEN])
+    describeDeals(base, cityField, wayField, labelField(['Гаряча', 'Нова']))
+    const second = await load(base)
+    expect(failed(second)).toEqual([])
+    expect(failures(second)).toEqual([])
+    expect(await problems(base)).toEqual([])
+  })
+
+  it('видимость полей в конце загрузки: отказ в итоге и в коде выхода, правило сняли — следующая загрузка чистая', async () => {
+    const both = field(WAY, 'Спосіб', ['Перший'], [1, 2])
+    const base = await described('field_pipelines', [cityField, both], () => {})
     await setSettings(base, { routes: { 1: ['alpi'], 2: ['alpi'] } })
     await load(base, { entities: ['user', 'dictionary', 'field'] })
     const drop = await requireAtWin(base, 'Спосіб', 'pd-2')
     await runRouteCommand(base.app, ['set', '2', 'franch'])
-    expect(await load(base)).not.toBeNull()
-    expect(await valueOf(base, 'deal', 1005, 'Спосіб')).toBe('Перший')
+    const first = await load(base)
+    expect(failed(first)).toEqual([{ entity: 'field', id: WAY, code: 'FD003' }])
+    expect(failures(first)).toContain(NOT_WRITTEN)
+    expect(await customValue(base, 'deal', 1005, 'Спосіб')).toBe('Перший')
     expect(await problems(base)).toEqual([rejected(WAY, FIELD_RULE_CONFLICT)])
 
     await drop()
-    await runPoll(options(base, newFieldCache(), 1))
+    const second = await load(base)
+    expect(failed(second)).toEqual([])
+    expect(failures(second)).not.toContain(NOT_WRITTEN)
     expect(await problems(base)).toEqual([])
   })
 })
@@ -423,7 +556,7 @@ describe('временная ошибка поля обрывает проход
       base.fake.mark()
       await runPoll(options(base, cache, 66))
       expect(asked(base)).toEqual(FIELD_PATHS)
-      expect(await valueOf(base, 'deal', 1003, 'Нове поле')).toBe('Значення')
+      expect(await customValue(base, 'deal', 1003, 'Нове поле')).toBe('Значення')
       expect(await problems(base)).toEqual([rejected(BAD), waits(BAD)])
     },
   )
@@ -442,7 +575,7 @@ describe('временная ошибка поля обрывает проход
     expect(await problems(base)).toEqual([waits(GOOD)])
     await gone()
     await runReconcile(options(base, cache, 96))
-    expect(await valueOf(base, 'deal', 1003, 'Нове поле')).toBe('Значення')
+    expect(await customValue(base, 'deal', 1003, 'Нове поле')).toBe('Значення')
 
     const fresh = await described('temporary_load', [cityField, wayField], () => {})
     const gone2 = await failInsert(fresh, 'Спосіб', '40P01')
@@ -450,7 +583,7 @@ describe('временная ошибка поля обрывает проход
     expect(await problems(fresh)).toEqual([])
     await gone2()
     expect(await load(fresh)).not.toBeNull()
-    expect(await valueOf(fresh, 'deal', 1005, 'Спосіб')).toBe('Перший')
+    expect(await customValue(fresh, 'deal', 1005, 'Спосіб')).toBe('Перший')
   })
 })
 
