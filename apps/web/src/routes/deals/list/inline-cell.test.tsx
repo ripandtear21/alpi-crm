@@ -981,6 +981,187 @@ describe('правка в ячейке списка сделок (тикет crm
     ])
   })
 
+  // Тикет crm-deals/33: те же подсказки, что в форме и карточке контакта.
+  describe('подсказки о телефоне контакта', () => {
+    const PAVLO = { id: '00000000-0000-4000-9600-0000000000a1', firstName: 'Павло', lastName: null }
+    function withPhone() {
+      const deal = fakeDealRow({ title: 'Альфа', contactPhone: '+380671234567' })
+      const api = fakeListsApi({
+        deals: [
+          deal,
+          fakeDealRow({
+            title: 'Бета',
+            contactPhone: '093 555 66 77',
+            primaryContactId: PAVLO.id,
+          }),
+        ],
+        contacts: [
+          fakeContactRow({ id: MENU_CONTACT.id, firstName: 'Ірина', lastName: 'Тестова' }),
+        ],
+      })
+      api.savedColumns.deals = ['title', 'contact', 'contact.phone']
+      return api
+    }
+    const status = async (title: string) => within(await rowOf(title)).queryByRole('status')
+    async function typePhone(phone: string, title = 'Альфа') {
+      fireEvent.click(await pencil(title, 'Телефон (Контакт)'))
+      const input = within(await rowOf(title)).getByRole('textbox', { name: 'Телефон (Контакт)' })
+      fireEvent.change(input, { target: { value: phone } })
+      return input
+    }
+    /** Записать `phone` в ячейке: одно нажатие Enter. */
+    async function savePhone(phone: string, title = 'Альфа') {
+      fireEvent.keyDown(await typePhone(phone, title), { key: 'Enter' })
+      await waitFor(async () =>
+        expect(within(await rowOf(title)).getByRole('link', { name: phone })).toBeTruthy(),
+      )
+    }
+
+    it('неполный номер: подсказка под полем, Enter сохраняет с первого раза', async () => {
+      const api = withPhone()
+      await renderList(api)
+      const input = await typePhone('067 123')
+      const hint = await within(await rowOf('Альфа')).findByRole('status')
+      expect(hint.textContent).toBe('Схоже, номер неповний.')
+      expect(input.getAttribute('aria-describedby')).toBe(hint.id)
+      fireEvent.keyDown(input, { key: 'Enter' })
+      await waitFor(async () =>
+        expect(within(await rowOf('Альфа')).getByRole('link', { name: '067 123' })).toBeTruthy(),
+      )
+      expect(updates(api, 'updateRelated')).toHaveLength(1)
+    })
+
+    it('Enter сразу после набора: «неповний» — под записанным номером, и вместе с «уже є»; полный номер убирает', async () => {
+      const api = withPhone()
+      await renderList(api)
+      await savePhone('067 123')
+      expect((await status('Альфа'))?.textContent).toBe('Схоже, номер неповний.')
+      expect(updates(api, 'updateRelated')).toHaveLength(1)
+
+      api.phoneMatch = { contacts: [PAVLO], hasMore: false, outOfScope: null }
+      await savePhone('093 555 66 7')
+      const both = within(await rowOf('Альфа')).getAllByRole('status')
+      expect(both.map((note) => note.textContent)).toEqual([
+        'Схоже, номер неповний.',
+        expect.stringMatching(/^Такий номер уже є у клієнта Павло/),
+      ])
+
+      api.phoneMatch = null
+      await savePhone('050 999 88 77')
+      expect(await status('Альфа')).toBeNull()
+    })
+
+    it('другому клиенту записали новый номер в соседней строке — его в сообщении больше нет', async () => {
+      const api = withPhone()
+      const oksana = { ...PAVLO, id: '00000000-0000-4000-9600-0000000000a2', firstName: 'Оксана' }
+      api.phoneMatch = { contacts: [PAVLO, oksana], hasMore: false, outOfScope: null }
+      await renderList(api)
+      await savePhone('093 555 66 77')
+      expect((await status('Альфа'))?.textContent).toContain('Павло')
+
+      api.phoneMatch = null
+      await savePhone('050 999 88 77', 'Бета')
+      const left = (await status('Альфа'))?.textContent
+      expect(left).toContain('Оксана')
+      expect(left).not.toContain('Павло')
+
+      api.phoneMatch = { contacts: [PAVLO], hasMore: false, outOfScope: null }
+      await savePhone('093 555 66 78')
+      expect((await status('Альфа'))?.textContent).toContain('Павло')
+      api.phoneMatch = null
+      await savePhone('050 999 88 76', 'Бета')
+      expect(await status('Альфа')).toBeNull()
+    })
+
+    it.each([
+      ['сменили основной, а этот — его второй номер', '050 999 88 77', ['0935556677']],
+      ['записали тот же номер в другом виде', '+380 93 555 6677', []],
+    ])('другому клиенту %s — сообщение о нём остаётся', async (_label, phone, others) => {
+      const api = withPhone()
+      api.phoneMatch = { contacts: [PAVLO], hasMore: false, outOfScope: null }
+      await renderList(api)
+      await savePhone('093 555 66 77')
+      api.phoneMatch = null
+      const update = api.updateRelated.bind(api)
+      api.updateRelated = async (...args) => {
+        const saved = await update(...args)
+        return saved && { ...saved, phones: [...saved.phones, ...others] }
+      }
+      await savePhone(phone, 'Бета')
+      expect((await status('Альфа'))?.textContent).toContain('Павло')
+    })
+
+    it('номер другого клиента: записан, под ним — ссылка на клиента, в других строках её нет', async () => {
+      const api = withPhone()
+      api.phoneMatch = { contacts: [PAVLO], hasMore: false, outOfScope: null }
+      await renderList(api)
+      await savePhone('093 555 66 77')
+      const note = (await status('Альфа')) as HTMLElement
+      expect(note.textContent).toMatch(/^Такий номер уже є у клієнта Павло/)
+      expect(within(note).getByRole('link').getAttribute('href')).toBe(
+        `/p/alpi/contacts/${PAVLO.id}`,
+      )
+      expect(updates(api, 'updateRelated')).toHaveLength(1)
+      expect(await status('Бета')).toBeNull()
+      expect(await axeViolations(await table())).toEqual([])
+
+      api.phoneMatch = null
+      await savePhone('050 999 88 77')
+      expect(await status('Альфа')).toBeNull()
+    })
+
+    it('номер клиента вне доступа: назван только менеджер, ссылки нет', async () => {
+      const api = withPhone()
+      api.phoneMatch = {
+        contacts: [],
+        hasMore: false,
+        outOfScope: { managerName: 'Олена Коваль' },
+      }
+      await renderList(api)
+      await savePhone('067 999 00 11')
+      const note = (await status('Альфа')) as HTMLElement
+      expect(note.textContent).toBe('Такий номер уже є у клієнта, з яким працює Олена Коваль.')
+      expect(within(note).queryByRole('link')).toBeNull()
+    })
+
+    it('номер сменили в другом месте — сообщение о прежнем номере не остаётся', async () => {
+      const api = withPhone()
+      api.phoneMatch = { contacts: [PAVLO], hasMore: false, outOfScope: null }
+      const queryClient = await renderList(api)
+      await savePhone('093 555 66 77')
+      expect(await status('Альфа')).not.toBeNull()
+
+      api.rows.deals = api.rows.deals.map((deal) =>
+        deal.title === 'Альфа' ? { ...deal, contactPhone: '050 999 88 77' } : deal,
+      )
+      await queryClient.invalidateQueries({ queryKey: projectQueryKey(PROJECT_ALPI.id, 'lists') })
+      await waitFor(async () => expect(text(await rowOf('Альфа'))).toContain('050 999 88 77'))
+      expect(await status('Альфа')).toBeNull()
+    })
+
+    it('у сделки сменили контакт — сообщение о прежнем контакте не остаётся', async () => {
+      const api = withPhone()
+      api.phoneMatch = { contacts: [PAVLO], hasMore: false, outOfScope: null }
+      await renderList(api)
+      await savePhone('093 555 66 77')
+      expect(await status('Альфа')).not.toBeNull()
+
+      fireEvent.click(await pencil('Альфа', 'Контакт'))
+      const group = within(await rowOf('Альфа')).getByRole('group', { name: 'Контакт' })
+      const search = within(group).getByRole('combobox')
+      fireEvent.change(search, { target: { value: 'Тест' } })
+      fireEvent.mouseDown(await screen.findByRole('option', { name: MENU_CONTACT.label }))
+      fireEvent.keyDown(search, { key: 'Enter' })
+      const row = await rowOf('Альфа')
+      await waitFor(() =>
+        expect(within(row).getByRole('link', { name: MENU_CONTACT.label })).toBeTruthy(),
+      )
+      // Номер у нового контакта тот же, и сообщение было бы о нём самом.
+      expect(within(row).getByRole('link', { name: '093 555 66 77' })).toBeTruthy()
+      expect(await status('Альфа')).toBeNull()
+    })
+  })
+
   it('таблица с карандашами и с открытым редактором — без нарушений axe', async () => {
     const { api } = setup()
     await renderList(api)

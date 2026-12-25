@@ -616,8 +616,9 @@ describe('правка в ячейке списка контактов', () => {
     }
     const related = lists.updateRelated.bind(lists)
     lists.updateRelated = async (projectId, record, id, change) => {
-      await related(projectId, record, id, change)
+      const match = await related(projectId, record, id, change)
       changeRow(id, (row) => ({ custom: { ...row.custom, ...change.custom } }))
+      return match
     }
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     const router = createAppRouter({
@@ -716,6 +717,73 @@ describe('правка в ячейке списка контактов', () => {
     fireEvent.keyDown(input, { key: 'Enter' })
     await waitFor(async () => expect((await row()).textContent).toContain('093 555 66 77'))
     expect(within(await row()).getByRole('link', { name: '093 555 66 77' })).toBeTruthy()
+  })
+
+  // Тикет crm-deals/33: те же подсказки, что в форме и карточке контакта.
+  describe('подсказки о телефоне', () => {
+    /** Записать `phone` в ячейке: одно нажатие Enter. */
+    async function savePhone(phone: string) {
+      fireEvent.click(await pencil('Телефон'))
+      const input = within(await row()).getByRole('textbox', { name: 'Телефон' })
+      fireEvent.change(input, { target: { value: phone } })
+      fireEvent.keyDown(input, { key: 'Enter' })
+      await waitFor(async () =>
+        expect(within(await row()).getByRole('link', { name: phone })).toBeTruthy(),
+      )
+    }
+
+    it('неполный номер: подсказка под полем, Enter сохраняет с первого раза', async () => {
+      const { sent } = await renderEditable()
+      fireEvent.click(await pencil('Телефон'))
+      const input = within(await row()).getByRole('textbox', { name: 'Телефон' })
+      expect(within(await row()).queryByRole('status')).toBeNull()
+      fireEvent.change(input, { target: { value: '067 123' } })
+      const hint = await within(await row()).findByRole('status')
+      expect(hint.textContent).toBe('Схоже, номер неповний.')
+      expect(input.getAttribute('aria-describedby')).toBe(hint.id)
+      fireEvent.keyDown(input, { key: 'Enter' })
+      await waitFor(async () =>
+        expect(within(await row()).getByRole('link', { name: '067 123' })).toBeTruthy(),
+      )
+      expect(sent).toEqual([{ phones: ['067 123', '+380501112233'] }])
+    })
+
+    it('Enter сразу после набора: номер записан, «неповний» — под ним; полный номер подсказку убирает', async () => {
+      const { sent } = await renderEditable()
+      await savePhone('067 123')
+      expect(within(await row()).getByRole('status').textContent).toBe('Схоже, номер неповний.')
+      expect(sent).toHaveLength(1)
+
+      await savePhone('050 999 88 77')
+      expect(within(await row()).queryByRole('status')).toBeNull()
+    })
+
+    it('номер другого клиента: записан, под ним — ссылка на клиента; новый номер убирает сообщение', async () => {
+      const { sent } = await renderEditable()
+      await savePhone('093 555 66 77')
+      const note = within(await row()).getByRole('status')
+      expect(note.textContent).toMatch(/^Такий номер уже є у клієнта Павло/)
+      const link = within(note).getByRole('link')
+      expect(link.getAttribute('href')).toBe(`/p/alpi/contacts/${OTHER_CONTACT_ID}`)
+      expect(link.getAttribute('target')).toBe('_blank')
+      expect(sent).toHaveLength(1)
+      expect(await axeViolations(await table())).toEqual([])
+      // Нажатие на сообщение правку не открывает.
+      fireEvent.click(note)
+      expect(within(await row()).queryByRole('textbox')).toBeNull()
+
+      await savePhone('050 999 88 77')
+      expect(within(await row()).queryByRole('status')).toBeNull()
+    })
+
+    it('номер клиента вне доступа: назван только менеджер, ссылки нет', async () => {
+      const { contacts } = await renderEditable()
+      contacts.foreignPhones['+380679990011'] = 'Олена Коваль'
+      await savePhone('067 999 00 11')
+      const note = within(await row()).getByRole('status')
+      expect(note.textContent).toBe('Такий номер уже є у клієнта, з яким працює Олена Коваль.')
+      expect(within(note).queryByRole('link')).toBeNull()
+    })
   })
 
   it('email, имя и язык: в запросе только своё поле, новое значение в строке', async () => {
