@@ -231,6 +231,23 @@ describe('создание сделки с участниками', () => {
       expect(await counts()).toEqual(before)
     })
 
+    it.each([
+      ['не id', { contactId: 'x' }, 'contactId'],
+      ['длинная роль', { role: 'х'.repeat(101) }, 'role'],
+      ['лишнее поле', { name: 'Х' }, 'name'],
+    ])('та же ошибка из карточки: %s — поле без номера участника', async (_label, wrong, path) => {
+      const deal = await json<DealView>(await create({}), 201)
+      const contactId = await contact()
+      const before = await counts()
+      const res = await admin.api('POST', `/v1/deals/${deal.id}/participants`, {
+        project,
+        body: { contactId, ...wrong },
+      })
+      expect(res.status).toBe(400)
+      expect(await problemOf(res)).toEqual(pathError('INVALID_DEAL', path))
+      expect(await counts()).toEqual(before)
+    })
+
     it('контакт в корзине — 404', async () => {
       const contactId = await contact()
       const removed = await admin.api('DELETE', `/v1/contacts/${contactId}`, { project })
