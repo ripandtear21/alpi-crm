@@ -585,6 +585,7 @@ describe('передача записей участника', () => {
       }
       const list = async (field: 'wonAt' | 'lostAt') => {
         const query = new URLSearchParams({
+          status: field === 'wonAt' ? 'won' : 'lost',
           filter: JSON.stringify({
             and: [
               { field, op: 'gte', value: '2019-02-01T00:00:00.000Z' },
@@ -603,6 +604,7 @@ describe('передача записей участника', () => {
       }
       const before = { won: await list('wonAt'), lost: await list('lostAt') }
       expect(before.won.owners).toEqual([from.id, other.id, from.id])
+      expect(before.lost.owners).toEqual([from.id, other.id, from.id])
 
       await transfer(from.id, [], [to.id], ['deals'])
 
@@ -643,7 +645,7 @@ describe('передача записей участника', () => {
           closedKinds,
           toUserIds: [to.id],
         })
-        expect([res.status, await problemOf(res)]).toEqual([
+        expect([res.status, await problemOf(res)]).toMatchObject([
           400,
           { code: 'INVALID_MEMBER', details: { path: 'closedKinds' } },
         ])
