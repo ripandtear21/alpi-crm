@@ -933,6 +933,13 @@ describe('задачи по сессии', () => {
         'delete /tasks/{id}',
         'post /tasks/{id}/complete',
         'post /tasks/{id}/reopen',
+        // Файлы задачи (тикет crm-pipedrive-sync/46); стереть окончательно ключ не может.
+        'get /tasks/{id}/files',
+        'post /tasks/{id}/files',
+        'post /tasks/{id}/files/link',
+        'get /tasks/{id}/files/{fileId}',
+        'delete /tasks/{id}/files/{fileId}',
+        'post /tasks/{id}/files/{fileId}/restore',
       ].sort(),
     )
     expect(Object.keys(doc.webhooks)).toEqual(
