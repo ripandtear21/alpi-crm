@@ -753,7 +753,7 @@ export async function issueTemporaryPassword(
   await storeTemporaryPassword(ctx.db, account, password)
   // Пароля в журнале нет: только факт выдачи.
   await record(ctx, { action: 'member.password_issued', entity: { type: 'user', id: userId } })
-  return ok({ member: await memberSummary(ctx.db, userId), temporaryPassword: password.value })
+  return ok({ member: await memberSummary(ctx.db, userId), temporaryPassword: password })
 }
 
 /**
