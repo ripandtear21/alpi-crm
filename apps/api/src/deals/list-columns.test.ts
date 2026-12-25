@@ -6,7 +6,9 @@ import {
   fullPermissions,
   LIST_COLUMNS,
 } from '@alpi/shared'
+import { type KyselyPlugin, PostgresQueryCompiler } from 'kysely'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { createApp } from '../app.ts'
 import type { SignedInUser } from '../testing/api-harness.ts'
 import { createApiKey, createRole } from '../testing/api-key.ts'
 import { type DealList, startDealList } from '../testing/deal-list-seed.ts'
@@ -341,7 +343,7 @@ describe('колонки и выгрузка списка сделок', () => {
     const FULL = [
       'Номери 1',
       '+380670004401 доб. 12',
-      '+38 (050) 000-44-02, +380.67.000.44.03',
+      "'+38 (050) 000-44-02, +380.67.000.44.03",
       'persha@example.com',
       "'+druha@example.com",
     ]
@@ -422,6 +424,54 @@ describe('колонки и выгрузка списка сделок', () => {
         expect(ours(lines)[0]).toEqual(['Номери 1', '', '', '', ''])
         for (const secret of SECRETS) expect(text).not.toContain(secret)
       }
+    })
+
+    it('основной номер и email сменили между чтением основной колонки и перечня — без повтора и пропажи', async () => {
+      const main = async (phone: string, email: string) => {
+        const mine = { contact_id: contact }
+        const { owner } = s.h
+        for (const is_primary of [false, true]) {
+          let phones = owner.updateTable('contact_phone').set({ is_primary }).where(mine)
+          let emails = owner.updateTable('contact_email').set({ is_primary }).where(mine)
+          if (is_primary) {
+            phones = phones.where('phone', '=', phone)
+            emails = emails.where('email', '=', email)
+          }
+          await phones.execute()
+          await emails.execute()
+        }
+      }
+      const compiler = new PostgresQueryCompiler()
+      const reads = new Set<string>()
+      let changed = 0
+      // Основную колонку читает запрос контактов с подзапросом номера: сразу после него — смена.
+      const plugin: KyselyPlugin = {
+        transformQuery({ node, queryId }) {
+          const { sql } = compiler.compileQuery(node, queryId)
+          if (/"contact_phone" x[\s\S]* from "contact"/.test(sql)) reads.add(queryId.queryId)
+          return node
+        },
+        async transformResult({ queryId, result }) {
+          if (reads.has(queryId.queryId) && changed++ === 0) {
+            await main('+38 (050) 000-44-02', '+druha@example.com')
+          }
+          return result
+        },
+      }
+      const app = createApp({ auth: s.h.auth, db: s.h.appDb.withPlugin(plugin) })
+      const res = await s.admin.call(
+        app,
+        'GET',
+        `/v1/deals/export.csv?sort=title:asc&columns=${COLUMNS.join(',')}`,
+        { project: s.project },
+      )
+      const text = await res.text()
+      await main('+380670004401 доб. 12', 'persha@example.com')
+      expect(res.status, text).toBe(200)
+      expect(changed).toBe(1)
+      expect(text.split('\r\n')).toContain(
+        `Номери 1,+380670004401 доб. 12,"'+38 (050) 000-44-02, +380.67.000.44.03",persha@example.com,'+druha@example.com`,
+      )
     })
 
     it('ключу API выгрузка закрыта при любой роли', async () => {

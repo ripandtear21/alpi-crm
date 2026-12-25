@@ -10,6 +10,7 @@ import {
 import type { Kysely } from 'kysely'
 import { recordInRequest } from '../audit/record.ts'
 import { type Ctx, fail, refuse } from '../contacts/http.ts'
+import { plainKeys } from '../contacts/keys.ts'
 import { type BoardDeal, decodeCursor, listDealsPage, readDealsQuery } from '../deals/board.ts'
 import type { NextTask } from '../deals/next-task.ts'
 import { dealContext } from '../deals/store.ts'
@@ -91,6 +92,13 @@ type FileOnlyColumn =
   | typeof LOST_COMMENT_COLUMN
   | typeof OTHER_PHONES_COLUMN
   | typeof OTHER_EMAILS_COLUMN
+
+/**
+ * Значения контакта без основного `main`. Сравнивается значение, а не место: основная колонка и
+ * перечень читаются разными запросами, и между ними основной номер могли сменить.
+ */
+const othersCell = (values: readonly string[], main: string | null | undefined): CsvValue =>
+  listCell(values.filter((value) => value !== main))
 
 /** Столбцы файла, которые идут сразу за выбранной колонкой списка. */
 const NEXT_COLUMN: ReadonlyMap<string, FileOnlyColumn> = new Map([
@@ -218,11 +226,10 @@ const DEAL_CELLS: Record<ListColumn<'deals'> | FileOnlyColumn, DealCell> = {
   labels: (deal, names) => deal.labelIds.flatMap((id) => names.labels.get(id) ?? []).join(', '),
   'contact.phone': (deal) => phoneCell(deal.contactPhone ?? null),
   'contact.email': (deal) => deal.contactEmail ?? null,
-  // Первый в списке — тот же, что в основной колонке: порядок у них один (contacts/keys.ts).
   [OTHER_PHONES_COLUMN]: (deal) =>
-    listCell(deal.contact?.phones.slice(1).map((row) => row.phone) ?? []),
+    othersCell(plainKeys(deal.contact ?? undefined).phones, deal.contactPhone),
   [OTHER_EMAILS_COLUMN]: (deal) =>
-    listCell(deal.contact?.emails.slice(1).map((row) => row.email) ?? []),
+    othersCell(plainKeys(deal.contact ?? undefined).emails, deal.contactEmail),
   'organization.address': (deal) => deal.organizationAddress ?? null,
   'organization.website': (deal) => deal.organizationWebsite ?? null,
   'registration.webinar': (deal) => deal.lastRegistration?.webinar ?? null,

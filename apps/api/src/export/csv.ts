@@ -27,17 +27,20 @@ export type ExportLanguage = 'uk' | 'ru'
 export type CsvValue = string | number | boolean | null | { readonly safe: string }
 
 /**
- * Телефон с «+» (тикет crm-filters/43): дальше цифра или скобка и только цифры, пробелы, скобки и
- * дефисы. Ни имени функции, ни ссылки на ячейку в нём быть не может, поэтому апостроф ему не нужен.
- * Без «+» номер и так не похож на формулу. Минус в начале — не телефон: «-2-3» — с апострофом.
+ * Телефон с «+» вне колонок телефонов (тикет crm-filters/43): дальше цифра или скобка и только
+ * цифры, пробелы, скобки и дефисы. Ни имени функции, ни ссылки на ячейку в нём нет, чужую формулу
+ * он не выполнит. Но номер из одних цифр и дефисов Excel посчитает: «+380-67-123» — это 190. В
+ * колонках телефонов такой номер — с апострофом (isPlainPhone). Минус в начале — не телефон: «-2-3».
  */
 const PHONE = /^\+[(\d][\d ()-]*$/
 
 /**
- * Начало формулы: знаки, табуляция, переводы строк и полноширинные «＝＋－＠», которые Excel может
+ * Знаки, с которых начинается формула, — для скобок [] выражения. Полноширинные «＝＋－＠» Excel может
  * принять за обычные (https://owasp.org/www-community/attacks/CSV_Injection).
  */
-const FORMULA = /^[=+\-@＝＋－＠\t\r\n]/
+const FORMULA_SIGNS = '=+\\-@＝＋－＠'
+/** Начало ячейки, которую сочтут формулой: знак, табуляция или перевод строки. */
+const FORMULA = new RegExp(`^[${FORMULA_SIGNS}\\t\\r\\n]`)
 
 // Телефон в колонке телефонов (тикет crm-filters/44) — разрешающий список на всё значение: знаки
 // PHONE, ещё точки и добавочный номер из закрытого перечня слов. Перед добавочным — цифра:
@@ -66,18 +69,21 @@ export const phoneCell = (phone: string | null): CsvValue =>
   phone === null ? null : { safe: isPlainPhone(phone) ? phone : guarded(phone) }
 
 /** Начало формулы в начале значения или после разделителя, по которому файл делят на ячейки. */
-const FORMULA_INSIDE = /((?:^|[;,\t\r\n])[\s"]*)(?=[=+\-@＝＋－＠])/g
+const FORMULA_INSIDE = new RegExp(`((?:^|[;,\\t\\r\\n])[\\s"]*)(?=[${FORMULA_SIGNS}])`, 'g')
 
 /**
  * Ячейка с перечнем через запятую (тикет crm-filters/44): телефоны или email контакта. Проверяется
- * каждое значение и вся ячейка. Без апострофа с «+» начинается только перечень из одних телефонов.
+ * каждое значение и вся ячейка. Перечень с «+» в начале — всегда с апострофом: где дробная часть
+ * отделяется запятой, «+380…, +380…» — сумма двух чисел.
  */
 export function listCell(values: readonly string[]): CsvValue {
-  if (values.length === 0) return null
+  const [first] = values
+  if (first === undefined) return null
+  if (values.length === 1 && isPlainPhone(first)) return { safe: first }
   const text = values
     .map((value) => (isPlainPhone(value) ? value : value.replace(FORMULA_INSIDE, "$1'")))
     .join(', ')
-  return { safe: values.every(isPlainPhone) ? text : guarded(text) }
+  return { safe: guarded(text) }
 }
 
 /**
