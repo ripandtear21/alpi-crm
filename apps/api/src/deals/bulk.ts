@@ -68,7 +68,7 @@ async function selectByFilter(
   }
   // «Сегодня» фильтра — день того, кто запустил, в поясе запуска: он записан в операции, и смена
   // настройки после запуска выбор не меняет (тикет crm-build/34).
-  const zones = zonesOf(await projectTimezone(trx, ctx.projectId), ctx.timeZone)
+  const zones = ctx.zones ?? zonesOf(await projectTimezone(trx, ctx.projectId), null)
   const filters = {
     status: 'any',
     archived: 'any',

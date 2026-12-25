@@ -5,6 +5,7 @@ import { type Kysely, sql } from 'kysely'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import {
   dateSql,
+  storedZoneSql,
   timestampSql,
   viewerClock,
   viewerClockSql,
@@ -28,14 +29,19 @@ const ZONES = [
   'America/Santiago',
   'Europe/Dublin',
   'Asia/Kathmandu',
+  // Край карты: +14 без перевода; +13 летом; осенью повторяется полночь.
+  'Pacific/Kiritimati',
+  'Pacific/Auckland',
+  'Atlantic/Azores',
 ]
 
-/** Дни смены часов Европы, США, Австралии и Чили — и обычный день. */
+/** Дни смены часов Европы, США, Австралии, Новой Зеландии и Чили — и обычный день. */
 const DAYS = [
   '2026-03-08',
   '2026-03-29',
   '2026-04-05',
   '2026-09-06',
+  '2026-09-27',
   '2026-10-04',
   '2026-10-25',
   '2026-11-01',
@@ -118,6 +124,28 @@ describe('часы пояса: модуль и PostgreSQL — одно и то �
       where not exists (select from pg_timezone_names n where n.name = z.zone)
     `.execute(db)
     expect(rows).toEqual([])
+  })
+
+  it('сохранённое имя: известное базе — как есть, незнакомое и пустое — null, без ошибки', async () => {
+    const stored = async (names: (string | null)[]) =>
+      (
+        await sql<{ zone: string | null; stored: string | null }>`
+          select z.zone, ${storedZoneSql(sql.ref('z.zone'))} as stored
+          from unnest(${names}::text[]) z (zone)
+        `.execute(db)
+      ).rows
+    // Все имена базы вида «Область/Город», с цифрами, плюсом и дефисом — тоже.
+    const { rows: known } = await sql<{ name: string }>`
+      select name from pg_timezone_names where name = 'UTC' or name ~ '^[A-Z][A-Za-z_]+/'
+    `.execute(db)
+    expect(known.length).toBeGreaterThan(400)
+    const wrong = (await stored(known.map(({ name }) => name))).filter(
+      (row) => row.stored !== row.zone,
+    )
+    expect(wrong).toEqual([])
+    for (const { stored: value } of await stored([null, '', 'Mars/Olympus', "Europe/Kyiv'"])) {
+      expect(value).toBeNull()
+    }
   })
 
   it('пояс процесса сервера дня не решает', () => {

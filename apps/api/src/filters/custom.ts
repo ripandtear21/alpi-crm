@@ -30,7 +30,7 @@ import {
   relativeDayRange,
 } from '@alpi/shared'
 import { type Kysely, type RawBuilder, type SqlBool, sql } from 'kysely'
-import { type TimeZones, viewerToday } from '../time-zone/zones.ts'
+import { type TimeZones, viewerToday, zoneSql } from '../time-zone/zones.ts'
 import type { SortKey } from './page.ts'
 
 // Пользовательские поля в фильтре, колонках, сортировке и выгрузке списков (тикет
@@ -419,12 +419,11 @@ export function compileCustomCondition(
 // Пояс, дни и момент — параметры запроса. Здесь, а не в compile.ts: те же выражения нужны
 // условиям по пользовательским полям (compileCustomCondition), а compile.ts импортирует этот файл.
 
-const zone = (timezone: string) => sql`cast(${timezone} as text)`
 const instant = (now: Date) => sql`cast(${now.toISOString()} as timestamptz)`
 
 /** Полночь дня `day` (ГГГГ-ММ-ДД) в поясе `timezone` — момент. */
 export function dayStartSql(day: IsoDay, timezone: string): RawBuilder<unknown> {
-  return sql`(cast(${day} as timestamp) at time zone ${zone(timezone)})`
+  return sql`(cast(${day} as timestamp) at time zone ${zoneSql(timezone)})`
 }
 
 /** Момент запроса `now` — параметром. */
@@ -438,7 +437,7 @@ export function instantSql(now: Date): RawBuilder<unknown> {
  * владельца, ADR 0007).
  */
 function daysBeforeNow(days: RawBuilder<unknown>, now: Date, timezone: string) {
-  const tz = zone(timezone)
+  const tz = zoneSql(timezone)
   return sql`(((${instant(now)} at time zone ${tz}) - make_interval(days => ${days})) at time zone ${tz})`
 }
 
@@ -461,7 +460,7 @@ export function rottingThresholdSql(now: Date, timezone: string): RawBuilder<unk
  * rottingThresholdSql) — «Час оновлення» плюс срок в днях пояса проекта; иначе null.
  */
 export function dealRottenSinceSql(now: Date, timezone: string): RawBuilder<unknown> {
-  const tz = zone(timezone)
+  const tz = zoneSql(timezone)
   return sql`(select ((deal.updated_at at time zone ${tz}) + make_interval(days => s.rotting_days)) at time zone ${tz}
     ${STAGE_OF_DEAL}
       and deal.status = ${sql`cast(${'open'} as text)`}
@@ -539,7 +538,7 @@ export function relativeDaySql(
     const day =
       value.relative === 'now'
         ? asText(viewerToday(zones, now))
-        : sql`to_char(${rottingThresholdSql(now, zones.project)} at time zone ${zone(zones.project)}, ${asText('YYYY-MM-DD')})`
+        : sql`to_char(${rottingThresholdSql(now, zones.project)} at time zone ${zoneSql(zones.project)}, ${asText('YYYY-MM-DD')})`
     return (column) => pointCondition(column, op, day)
   }
   const { start, end } = relativeDayRange(value, viewerToday(zones, now))

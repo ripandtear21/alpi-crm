@@ -10,6 +10,7 @@ import type { AccessEnv } from '../auth/access-guard.ts'
 import { closeOperation, describeOperation } from '../history/operation.ts'
 import { problem } from '../http/problem.ts'
 import { limitReadQueries, READ_QUERY_TIMEOUT_MS } from '../http/query-limit.ts'
+import { storedZoneSql } from '../time-zone/zones.ts'
 import type { ApiKeyEnv } from './api-key.ts'
 
 // Контекст проекта для запроса (docs/adr/0001-izolyatsiya-proektov.md): клиент присылает
@@ -33,11 +34,11 @@ export type ProjectEnv = {
       /** Кто выполняет запрос: пользователь или ключ API (тикет crm-api/01). */
       actor: RequestActor
       /**
-       * Личный пояс автора (`user_preference.time_zone`, тикет crm-build/34); null — не выбран или
-       * это ключ API: действует пояс проекта (time-zone/zones.ts).
+       * Личный пояс автора (`user_preference.time_zone`, тикет crm-build/34); null — не выбран,
+       * база его не знает или это ключ API: действует пояс проекта (time-zone/zones.ts).
        */
       timeZone: string | null
-      /** Пояс проекта — читается, только когда `timeZone` выбран; иначе null. */
+      /** Пояс проекта — читается, только когда личный выбран; иначе null. */
       projectTimeZone: string | null
       /** Транзакция с выставленным проектом: все запросы обработчика — через неё. */
       db: Transaction<Database>
@@ -87,7 +88,8 @@ export function projectContext(db: Kysely<Database>, readTimeoutMs = READ_QUERY_
           .leftJoin('project as z', (join) =>
             join.onRef('z.id', '=', 'm.project_id').on('p.time_zone', 'is not', null),
           )
-          .select(['m.id', 'p.time_zone', 'z.timezone as project_time_zone'])
+          .select(['m.id', 'z.timezone as project_time_zone'])
+          .select(storedZoneSql(sql.ref('p.time_zone')).as('time_zone'))
           .where('m.project_id', '=', projectId)
           .where('m.user_id', '=', session.user.id)
           // Отключённое участие (тикет crm-foundation/06) — как его отсутствие.

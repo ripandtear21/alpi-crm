@@ -26,7 +26,6 @@ import {
   viewerDayStart,
   viewerMidnightSql,
   viewerToday,
-  zonesOf,
 } from '../time-zone/zones.ts'
 import type { DONE_FILTERS, OWNERS_MODES, TASK_INCLUDES, TASK_PERIODS } from './openapi.ts'
 import { taskOwnerAllowed, taskReadPredicate } from './scope.ts'
@@ -275,11 +274,8 @@ export async function taskListZones(
   cursor: string | undefined,
   filtered: boolean,
 ): Promise<Result<TimeZones | null>> {
-  const project = c.get('projectTimeZone')
-  if (!filtered && project === null && !hasOwnZone(cursor)) return ok(null)
-  const current =
-    filtered || project === null ? await requestZones(c) : zonesOf(project, c.get('timeZone'))
-  const zones = await pageZones(c.get('db'), current, cursor)
+  if (!filtered && c.get('projectTimeZone') === null && !hasOwnZone(cursor)) return ok(null)
+  const zones = await pageZones(c.get('db'), await requestZones(c), cursor)
   return zones ? ok(zones) : invalid('cursor')
 }
 

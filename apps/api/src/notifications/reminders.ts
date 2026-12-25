@@ -2,6 +2,7 @@ import { type Database, withProject } from '@alpi/db'
 import { can } from '@alpi/shared'
 import { type Kysely, sql } from 'kysely'
 import { effectivePermissions } from '../roles/access.ts'
+import { storedZoneSql } from '../time-zone/zones.ts'
 import {
   DEFAULT_MORNING_HOUR,
   DEFAULT_REMINDER_MINUTES,
@@ -25,7 +26,8 @@ import {
 // Утреннее напоминание (тикет crm-tasks/18, решение владельца 2026-12-24, 13.0.5) — о задачах, которые
 // начинаются сегодня и времени не имеют. Раз в день на человека: первый запуск, который застал его час
 // (`morning_hour`), отмечает день в `morning_sent_on` и тем же запросом пишет уведомления. День и час —
-// в личном поясе человека, без него — в поясе проекта (тикет crm-build/34). День назад не идёт: человек
+// в личном поясе человека, без него — в поясе проекта (тикет crm-build/34); пояс, которого база не
+// знает, — тоже пояс проекта: запрос на проект один, и чужая настройка не должна его ронять. День назад не идёт: человек
 // сменил пояс на западный, где ещё вчера, — второго напоминания за тот же день нет; на восточный, где
 // уже завтра, — приходит за новый день, а закончившийся не догоняется, как и при простое сервера.
 // Отметка и держит «не больше одного»: второй сервер ждёт строку настройки и видит отмеченный день.
@@ -131,7 +133,7 @@ export async function sendMorningReminders(
         left join user_preference up on up.user_id = m.user_id
         cross join lateral (
           select ${now.toISOString()}::timestamptz
-            at time zone coalesce(up.time_zone, p.timezone) as at
+            at time zone coalesce(${storedZoneSql(sql.ref('up.time_zone'))}, p.timezone) as at
         ) l
         where p.id = ${id}
           -- Выключено (null) — сравнение не истинно.

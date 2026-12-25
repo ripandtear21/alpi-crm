@@ -1,7 +1,8 @@
-import { fullPermissions } from '@alpi/shared'
+import { fullPermissions, isTimeZone } from '@alpi/shared'
 import { sql } from 'kysely'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp } from '../app.ts'
+import { runBulkJob } from '../bulk/runner.ts'
 import { DEAL_BULK_REGISTRY } from '../deals/bulk.ts'
 import { TASK_BULK_REGISTRY } from '../tasks/bulk.ts'
 import { type ApiHarness, type SignedInUser, startApiHarness } from '../testing/api-harness.ts'
@@ -19,6 +20,8 @@ const KYIV = 'Europe/Kyiv'
 const MADRID = 'Europe/Madrid'
 const NEW_YORK = 'America/New_York'
 const TOKYO = 'Asia/Tokyo'
+/** Прежнее имя пояса: Node его знает, а в образе PostgreSQL прежних имён нет. */
+const LOST = 'US/Eastern'
 
 /**
  * Киев — пятница 4 грудня 00:30, Токио — 4 грудня 07:30, Мадрид — ещё 3 грудня 23:30, Нью-Йорк —
@@ -96,6 +99,9 @@ interface Page {
   data: Row[]
   next_cursor: string | null
 }
+
+/** Отдельное чтение пояса проекта (projectTimezone). */
+const PROJECT_ZONE = /^select "timezone" from "project"/
 
 const q = (value: unknown) => encodeURIComponent(JSON.stringify(value))
 const nameOf = (row: Row) => (row.subject ?? row.title ?? '') as Name
@@ -638,7 +644,7 @@ describe('день смотрящего', () => {
           await zone(NEW_YORK)
           const own = read((await get(path)).next_cursor)
           expect(own.z, path).toBe(NEW_YORK)
-          for (const z of ['Europe/Atlantis', 'EST5EDT', "Europe/Kyiv'", 5, null]) {
+          for (const z of ['Europe/Atlantis', LOST, 'EST5EDT', "Europe/Kyiv'", 5, null]) {
             const cursor = Buffer.from(JSON.stringify({ ...own, z })).toString('base64url')
             const res = await viewer.api('GET', `${path}&cursor=${cursor}`, { project })
             expect(res.status, `${path} ${z}`).toBe(400)
@@ -651,33 +657,36 @@ describe('день смотрящего', () => {
     })
   })
 
-  describe('без настройки и у ключа API — всё прежнее', () => {
-    const PATHS = () => {
-      const today = q({ and: [{ field: 'startDate', op: 'eq', value: { relative: 'today' } }] })
-      const created = q({ and: [{ field: 'createdAt', op: 'eq', value: { relative: 'today' } }] })
-      const state = q({ and: [{ field: 'nextTask', op: 'eq', value: 'today' }] })
-      return [
-        '/v1/tasks?limit=3',
-        '/v1/tasks?limit=200&period=today&overdue=false&from=2026-12-01&to=2026-12-31',
-        `/v1/tasks?limit=200&filter=${today}`,
-        `/v1/deals?pipeline=${pipeline}&limit=3&sort=nextTask:asc`,
-        `/v1/deals?pipeline=${pipeline}&limit=200&filter=${state}`,
-        `/v1/deals?pipeline=${pipeline}&stage=${stage}&view=kanban`,
-        `/v1/deals/count?filter=${created}`,
-        `/v1/contacts/list?limit=200&columns=nextTaskDate&filter=${created}`,
-        `/v1/contacts/count?filter=${created}`,
-        `/v1/organizations/list?limit=200&filter=${created}`,
-        '/v1/tasks?limit=200&period=this_week',
-      ]
-    }
+  /** Чтения, где день решает пояс. */
+  const PATHS = () => {
+    const today = q({ and: [{ field: 'startDate', op: 'eq', value: { relative: 'today' } }] })
+    const created = q({ and: [{ field: 'createdAt', op: 'eq', value: { relative: 'today' } }] })
+    const state = q({ and: [{ field: 'nextTask', op: 'eq', value: 'today' }] })
+    return [
+      '/v1/tasks?limit=3',
+      '/v1/tasks?limit=200&period=today&overdue=false&from=2026-12-01&to=2026-12-31',
+      `/v1/tasks?limit=200&filter=${today}`,
+      `/v1/deals?pipeline=${pipeline}&limit=3&sort=nextTask:asc`,
+      `/v1/deals?pipeline=${pipeline}&limit=200&filter=${state}`,
+      `/v1/deals?pipeline=${pipeline}&stage=${stage}&view=kanban`,
+      `/v1/deals/count?filter=${created}`,
+      `/v1/contacts/list?limit=200&columns=nextTaskDate&filter=${created}`,
+      `/v1/contacts/count?filter=${created}`,
+      `/v1/organizations/list?limit=200&filter=${created}`,
+      '/v1/tasks?limit=200&period=this_week',
+    ]
+  }
 
-    it('текст и число команд SQL — как у пояса проекта; личный пояс лишней команды не добавляет', async () => {
+  describe('без настройки и у ключа API — всё прежнее', () => {
+    it('текст команд SQL — как у пояса проекта; личный пояс лишней команды не добавляет', async () => {
       const recorder = recordSql()
       const app = createApp({ auth: h.auth, db: h.appDb.withPlugin(recorder.plugin) })
       const commands = (path: string, who: SignedInUser) =>
         recorder.during(() => at(() => json(who.call(app, 'GET', path, { project }))))
       // Параметры — с id человека: сравниваются тексты и пояса.
-      const texts = (list: SqlCommand[]) => list.map((command) => command.sql)
+      // Чтение пояса проекта — не в счёт: у человека с личным поясом он уже известен.
+      const texts = (list: SqlCommand[]) =>
+        list.map((command) => command.sql).filter((text) => !PROJECT_ZONE.test(text))
       const zonesIn = (list: SqlCommand[]) =>
         list.flatMap(({ parameters }) => parameters).filter((v) => /^[A-Z]\w+\//.test(`${v}`))
       for (const path of PATHS()) {
@@ -691,7 +700,8 @@ describe('день смотрящего', () => {
         ).toEqual([])
         await zone(NEW_YORK)
         const own = await commands(path, viewer)
-        expect(own.length, path).toBe(none.length)
+        expect(own.length, path).toBeLessThanOrEqual(none.length)
+        expect(own.some((command) => PROJECT_ZONE.test(command.sql)), path).toBe(false)
       }
     })
 
@@ -780,7 +790,91 @@ describe('день смотрящего', () => {
     })
   })
 
+  it('сохранённый пояс, которого база не знает, — пояс проекта: списки, канбан, счётчики, выгрузка, операция', async () => {
+    expect(isTimeZone(LOST)).toBe(true)
+    const known = sql`select from pg_timezone_names where name = ${LOST}`
+    expect((await known.execute(h.owner)).rows).toEqual([])
+
+    const lose = () =>
+      h.owner
+        .updateTable('user_preference')
+        .set({ time_zone: LOST })
+        .where('user_id', '=', viewer.id)
+        .execute()
+    await lose()
+    for (const path of PATHS()) expect(await get(path), path).toEqual(await get(path, plain))
+    const { timeZone } = await json<{ timeZone: string | null }>(
+      viewer.api('GET', '/me/preferences', { project }),
+    )
+    expect(timeZone).toBeNull()
+
+    const filter = { and: [{ field: 'nextTask', op: 'eq', value: 'today' }] }
+    const file = async (who: SignedInUser) => {
+      const path = `/v1/deals/export.csv?pipeline=${pipeline}&columns=title,nextTask&filter=${q(filter)}`
+      const res = await at(() => who.api('GET', path, { project }))
+      expect(res.status).toBe(200)
+      return res.text()
+    }
+    expect(await file(viewer)).toBe(await file(plain))
+
+    // Операция: и пояс запуска не пишется, и записанный прежде, до переноса базы, её не роняет.
+    const ops = bulkOperations(h, DEAL_BULK_REGISTRY, project)
+    const { id } = await at(() =>
+      json<{ id: string }>(
+        viewer.call(ops.app, 'POST', '/v1/bulk-jobs', {
+          project,
+          body: { action: 'deals.archive', selection: { filter }, params: {} },
+        }),
+        202,
+      ),
+    )
+    const job = h.owner.selectFrom('bulk_job').select('time_zone').where('id', '=', id)
+    expect(await job.execute()).toEqual([{ time_zone: null }])
+    await h.owner.updateTable('bulk_job').set({ time_zone: LOST }).where('id', '=', id).execute()
+    await at(() => ops.run(id))
+    const details = await ops.details(viewer, id)
+    expect([details.status, details.failed, details.processed]).toEqual(['done', 0, 4])
+    await ops.undo(viewer, id)
+  })
+
   describe('массовая операция — в поясе запуска', () => {
+    it('пояс проекта — одно чтение на порцию, а не на задачу; без своего пояса — ни одного', async () => {
+      const ops = bulkOperations(h, TASK_BULK_REGISTRY, project)
+      const ids: string[] = []
+      for (const time of ['10:00', '11:00', '12:00', '13:00']) {
+        ids.push(await insertTask(`порція ${time}`, ['2026-03-08', time]))
+      }
+      try {
+        for (const [timeZone, reads] of [
+          [NEW_YORK, 2],
+          [KYIV, 2],
+          [null, 0],
+        ] as const) {
+          await zone(timeZone)
+          const { id } = await json<{ id: string }>(
+            ops.launch(viewer, 'tasks.shift', ids, { days: 1 }),
+            202,
+          )
+          const recorder = recordSql()
+          const commands = await recorder.during(() =>
+            runBulkJob(
+              h.appDb.withPlugin(recorder.plugin),
+              new Map(TASK_BULK_REGISTRY),
+              { projectId: project, bulkJobId: id },
+              { batchSize: 2 },
+            ),
+          )
+          expect((await ops.details(viewer, id)).failed).toBe(0)
+          expect(
+            commands.filter((command) => PROJECT_ZONE.test(command.sql)),
+            String(timeZone),
+          ).toHaveLength(reads)
+        }
+      } finally {
+        await h.owner.deleteFrom('task').where('id', 'in', ids).execute()
+      }
+    })
+
     it('сделки по фильтру «сьогодні»: настройку сменили после запуска — выбор прежний', async () => {
       const ops = bulkOperations(h, DEAL_BULK_REGISTRY, project)
       const filter = { and: [{ field: 'nextTask', op: 'eq', value: 'today' }] }

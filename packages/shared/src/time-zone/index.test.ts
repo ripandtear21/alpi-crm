@@ -149,6 +149,25 @@ describe('имя пояса', () => {
     }
   })
 
+  it('имя в другом регистре часов не добавляет: такие имена присылает клиент', () => {
+    const original = Intl.DateTimeFormat
+    let made = 0
+    Intl.DateTimeFormat = class extends original {
+      constructor(...args: ConstructorParameters<typeof original>) {
+        super(...args)
+        made += 1
+      }
+    } as typeof original
+    try {
+      for (const zone of ['Antarctica/Troll', 'ANTARCTICA/Troll', 'AntarcticA/TROLL']) {
+        expect(isTimeZone(zone), zone).toBe(true)
+      }
+    } finally {
+      Intl.DateTimeFormat = original
+    }
+    expect(made).toBe(1)
+  })
+
   it('прежнее и нынешнее имя — один пояс', () => {
     expect(sameTimeZone('Europe/Kiev', KYIV)).toBe(true)
     expect(modernTimeZone('Europe/Kiev')).toBe(KYIV)

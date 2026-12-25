@@ -20,7 +20,7 @@ import { type Kysely, type Selectable, sql } from 'kysely'
 import type { AccessEnv } from '../auth/access-guard.ts'
 import { UUID } from '../contacts/http.ts'
 import { problem } from '../http/problem.ts'
-import { knownToDatabase } from '../time-zone/zones.ts'
+import { knownToDatabase, storedZoneSql } from '../time-zone/zones.ts'
 
 // Личные настройки пользователя (тикет crm-pipedrive-look/03): `/me/preferences` (снаружи —
 // /api/me/preferences). Язык интерфейса, формат дат и чисел, формат времени, окно следующей задачи и
@@ -83,9 +83,11 @@ const COLUMNS = [
   'time_format',
   'next_task_prompt',
   'next_task_days',
-  'time_zone',
   'time_zone_offered',
 ] as const
+
+/** Личный пояс, каким его видят списки: незнакомый базе — не выбран. */
+const PERSONAL_ZONE = storedZoneSql(sql.ref('time_zone')).as('time_zone')
 
 /**
  * Пояс проекта `projectId` — выражением, без отдельного запроса: только если пользователь — его
@@ -105,7 +107,7 @@ async function preferencesOf(
   projectId: string | undefined,
   row: {
     [K in (typeof COLUMNS)[number]]: Selectable<Database['user_preference']>[K] | null
-  } & { project_time_zone: string | null },
+  } & { time_zone: string | null; project_time_zone: string | null },
 ): Promise<UserPreferences> {
   return {
     language:
@@ -130,7 +132,7 @@ export async function readPreferences(
   const row = await db
     .selectFrom(sql<{ one: number }>`(select 1 as one)`.as('request'))
     .leftJoin('user_preference', (join) => join.on('user_id', '=', userId))
-    .select([...COLUMNS, projectZone(userId, projectId)])
+    .select([...COLUMNS, PERSONAL_ZONE, projectZone(userId, projectId)])
     .executeTakeFirstOrThrow()
   return preferencesOf(db, userId, projectId, row)
 }
@@ -161,7 +163,7 @@ export async function savePreferences(
     .insertInto('user_preference')
     .values({ user_id: userId, ...values })
     .onConflict((oc) => oc.column('user_id').doUpdateSet({ ...values, updated_at: sql`now()` }))
-    .returning([...COLUMNS, projectZone(userId, projectId)])
+    .returning([...COLUMNS, PERSONAL_ZONE, projectZone(userId, projectId)])
     .executeTakeFirstOrThrow()
   return preferencesOf(db, userId, projectId, row)
 }

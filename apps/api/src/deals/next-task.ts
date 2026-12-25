@@ -11,6 +11,7 @@ import {
   viewerDayStart,
   viewerMidnightSql,
   viewerToday,
+  zoneSql,
 } from '../time-zone/zones.ts'
 import type { DealStatus } from './store.ts'
 
@@ -88,7 +89,7 @@ function ownDayState(
   zones: TimeZones,
 ) {
   const today = viewerToday(zones, now)
-  const time = localNow(now, sql`cast(${zones.project} as text)`)
+  const time = localNow(now, zoneSql(zones.project))
   const tomorrow = timestampSql(viewerDayStart(addDays(today, 1), zones))
   return sql<NextTaskState>`(case
     when ${timed} is null and ${day} is null then ${state('undated')}
@@ -128,7 +129,7 @@ export function nextTaskStateSql(now: Date, zones: TimeZones): RawBuilder<NextTa
           min(t.start_date) filter (where t.start_time is null) as day, count(*) as tasks
         from task t where ${OPEN_TASK_OF_DEAL}) x) end)`
   }
-  const dated = stateByStart(sql.ref('x.start'), localNow(now, sql`cast(${zones.project} as text)`))
+  const dated = stateByStart(sql.ref('x.start'), localNow(now, zoneSql(zones.project)))
   return sql<NextTaskState | null>`(case when deal.status = 'open' then
     (select case when x.tasks = 0 then ${state('none')} else ${dated} end
       from (select min(${TASK_START}) as start, count(*) as tasks

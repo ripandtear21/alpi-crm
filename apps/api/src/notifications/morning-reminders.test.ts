@@ -4,7 +4,7 @@ import { sql } from 'kysely'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { type ApiHarness, type SignedInUser, startApiHarness } from '../testing/api-harness.ts'
 import { createRole } from '../testing/api-key.ts'
-import { sendMorningReminders } from './reminders.ts'
+import { sendMorningReminders, sendTaskReminders } from './reminders.ts'
 import type { NotificationsPage } from './routes.ts'
 
 // Утреннее напоминание о задачах без времени (тикет crm-tasks/18) на настоящем PostgreSQL, роль
@@ -406,6 +406,27 @@ describe('утреннее напоминание о задачах без вр�
         ...each(days[0], [mine[0] ?? '']),
         ...each(days[1], [mine[1] ?? '']),
       ])
+    })
+
+    it('пояс, которого база не знает: сосед напоминание получает, сам человек — в 9:00 проекта', async () => {
+      const [lost, plain, madrid] = [await member(), await member(), await member()]
+      await setZone(lost, 'Mars/Olympus')
+      await setZone(madrid, 'Europe/Madrid')
+      const day = '2027-01-20'
+      const ids = new Map<string, string>()
+      for (const user of [lost, plain, madrid]) ids.set(user, await task(user, day))
+      const of = (user: string) => each(day, [ids.get(user) ?? ''])
+      await run('2027-01-20T06:59:00Z')
+      expect(await mornings(lost)).toEqual([])
+      await run('2027-01-20T07:00:00Z') // Киев — 09:00, Мадрид — 08:00
+      expect(await mornings(lost)).toEqual(of(lost))
+      expect(await mornings(plain)).toEqual(of(plain))
+      expect(await mornings(madrid)).toEqual([])
+      await run('2027-01-20T08:00:00Z')
+      expect(await mornings(madrid)).toEqual(of(madrid))
+      // Напоминанию к часу личный пояс не нужен вовсе.
+      await task(lost, day, { time: '11:00' })
+      expect(await sendTaskReminders(h.appDb, new Date('2027-01-20T09:00:00Z'))).toBe(1)
     })
 
     it('смена пояса в тот же день: Токио → Нью-Йорк — второго за день нет, следующий день приходит', async () => {

@@ -12,6 +12,7 @@ import type { Kysely, Transaction } from 'kysely'
 import type { OperationDescription } from '../history/operation.ts'
 import type { MemberAccess } from '../roles/access.ts'
 import type { Viewer } from '../roles/scope.ts'
+import type { TimeZones } from '../time-zone/zones.ts'
 
 // Реестр массовых действий (тикет crm-deals/04). Каркас (runner.ts) разворачивает выбор, режет
 // записи на порции, на каждой порции заново читает роль инициатора и проверяет права; действие
@@ -30,10 +31,11 @@ export interface BulkContext {
   /** Параметры действия из запроса запуска (новый ответственный, этап…). */
   params: Record<string, unknown>
   /**
-   * Личный пояс инициатора на момент запуска (`bulk_job.time_zone`, тикет crm-build/34); null — пояс
+   * Пояс проекта и личный пояс инициатора на момент запуска (`bulk_job.time_zone`, тикет
+   * crm-build/34), прочитанные один раз на порцию; null — своего дня у него нет, действует пояс
    * проекта. Его настройка при выполнении не читается.
    */
-  timeZone: string | null
+  zones: TimeZones | null
 }
 
 /** Ошибка действия по одной записи: запись не меняется, код и текст идут в журнал операции. */

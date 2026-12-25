@@ -17,6 +17,8 @@ import type { Ctx } from '../contacts/http.ts'
 //   считаются по дню смотрящего: его личный пояс (`user_preference.time_zone`), а без него — пояс
 //   проекта. У ключа API личного пояса нет.
 // - Личный пояс читает projectContext тем же запросом, что и участие (`c.var.timeZone`).
+// - Сохранённое имя пояса база может и не знать (сменили её образ или перенесли её), поэтому каждое
+//   место читает его через `storedZoneSql`: незнакомое — как невыбранное, действует пояс проекта.
 // - Пояса одинаковы — SQL прежний, до символа: у каждого места ветка `ownDay(zones)`.
 // - Границы дня смотрящего переводятся в часы проекта здесь, а не в базе: столбец с датой остаётся
 //   без функций, и условие идёт по прежнему индексу.
@@ -29,9 +31,9 @@ export interface TimeZones {
   viewer: string
 }
 
-/** Пояса запроса, где личного нет или он тот же, что у проекта. */
+/** Пояса проекта и человека; личного нет, он тот же или Node его не знает — везде пояс проекта. */
 export function zonesOf(project: string, personal: string | null | undefined): TimeZones {
-  const own = personal != null && !sameTimeZone(personal, project)
+  const own = isTimeZone(personal) && !sameTimeZone(personal, project)
   return { project, viewer: own ? personal : project }
 }
 
@@ -48,9 +50,10 @@ export async function projectTimezone(db: Kysely<Database>, projectId: string): 
   return project.timezone
 }
 
-/** Пояса запроса `c`: проекта и автора. */
+/** Пояса запроса `c`: проекта и автора. С личным поясом пояс проекта уже прочитан вместе с участием. */
 export async function requestZones(c: Ctx): Promise<TimeZones> {
-  const project = await projectTimezone(c.get('db'), c.get('projectId'))
+  const project =
+    c.get('projectTimeZone') ?? (await projectTimezone(c.get('db'), c.get('projectId')))
   return zonesOf(project, c.get('timeZone'))
 }
 
@@ -95,13 +98,24 @@ function zoneInCursor(raw: string): unknown {
   }
 }
 
-/** Знает ли PostgreSQL пояс `zone`: его база поясов — своя, не та, что у Node. */
+/**
+ * Знает ли PostgreSQL пояс `zone`, буква в букву: его база поясов — своя, не та, что у Node. Для имени,
+ * которое прислал клиент; читает весь список поясов, поэтому на каждый запрос не годится.
+ */
 export async function knownToDatabase(db: Kysely<Database>, zone: string): Promise<boolean> {
   const { rows } = await sql<{ known: boolean }>`
     select exists (select from pg_timezone_names where name = ${zone}) as known
   `.execute(db)
   return rows[0]?.known === true
 }
+
+/**
+ * Сохранённое имя пояса `name` (выражение text), если база его знает, иначе null: `at time zone` с
+ * незнакомым именем — ошибка всей команды. Без чтения списка поясов: имя разбирается само по себе.
+ */
+export const storedZoneSql = (name: RawBuilder<unknown>) =>
+  sql<string | null>`(case when pg_input_is_valid('2000-01-01 00:00 ' || ${name}, 'timestamptz')
+    then ${name} end)`
 
 // ---- Дни смотрящего в часах проекта -------------------------------------------------------------
 
@@ -139,7 +153,8 @@ export const exportZone = (zones: TimeZones): { timeZone?: string } =>
 /** День смотрящего на момент `now`. */
 export const viewerToday = (zones: TimeZones, now: Date): string => todayIn(zones.viewer, now)
 
-const zoneSql = (zone: string) => sql`cast(${zone} as text)`
+/** Имя пояса параметром. */
+export const zoneSql = (zone: string): RawBuilder<unknown> => sql`cast(${zone} as text)`
 
 /** Полночь смотрящего в день `date` (выражение date) — часами проекта. */
 export const viewerMidnightSql = (date: RawBuilder<unknown>, zones: TimeZones) =>

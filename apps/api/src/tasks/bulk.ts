@@ -11,7 +11,7 @@ import {
 import type { BulkAction, BulkContext, BulkProblem } from '../bulk/registry.ts'
 import { ok, refuse } from '../contacts/http.ts'
 import { addDays } from '../rates/dates.ts'
-import { ownDay, projectClock, projectTimezone, viewerClock, zonesOf } from '../time-zone/zones.ts'
+import { projectClock, type TimeZones, viewerClock } from '../time-zone/zones.ts'
 import { taskWritePredicate } from './scope.ts'
 import {
   checkTaskOwner,
@@ -141,18 +141,15 @@ const assignTasks = taskChange<string>({
 
 /**
  * Перенести задачу со временем на день `dayOf(её день)` у того, кто запустил операцию: на его часах
- * начало и конец остаются в то же время. undefined — его день и день проекта совпадают или времени
- * нет: дату меняет обычная правка.
+ * начало и конец остаются в то же время. undefined — своего дня у него нет (`zones`) или у задачи
+ * нет времени: дату меняет обычная правка.
  */
-async function ownMove(
-  { db, projectId }: TaskContext,
+function ownMove(
   { start_date, start_time, end_date, end_time }: TaskRow,
-  { timeZone }: BulkContext,
+  zones: TimeZones | null,
   dayOf: (day: string) => string,
 ) {
-  if (timeZone === null || start_date === null || start_time === null) return undefined
-  const zones = zonesOf(await projectTimezone(db, projectId), timeZone)
-  if (!ownDay(zones)) return undefined
+  if (zones === null || start_date === null || start_time === null) return undefined
   const start = viewerClock({ date: start_date, time: start_time }, zones)
   const day = dayOf(start.date)
   const moved = projectClock({ ...start, date: day }, zones)
@@ -170,10 +167,10 @@ const dateTasks = taskChange<string | null>({
     startDate === null || isCalendarDay(startDate) ? ok(startDate) : invalid('startDate'),
   async change(ctx, id, startDate, bulk) {
     // Своего пояса нет — без лишнего чтения задачи: день проекта.
-    if (startDate === null || bulk.timeZone === null) return updateTask(ctx, id, { startDate })
+    if (startDate === null || bulk.zones === null) return updateTask(ctx, id, { startDate })
     const found = await writableTask(ctx, id)
     if (!found.ok) return found
-    const own = await ownMove(ctx, found.value, bulk, () => startDate)
+    const own = ownMove(found.value, bulk.zones, () => startDate)
     return updateTask(ctx, id, own ?? { startDate })
   },
 })
@@ -193,7 +190,7 @@ const shiftTasks = taskChange<number>({
     if (!found.ok) return found
     const { start_date } = found.value
     if (start_date === null) return refuse(422, 'TASK_HAS_NO_DATE')
-    const own = await ownMove(ctx, found.value, bulk, (day) => addDays(day, days))
+    const own = ownMove(found.value, bulk.zones, (day) => addDays(day, days))
     return updateTask(ctx, id, own ?? { startDate: addDays(start_date, days) })
   },
 })

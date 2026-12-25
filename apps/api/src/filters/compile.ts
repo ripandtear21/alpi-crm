@@ -30,7 +30,7 @@ import { contactScopePredicate, dealShowsPrimaryContact } from '../contacts/scop
 import { nextTaskStateSql } from '../deals/next-task.ts'
 import { dealColumns, dealInClosedPipeline, dealInScope } from '../deals/scope.ts'
 import { type TaskScopeRole, taskReadPredicate } from '../tasks/scope.ts'
-import { ownDay, type TimeZones, viewerToday } from '../time-zone/zones.ts'
+import { ownDay, type TimeZones, viewerToday, zoneSql } from '../time-zone/zones.ts'
 import {
   type CatalogField,
   compileCustomCondition,
@@ -257,10 +257,8 @@ function taskScopeSql(viewer: FilterViewer): RawBuilder<SqlBool> {
   return viewer.tasks ? taskReadPredicate(viewer.tasks, sql.ref('t.owner_id')) : sql<SqlBool>`false`
 }
 
-const zoneOf = (zone: string) => sql`cast(${zone} as text)`
-
 /** Пояс проекта — параметром: его часами записаны дата и время задачи. */
-const projectZone = ({ zones }: FilterViewer) => zoneOf(zones.project)
+const projectZone = ({ zones }: FilterViewer) => zoneSql(zones.project)
 
 /**
  * В каком поясе начинается день у поля без времени (тикет crm-build/34): у точной даты — в поясе
@@ -289,7 +287,7 @@ function taskMoment(part: 'start' | 'end', alias: 't' | 'task' = 't') {
   return (viewer: FilterViewer, dayIn: DayIn) =>
     dayIn === 'viewer' && ownDay(viewer.zones)
       ? sql`((${date} + coalesce(${time}, ${start}, time '00:00')) at time zone
-      case when ${start} is null then ${zoneOf(viewer.zones.viewer)} else ${projectZone(viewer)} end)`
+      case when ${start} is null then ${zoneSql(viewer.zones.viewer)} else ${projectZone(viewer)} end)`
       : sql`((${date} + coalesce(${time}, time '00:00'))
       at time zone ${projectZone(viewer)})`
 }
@@ -313,7 +311,7 @@ function nextTaskMoment(viewer: FilterViewer, dayIn: DayIn): RawBuilder<unknown>
       min(${NEXT_TASK_START}) filter (where t.start_time is not null)
         at time zone ${projectZone(viewer)},
       min(${NEXT_TASK_START}) filter (where t.start_time is null)
-        at time zone ${zoneOf(viewer.zones.viewer)})
+        at time zone ${zoneSql(viewer.zones.viewer)})
     ${RELATED_ROWS.task} and t.done_at is null)`
 }
 
@@ -574,7 +572,7 @@ const FIELD_SQL: { [E in ConditionEntity]: Record<string, FieldSql> } = {
     expectedCloseDate: {
       computed: ({ zones }, dayIn) =>
         dayIn === 'viewer' && ownDay(zones)
-          ? sql`(deal.expected_close_date::timestamp at time zone ${zoneOf(zones.viewer)})`
+          ? sql`(deal.expected_close_date::timestamp at time zone ${zoneSql(zones.viewer)})`
           : CLOSE_DAY,
       cast: 'timestamptz',
     },

@@ -66,10 +66,12 @@ export function isTimeZone(value: unknown): value is string {
   }
 }
 
+/** Часы — по имени строчными: имя в любом регистре — один пояс, и чужие имена не множат записи. */
 const clocks = new Map<string, Intl.DateTimeFormat>()
 
 function clockOf(zone: string): Intl.DateTimeFormat {
-  let clock = clocks.get(zone)
+  const key = zone.toLowerCase()
+  let clock = clocks.get(key)
   if (!clock) {
     clock = new Intl.DateTimeFormat('en-US', {
       timeZone: zone,
@@ -82,7 +84,7 @@ function clockOf(zone: string): Intl.DateTimeFormat {
       minute: 'numeric',
       second: 'numeric',
     })
-    clocks.set(zone, clock)
+    clocks.set(key, clock)
   }
   return clock
 }
