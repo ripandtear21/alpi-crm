@@ -18,14 +18,15 @@ afterAll(async () => {
 
 const temporary = () => `Tymchasovyi-${randomUUID()}`
 
-/** Запуск команды: код выхода, весь вывод и сколько раз спросили пароль. */
-async function run(args: string[], password = temporary()) {
+/** Запуск команды: код выхода, весь вывод и сколько раз спросили пароль; `during` — пока его вводят. */
+async function run(args: string[], password = temporary(), during?: () => Promise<unknown>) {
   const lines: string[] = []
   let asked = 0
   const exit = await runResetOwnerSignIn(args, {
     db: h.appDb,
     readPassword: async () => {
       asked += 1
+      await during?.()
       return password
     },
     out: { log: (m) => lines.push(m), error: (m) => lines.push(m) },
@@ -62,7 +63,12 @@ const signIn = (email: string, password: string) => {
     .then((res) => ({ browser, res }))
 }
 
-async function expectUntouched(user: SignedInUser, args: string[], exit: number, password?: string) {
+async function expectUntouched(
+  user: SignedInUser,
+  args: string[],
+  exit: number,
+  password?: string,
+) {
   const before = await stateOf(user.id)
   const ran = await run(args, password)
   expect(ran.exit, ran.output).toBe(exit)
@@ -155,6 +161,16 @@ describe('reset-owner-sign-in', () => {
     expect([ran.exit, ran.asked]).toEqual([1, 0])
     expect(ran.output).toContain('заблокирована')
     expect(await stateOf(banned.id)).toEqual(before)
+  })
+
+  it('роль владельца системы сняли, пока вводили пароль, — код 1, вход не тронут', async () => {
+    const owner = await h.signIn('owner')
+    const before = await stateOf(owner.id)
+    const demote = () =>
+      h.owner.updateTable('user').set({ role: 'user' }).where('id', '=', owner.id).execute()
+    const { exit, asked } = await run([owner.email, '--confirm'], temporary(), demote)
+    expect([exit, asked]).toEqual([1, 1])
+    expect(await stateOf(owner.id)).toEqual({ ...before, user: { ...before.user, role: 'user' } })
   })
 
   it('короткий пароль и неверный вызов — код 2, ничего не меняется', async () => {

@@ -531,8 +531,7 @@ describe('кому и кем нельзя', () => {
         for (const body of [{ email }, { name: 'Сам', email }, { name: 'Сам', email, code: '1' }]) {
           await expectUntouched(as.id, () => renameSelf(as, body), 403, 'OWN_ACCOUNT')
         }
-        const usual = async () =>
-          edit(as.id, { name: 'Сам', email, code: await codeOf(as) }, as)
+        const usual = async () => edit(as.id, { name: 'Сам', email, code: await codeOf(as) }, as)
         await expectUntouched(as.id, usual, 403, 'OWN_ACCOUNT')
       }
     })

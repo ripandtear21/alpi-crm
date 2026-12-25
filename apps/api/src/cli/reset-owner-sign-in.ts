@@ -15,7 +15,12 @@ import { hashPassword } from 'better-auth/crypto'
 import type { Kysely } from 'kysely'
 import { audit } from '../audit/record.ts'
 import { MIN_PASSWORD_LENGTH } from '../auth/auth.ts'
-import { type LockedAccount, lockAccount, normalizeEmail, replaceSignIn } from '../members/service.ts'
+import {
+  type LockedAccount,
+  lockAccount,
+  normalizeEmail,
+  replaceSignIn,
+} from '../members/service.ts'
 import { isSystemOwner } from '../projects/projects.ts'
 import { readHidden } from './hidden-input.ts'
 
