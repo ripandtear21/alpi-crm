@@ -25,6 +25,8 @@ export interface MemberListEntry extends MemberSummary {
   hasPassword: boolean
   /** Сколько записей ещё числится за участником (тикет crm-build/28); только в `GET /members?include=records`. */
   records?: MemberRecords
+  /** Сколько за ним закрытых сделок и выполненных задач (тикет crm-build/36). Там же. */
+  closedRecords?: MemberRecords
   /** Идущая передача его записей, ход которой смотрящему виден; null — нет. Там же. */
   transferJobId?: string | null
 }
@@ -38,6 +40,13 @@ export type TransferKind = (typeof TRANSFER_KINDS)[number]
 
 /** Число записей, которые ещё за участником; вида, который роль не смотрит, здесь нет. */
 export type MemberRecords = Partial<Record<TransferKind, number>>
+
+/**
+ * Что передаётся вдобавок, по отдельной галочке (тикет crm-build/36): сделки выигранные и
+ * проигранные, задачи выполненные.
+ */
+export const CLOSED_TRANSFER_KINDS = ['deals', 'tasks'] as const satisfies readonly TransferKind[]
+export type ClosedTransferKind = (typeof CLOSED_TRANSFER_KINDS)[number]
 
 /**
  * Участник проекта в справочнике `GET /api/v1/users` (тикет crm-api/04): для ключа API и
@@ -165,7 +174,10 @@ export interface MemberProfileRequest {
 
 /** Тело `POST /v1/members/:userId/transfer` (тикет crm-build/28). */
 export interface MemberTransferRequest {
+  /** Может быть пустым, только если названы `closedKinds`. */
   kinds: TransferKind[]
+  /** Закрытые сделки и выполненные задачи (тикет crm-build/36); нет поля — остаются за участником. */
+  closedKinds?: ClosedTransferKind[]
   /** Кому: одному или нескольким поровну; пусто — без ответственного (кроме задач). */
   toUserIds: string[]
 }

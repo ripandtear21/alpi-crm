@@ -46,6 +46,16 @@ export const openDeal = (alias: 'deal' | 'd'): RawBuilder<SqlBool> =>
     `${alias}.status = 'open' and ${alias}.deleted_at is null and ${alias}.merged_into_id is null`,
   )
 
+/**
+ * Закрытая сделка `alias` — выигранная или проигранная, не в корзине и не слитая. Передача записей
+ * участника берёт её по отдельной галочке (тикет crm-build/36); эта операция, «все сделки участника», —
+ * нет. Массовая смена ответственного (bulk.ts) статус не смотрит.
+ */
+export const closedDeal = (alias: 'deal' | 'd'): RawBuilder<SqlBool> =>
+  sql.raw(
+    `${alias}.status <> 'open' and ${alias}.deleted_at is null and ${alias}.merged_into_id is null`,
+  )
+
 function params(ctx: { params: Record<string, unknown> }): TransferParams {
   const read = readTransferParams(ctx.params)
   // Параметры проверены при запуске; сюда неверные попадают, только если строку bulk_job
@@ -114,8 +124,9 @@ export const transferDeals: BulkAction = {
 }
 
 /**
- * Передать открытую сделку `id` от `fromUserId` к `toUserId` (null — общая очередь) вместе с её
- * открытыми задачами: запись, история, событие от имени `initiatorId`.
+ * Передать сделку `id` от `fromUserId` к `toUserId` (null — общая очередь) вместе с её открытыми
+ * задачами: запись, история, событие от имени `initiatorId`. `which` — какие сделки берёт операция:
+ * открытые, закрытые или те и другие.
  */
 export async function handOverDeal(
   trx: Transaction<Database>,
@@ -123,6 +134,7 @@ export async function handOverDeal(
   fromUserId: string,
   toUserId: string | null,
   initiatorId: string,
+  which: { open: boolean; closed: boolean } = { open: true, closed: false },
 ): Promise<void> {
   const deal = await trx
     .selectFrom('deal')
@@ -140,10 +152,11 @@ export async function handOverDeal(
     .where('id', '=', id)
     .forUpdate()
     .executeTakeFirst()
-  // Пока операция шла, сделку закрыли, удалили или уже передали другому: у участника её
-  // больше нет — делать нечего, чужую передачу не перебиваем.
+  // Пока операция шла, сделку закрыли (или открыли снова), удалили или уже передали другому: у
+  // участника её больше нет — делать нечего, чужую передачу не перебиваем.
   if (
-    deal?.status !== 'open' ||
+    !deal ||
+    !(deal.status === 'open' ? which.open : which.closed) ||
     deal.deleted_at !== null ||
     deal.merged_into_id !== null ||
     deal.owner_id !== fromUserId
