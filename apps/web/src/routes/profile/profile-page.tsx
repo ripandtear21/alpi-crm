@@ -7,9 +7,11 @@ import {
   TIME_FORMATS,
   type UserPreferencesUpdate,
 } from '@alpi/shared'
-import { Link } from '@tanstack/react-router'
+import { useQueryClient } from '@tanstack/react-query'
+import { Link, useRouter } from '@tanstack/react-router'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { useCurrentProject } from '../../components/project-switcher/current-project.tsx'
 import {
   useFormat,
   useLatestNextTask,
@@ -19,14 +21,21 @@ import {
 } from '../../format/format-provider.tsx'
 import { allZones, computerZone, zoneName, zoneTitle } from '../../format/zones.ts'
 import { DEFAULT_LANGUAGE, isLanguage, LANGUAGES } from '../../i18n/index.ts'
+import { Button } from '../../ui/button.tsx'
 import { Checkbox } from '../../ui/checkbox.tsx'
 import { Notice } from '../../ui/feedback.tsx'
 import { Field, Select } from '../../ui/field.tsx'
+import { MemberProfileDialog } from '../settings/member-account.tsx'
+import type { MembersApi } from '../settings/members-api.ts'
+import { useApiErrorText } from '../settings/members-page.tsx'
+import { RolesApiError } from '../settings/roles-api.ts'
+import { useSectionRights } from '../settings/section-rights.tsx'
 import { readThemeChoice, storeThemeChoice, THEME_CHOICES } from './theme-choice.ts'
 import './profile.css'
 
 // Страница «Особисті налаштування» (тикет crm-pipedrive-look/06; spec.md, «Профиль и личные
-// настройки»): имя и email только для чтения, язык, формат дат и чисел, формат времени, часовой пояс
+// настройки»): имя и email — своё имя меняют администратор проекта и владелец системы (тикет
+// crm-build/37), остальное только для чтения, — язык, формат дат и чисел, формат времени, часовой пояс
 // (тикет crm-build/35), тема, окно «Запланувати наступну задачу» и срок в нём (тикет crm-tasks/20),
 // ссылки на смену пароля и настройку 2FA. Изменение сохраняется сразу (`PUT /api/me/preferences`) и
 // применяется без перезагрузки; тема — в этом браузере (layout/theme.ts).
@@ -34,6 +43,8 @@ import './profile.css'
 export interface ProfileUser {
   name: string
   email: string
+  /** Роли вне проектов через запятую; `admin` — владелец системы. */
+  role?: string | null
 }
 
 /** Пример под форматами — дата, время и сумма из spec.md («Личные настройки: формат…»). */
@@ -44,7 +55,7 @@ const EXAMPLE_AMOUNT = 1234.56
 /** Срок в окне следующей задачи: «Сьогодні» … «Через 30 робочих днів». */
 const NEXT_TASK_DAYS = Array.from({ length: MAX_NEXT_TASK_DAYS + 1 }, (_, days) => days)
 
-export function ProfilePage({ user }: { user: ProfileUser }) {
+export function ProfilePage({ user, members }: { user: ProfileUser; members: MembersApi }) {
   const { t, i18n } = useTranslation('profile')
   const format = useFormat()
   const preferences = usePreferences()
@@ -95,7 +106,10 @@ export function ProfilePage({ user }: { user: ProfileUser }) {
         <h2 id="profile-account">{t('account.title')}</h2>
         <dl className="profile-page__account">
           <dt>{t('account.name')}</dt>
-          <dd>{user.name}</dd>
+          <dd className="profile-page__name">
+            {user.name}
+            <OwnName user={user} members={members} />
+          </dd>
           <dt>{t('account.email')}</dt>
           <dd>{user.email}</dd>
         </dl>
@@ -232,6 +246,53 @@ export function ProfilePage({ user }: { user: ProfileUser }) {
         </ul>
       </section>
     </section>
+  )
+}
+
+/**
+ * Кнопка «Змінити» у своего имени; email — это вход, его здесь не меняют. Кому можно, решает сервер:
+ * администратору другого проекта этого человека имя не поменять — отказ виден в окне.
+ */
+function OwnName({ user, members }: { user: ProfileUser; members: MembersApi }) {
+  const { t } = useTranslation('profile')
+  const projectId = useCurrentProject().current?.id ?? ''
+  const rights = useSectionRights(projectId, members.access)
+  const errorText = useApiErrorText()
+  const queryClient = useQueryClient()
+  const router = useRouter()
+  const [open, setOpen] = useState(false)
+  const systemOwner = (user.role ?? '').split(',').includes('admin')
+  if (!rights.isAdmin && !systemOwner) return null
+  return (
+    <>
+      <Button
+        size="sm"
+        type="button"
+        aria-label={t('account.renameLabel')}
+        onClick={() => setOpen(true)}
+      >
+        {t('account.rename')}
+      </Button>
+      {open && (
+        <MemberProfileDialog
+          member={user}
+          emailEditable={false}
+          errorText={(error) =>
+            error instanceof RolesApiError && error.code === 'MEMBER_IN_OTHER_PROJECTS'
+              ? t('account.otherProjects')
+              : errorText(error)
+          }
+          onSave={async ({ name = '' }) => {
+            await members.renameSelf(projectId, name)
+            // Имя — в сессии (меню и эта страница) и в списках сотрудников всех экранов.
+            void router.invalidate()
+            void queryClient.invalidateQueries()
+            setOpen(false)
+          }}
+          onClose={() => setOpen(false)}
+        />
+      )}
+    </>
   )
 }
 

@@ -142,6 +142,7 @@ describe('экран пользователей', () => {
       teamIds: [],
       acceptsNewDeals: true,
       hasPassword: false,
+      systemOwner: false,
     }
     api.members.push(
       {
@@ -820,13 +821,14 @@ describe('сброс входа, имя и email (тикет crm-build/31)', () 
     })
   })
 
-  it('кнопок нет: у себя; сброса — у отключённого и у того, кто ещё без пароля', async () => {
+  it('кнопок нет: у себя и у владельца системы; сброса — у отключённого и у того, кто ещё без пароля', async () => {
     const api = fakeMembersApi()
     const [, olena] = api.members
     if (!olena) throw new Error('нет Олены')
     api.members.push(
       { ...olena, userId: 'user-off', name: 'Вимкнений', disabled: true },
       { ...olena, userId: 'user-pd', name: 'Перенесений', hasPassword: false },
+      { ...olena, userId: 'user-boss', name: 'Засновниця', systemOwner: true },
     )
     await renderAt('/settings/users', 'uk', api)
     await screen.findByRole('button', { name: 'Скинути вхід: Олена' })
@@ -838,6 +840,9 @@ describe('сброс входа, имя и email (тикет crm-build/31)', () 
       'Ім’я та email: Вимкнений',
       'Ім’я та email: Перенесений',
     ])
+    // Роль и участие владельца системы меняются, как и раньше.
+    const boss = within(screen.getByRole('row', { name: /Засновниця/ }))
+    expect(boss.getAllByRole('button').map((b) => b.textContent)).toEqual(['Змінити', 'Вимкнути'])
   })
 
   it('не администратор меняет только имя: email, сброса и временного пароля на экране нет', async () => {
@@ -845,9 +850,13 @@ describe('сброс входа, имя и email (тикет crm-build/31)', () 
     const api = fakeMembersApi({ access })
     const [, olena] = api.members
     if (!olena) throw new Error('нет Олены')
-    api.members.push({ ...olena, userId: 'user-pd', name: 'Перенесений', hasPassword: false })
+    api.members.push(
+      { ...olena, userId: 'user-pd', name: 'Перенесений', hasPassword: false },
+      { ...olena, userId: 'user-boss', name: 'Засновниця', systemOwner: true },
+    )
     await renderAt('/settings/users', 'uk', api)
     const dialog = await openDialog('Ім’я: Олена')
+    expect(screen.queryByRole('button', { name: 'Ім’я: Засновниця', hidden: true })).toBeNull()
     expect(
       screen.queryByRole('button', {
         name: /^(Скинути вхід|Ім’я та email|Видати тимчасовий пароль)/,

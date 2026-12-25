@@ -14,6 +14,8 @@ export interface SessionUser {
    * пускает только к смене пароля и выходу. Сначала пароль, потом 2FA.
    */
   mustChangePassword?: boolean
+  /** Роли вне проектов через запятую; `admin` — владелец системы. */
+  role?: string | null
 }
 
 export interface Session {

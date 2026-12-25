@@ -264,7 +264,7 @@ describe('символ с кодом 0 в маршрутах', () => {
     ['роль', (t) => ['POST', '/roles', { name: t, permissions: fullPermissions() }]],
     // Вне проекта.
     ['проект', (t) => ['POST', '/projects', { code: `p${counter++}`, name: t }]],
-    ['имя учётной записи', (t) => ['POST', '/auth/update-user', { name: t }]],
+    ['своё имя', (t) => ['PATCH', '/members/me', { name: t }]],
   ]
   let counter = 1
 

@@ -16,10 +16,12 @@ import {
 } from '../../layout/notifications-bell.tsx'
 import { THEME_STORAGE_KEY } from '../../layout/theme.ts'
 import { createAppRouter } from '../../router.tsx'
-import { fakeAuthApi } from '../auth/fake-auth-api.ts'
+import { fakeAuthApi, SIGNED_IN } from '../auth/fake-auth-api.ts'
+import { accessOf } from '../settings/fake-access.ts'
+import { type FakeMembersApi, fakeMembersApi } from '../settings/fake-members-api.ts'
 
 // Страница «Особисті налаштування» (тикет crm-pipedrive-look/06; spec.md, «Профиль и личные
-// настройки»): имя и email только для чтения, язык, формат дат и чисел, формат времени, тема,
+// настройки»): имя (меняют администратор и владелец системы, тикет crm-build/37) и email, язык, формат дат и чисел, формат времени, тема,
 // ссылки на смену пароля и 2FA. Изменение уходит `PUT /api/me/preferences` сразу и меняет экран
 // без перезагрузки.
 
@@ -31,15 +33,31 @@ const quietNotifications: NotificationsApi = {
   saveSettings: async () => ({ reminderMinutes: 15, morningHour: 9 }),
 }
 
-/** Страница в настоящем каркасе; вошёл «Власник» (owner@example.test). */
-async function renderProfile(preferences: PreferencesApi = fakePreferencesApi()) {
+/**
+ * Страница в настоящем каркасе; вошёл «Власник» (owner@example.test), в проекте он менеджер. Имя
+ * сессии — то, что сейчас в `members`; `role` — его роль вне проектов.
+ */
+async function renderProfile(
+  preferences: PreferencesApi = fakePreferencesApi(),
+  {
+    members = fakeMembersApi({ access: accessOf('manager') }),
+    role = 'user',
+    language = 'uk',
+  }: { members?: FakeMembersApi; role?: string; language?: 'uk' | 'ru' } = {},
+) {
   const router = createAppRouter({
     history: createMemoryHistory({ initialEntries: ['/p/alpi/profile'] }),
-    auth: fakeAuthApi(),
+    auth: fakeAuthApi({
+      getSession: async () => ({
+        ...SIGNED_IN,
+        user: { ...SIGNED_IN.user, name: members.members[0]?.name ?? '', role },
+      }),
+    }),
     projects: fakeProjectsApi(),
     preferences,
+    members,
   })
-  const i18n = createI18n('uk')
+  const i18n = createI18n(language)
   render(
     <I18nextProvider i18n={i18n}>
       <NotificationsApiProvider api={quietNotifications}>
@@ -47,7 +65,8 @@ async function renderProfile(preferences: PreferencesApi = fakePreferencesApi())
       </NotificationsApiProvider>
     </I18nextProvider>,
   )
-  await screen.findByRole('heading', { level: 1, name: 'Особисті налаштування' })
+  const title = language === 'uk' ? 'Особисті налаштування' : 'Личные настройки'
+  await screen.findByRole('heading', { level: 1, name: title })
   return { router, i18n }
 }
 
@@ -91,7 +110,63 @@ afterEach(() => {
 })
 
 describe('страница «Особисті налаштування»', () => {
-  it('имя и email — только для чтения; ссылки на смену пароля и 2FA ведут по адресам', async () => {
+  describe('своё имя (тикет crm-build/37)', () => {
+    const admin = () => fakeMembersApi({ access: accessOf('admin') })
+
+    it('администратор меняет имя: оно новое на странице и в меню, поля email в окне нет', async () => {
+      const members = admin()
+      await renderProfile(undefined, { members })
+      const user = userEvent.setup()
+      await user.click(await screen.findByRole('button', { name: 'Змінити ім’я' }))
+      const dialog = within(screen.getByRole('dialog', { name: 'Ім’я: Власник' }))
+      expect(dialog.getAllByRole('textbox')).toHaveLength(1)
+      const field = dialog.getByRole('textbox', { name: 'Ім’я' })
+      await user.clear(field)
+      await user.type(field, ' Нове Ім’я ')
+      await user.click(dialog.getByRole('button', { name: 'Зберегти' }))
+
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+      expect(members.calls).toEqual([{ method: 'renameSelf', args: ['Нове Ім’я'] }])
+      // Страница и меню в шапке: оба — из сессии.
+      const main = within(screen.getByRole('main'))
+      expect(await main.findByText('Нове Ім’я')).toBeTruthy()
+      expect(main.queryByText('Власник')).toBeNull()
+      expect(await axeViolations(screen.getByRole('main'))).toEqual([])
+    })
+
+    it('владелец системы — с любой ролью в проекте', async () => {
+      await renderProfile(undefined, { role: 'user,admin' })
+      expect(await screen.findByRole('button', { name: 'Змінити ім’я' })).toBeTruthy()
+    })
+
+    it.each([
+      [
+        'uk',
+        'Змінити ім’я',
+        'Зберегти',
+        'Ім’я спільне для всіх ваших проєктів. Змінити його самостійно можна, якщо ви адміністратор у кожному з них.',
+      ],
+      [
+        'ru',
+        'Изменить имя',
+        'Сохранить',
+        'Имя общее для всех ваших проектов. Изменить его самостоятельно можно, если вы администратор в каждом из них.',
+      ],
+    ] as const)('отказ виден в окне, имя прежнее (%s)', async (language, open, save, text) => {
+      const members = admin()
+      members.failNextWith = 'MEMBER_IN_OTHER_PROJECTS'
+      await renderProfile(undefined, { members, language })
+      const user = userEvent.setup()
+      await user.click(await screen.findByRole('button', { name: open }))
+      const dialog = within(screen.getByRole('dialog'))
+      await user.type(dialog.getByRole('textbox'), ' 2')
+      await user.click(dialog.getByRole('button', { name: save }))
+      expect((await dialog.findByRole('alert')).textContent).toBe(text)
+      expect(members.members[0]?.name).toBe('Власник')
+    })
+  })
+
+  it('менеджер: имя и email — только для чтения; ссылки на смену пароля и 2FA ведут по адресам', async () => {
     await renderProfile()
     const main = screen.getByRole('main')
 

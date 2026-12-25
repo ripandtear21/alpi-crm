@@ -361,9 +361,12 @@ describe('кому и кем нельзя', () => {
     },
   )
 
+  const managerPermissions = () =>
+    ROLE_TEMPLATES.find((t) => t.key === 'manager')?.permissions as RolePermissions
+
   /** Кадровик: меняет пользователей, но не администратор и видит только свои записи. */
   async function setHr(userId: string, project = projectId) {
-    const manager = ROLE_TEMPLATES.find((t) => t.key === 'manager')?.permissions as RolePermissions
+    const manager = managerPermissions()
     const hr = {
       ...manager,
       actions: {
@@ -444,6 +447,140 @@ describe('кому и кем нельзя', () => {
       403,
       'SIGN_IN_ADMIN_ONLY',
     )
+  })
+
+  describe('своё имя (тикет crm-build/37)', () => {
+    const renameSelf = (as: Pick<SignedInUser, 'api'>, body: unknown, project = projectId) =>
+      as.api('PATCH', '/members/me', { project, body })
+    const setRole = (userId: string, project: string, roleId: string) =>
+      h.owner
+        .updateTable('project_member')
+        .set({ role_id: roleId })
+        .where('project_id', '=', project)
+        .where('user_id', '=', userId)
+        .execute()
+
+    it('администратор меняет своё имя: запись в журнале та же, что у чужого; вход не тронут', async () => {
+      const user = await newMember('admin')
+      const { name: was, ...before } = await loginState(user.id)
+      const res = await renameSelf(user, { name: '  Нове Ім’я ' })
+      expect([res.status, await res.json()]).toEqual([
+        200,
+        expect.objectContaining({ userId: user.id, name: 'Нове Ім’я', email: user.email }),
+      ])
+      expect(await loginState(user.id)).toEqual({ ...before, name: 'Нове Ім’я' })
+      const row = { project_id: projectId, action: 'member.renamed', actor_id: user.id }
+      const renamed = { ...row, details: { before: { name: was }, after: { name: 'Нове Ім’я' } } }
+      expect(await journalOf(user.id)).toEqual([renamed])
+      // То же имя ещё раз — не смена.
+      expect((await renameSelf(user, { name: 'Нове Ім’я' })).status).toBe(200)
+      expect(await journalOf(user.id)).toEqual([renamed])
+    })
+
+    it('владелец системы меняет своё имя с любой ролью, даже без «користувачі та ролі»', async () => {
+      const boss = await h.signIn('owner')
+      const project = (await h.createProject(boss, 'Четвертий')).id
+      const other = await newMember('admin', project)
+      await setRole(boss.id, project, await createRole(h, project, managerPermissions()))
+      expect((await renameSelf(boss, { name: 'Засновниця' }, project)).status).toBe(200)
+      expect(await loginState(boss.id)).toMatchObject({ name: 'Засновниця', email: boss.email })
+      expect(await journalOf(boss.id)).toEqual([
+        expect.objectContaining({ project_id: project, action: 'member.renamed' }),
+      ])
+      // Чужому администратору его имя, email и вход по-прежнему закрыты.
+      const asOther = async (method: 'PATCH' | 'POST', path: string, body: object) =>
+        expectUntouched(
+          boss.id,
+          async () => other.api(method, path, { project, body }),
+          403,
+          'SYSTEM_OWNER',
+        )
+      const path = `/members/${boss.id}`
+      await asOther('PATCH', path, { name: 'Інша' })
+      const email = `${randomUUID()}@example.test`
+      await asOther('PATCH', path, { email, code: await codeOf(other) })
+      await asOther('POST', `${path}/reset-sign-in`, { code: await codeOf(other) })
+    })
+
+    it('менеджер и кадровик — 403; администратор не всех своих проектов — тоже', async () => {
+      const [plain, hr, both] = [await newMember(), await newMember(), await newMember('admin')]
+      await setHr(hr.id)
+      for (const user of [plain, hr]) {
+        const rename = () => renameSelf(user, { name: 'Сам' })
+        await expectUntouched(user.id, rename, 403, 'ADMIN_ONLY')
+      }
+      await h.addMember(franch, both.id, 'manager')
+      const rename = () => renameSelf(both, { name: 'Сам' })
+      await expectUntouched(both.id, rename, 403, 'MEMBER_IN_OTHER_PROJECTS')
+      await setHr(both.id, franch)
+      await expectUntouched(both.id, rename, 403, 'MEMBER_IN_OTHER_PROJECTS')
+      const { role_id: adminRole } = await h.owner
+        .selectFrom('project_member')
+        .select('role_id')
+        .where('project_id', '=', franch)
+        .where('user_id', '=', owner.id)
+        .executeTakeFirstOrThrow()
+      await setRole(both.id, franch, adminRole)
+      expect((await rename()).status).toBe(200)
+    })
+
+    it('свой email не меняется ни отдельно, ни вместе с именем', async () => {
+      const email = `${randomUUID()}@example.test`
+      const user = await newMember('admin')
+      for (const as of [user, owner]) {
+        for (const body of [{ email }, { name: 'Сам', email }, { name: 'Сам', email, code: '1' }]) {
+          await expectUntouched(as.id, () => renameSelf(as, body), 403, 'OWN_ACCOUNT')
+        }
+        const usual = async () =>
+          edit(as.id, { name: 'Сам', email, code: await codeOf(as) }, as)
+        await expectUntouched(as.id, usual, 403, 'OWN_ACCOUNT')
+      }
+    })
+
+    it('пустое и слишком длинное имя — 400; ключом API — 403', async () => {
+      const user = await newMember('admin')
+      for (const name of [undefined, null, '', '  ', 'я'.repeat(101)]) {
+        const res = await renameSelf(user, { name })
+        await expectRefused(res, 400, 'INVALID_MEMBER', { path: 'name' })
+      }
+      const key = await createApiKey(
+        h,
+        owner,
+        projectId,
+        await createRole(h, projectId, fullPermissions()),
+      )
+      const byKey = await renameSelf(key, { name: 'Ключ' })
+      expect([byKey.status, (await problemOf(byKey)).code]).toEqual([403, 'API_KEY_NOT_ALLOWED'])
+      expect(await journalOf(user.id)).toEqual([])
+    })
+
+    it('маршрут библиотеки /auth/update-user выключен: мимо журнала имя не сменить', async () => {
+      for (const user of [await newMember(), await newMember('admin'), owner]) {
+        const before = await loginState(user.id)
+        const res = await user.api('POST', '/auth/update-user', { body: { name: 'Повз журнал' } })
+        expect(res.status).toBe(404)
+        expect(await loginState(user.id)).toEqual(before)
+      }
+    })
+
+    it('загрузка из Pipedrive не возвращает имя, которое человек сменил себе сам', async () => {
+      const user = await newMember('admin')
+      expect((await renameSelf(user, { name: 'Виправлене' })).status).toBe(200)
+      const pd = { id: 7037, email: user.email, name: 'З Pipedrive', active: true }
+      for (let i = 0; i < 2; i += 1) {
+        const synced = await upsertUser(h.appDb, pd, { memberships: true })
+        expect(synced).toMatchObject({ userId: user.id, created: false })
+      }
+      expect(await loginState(user.id)).toMatchObject({ name: 'Виправлене' })
+    })
+
+    it('список участников отмечает владельца системы, и только его', async () => {
+      const list = (await (
+        await admin.api('GET', '/members', { project: projectId })
+      ).json()) as MemberListEntry[]
+      expect(list.filter((m) => m.systemOwner).map((m) => m.userId)).toEqual([owner.id])
+      expect(list.length).toBeGreaterThan(1)
+    })
   })
 
   it('не участник проекта — 404, есть такая учётная запись или нет', async () => {

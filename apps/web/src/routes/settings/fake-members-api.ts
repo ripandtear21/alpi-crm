@@ -52,6 +52,7 @@ export function fakeMembersApi({
         acceptsNewDeals: true,
         disabled: false,
         hasPassword: true,
+        systemOwner: true,
       },
       {
         userId: 'user-2',
@@ -63,6 +64,7 @@ export function fakeMembersApi({
         acceptsNewDeals: true,
         disabled: false,
         hasPassword: true,
+        systemOwner: false,
       },
     ],
     teams: [],
@@ -90,6 +92,7 @@ export function fakeMembersApi({
         acceptsNewDeals: true,
         disabled: false,
         hasPassword: true,
+        systemOwner: false,
       }
       api.members.push(added)
       return structuredClone(added)
@@ -106,6 +109,7 @@ export function fakeMembersApi({
         acceptsNewDeals: true,
         disabled: false,
         hasPassword: true,
+        systemOwner: false,
       }
       api.members.push(member)
       return { member: structuredClone(member), temporaryPassword: 'Tmp-Pass-1234567' }
@@ -149,6 +153,13 @@ export function fakeMembersApi({
       if (!member) throw new RolesApiError(404, 'MEMBER_NOT_FOUND')
       if (input.name !== undefined) member.name = input.name
       if (input.email !== undefined) member.email = input.email.toLowerCase()
+      return structuredClone(member)
+    },
+    async renameSelf(_projectId, name) {
+      record('renameSelf', name)
+      const member = api.members.find((m) => m.userId === access.userId)
+      if (!member) throw new RolesApiError(404, 'MEMBER_NOT_FOUND')
+      member.name = name
       return structuredClone(member)
     },
     async transfer(_projectId, userId, input) {
