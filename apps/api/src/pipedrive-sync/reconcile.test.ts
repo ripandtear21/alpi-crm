@@ -855,6 +855,10 @@ describe('ночная сверка Pipedrive', () => {
       owner.selectFrom('deal').selectAll().where('id', 'in', editedIds).orderBy('id').execute()
     const edited = await editedDeals()
     expect(edited).toHaveLength(2)
+    // Валюты в списке ещё нет: проблема остаётся и у правленых.
+    await reconcile()
+    expect(await stillOpen()).toEqual([true, true, true, true, true])
+    expect(await editedDeals()).toEqual(edited)
     await owner
       .insertInto('project_currency')
       .values({ project_id: alpi, code: 'PLN', position: 4, archived_at: null })
