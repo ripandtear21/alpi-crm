@@ -712,7 +712,9 @@ describe('день смотрящего', () => {
         ).toEqual([])
         await zone(NEW_YORK)
         const own = await commands(path, viewer)
-        expect(own.length, path).toBe(none.length - reads)
+        // Без личного пояса день периода читается отдельной командой (crm-build/26), с ним — уже известен.
+        const days = path.includes('period=') ? 1 : 0
+        expect(own.length, path).toBe(none.length - reads - days)
         expect(
           own.some((command) => PROJECT_ZONE.test(command.sql)),
           path,
