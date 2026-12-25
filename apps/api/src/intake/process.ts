@@ -29,15 +29,23 @@ import {
   findTailContact,
 } from '../contacts/match.ts'
 import { finishNewDeal, insertDealRow, type Placement, placement } from '../deals/deals.ts'
-import { MAX_TITLE_LENGTH } from '../deals/store.ts'
+import { insertDealLabels, writeDealLabels } from '../deals/labels.ts'
+import { type DealRow, MAX_TITLE_LENGTH, reloadDeal, rowChanges } from '../deals/store.ts'
 import { enqueueDuplicateScan } from '../duplicates/queue.ts'
 import { emitEvent } from '../events/emit.ts'
-import { changesCustom, customInsert, customUpdate, finishCustom } from '../fields/values.ts'
+import {
+  type CustomWrite,
+  changesCustom,
+  customInsert,
+  customUpdate,
+  finishCustom,
+} from '../fields/values.ts'
 import { lockActiveMember, memberIdByEmail } from '../members/active-member.ts'
 import { notifyRepeatRegistration } from '../notifications/notifications.ts'
 import { findListValue } from '../value-lists/value-lists.ts'
 import type { IntakeSource } from './auth.ts'
-import { prepareDealFields, type StoredFieldIssue } from './deal-fields.ts'
+import { prepareDealFields, type StoredFieldIssue, sentMappings } from './deal-fields.ts'
+import { type DealTargetsFill, prepareDealTargets } from './deal-targets.ts'
 
 // Обработка регистрации (тикет crm-intake/06; .scratch/crm-intake/spec.md, «Приём регистраций»;
 // ADR 0003) — одна транзакция проекта источника (`trx`), автор всех изменений — источник:
@@ -59,8 +67,9 @@ import { prepareDealFields, type StoredFieldIssue } from './deal-fields.ts'
 //    или удалён — на первом). Воронка, этап и выбор ниже читаются в этой же транзакции: настройку
 //    могли сменить после проверки ключа.
 //    Значения заявки идут в поля сделки по соответствиям источника (тикет crm-intake/16,
-//    intake/deal-fields.ts): у существующей сделки заполняются только пустые, остальное, и этап
-//    тоже, не меняется (ADR 0003). Вторую открытую сделку база не запрещает (тикет
+//    intake/deal-fields.ts; сумма, дата закрытия, метки и организация — тикет crm-intake/18,
+//    intake/deal-targets.ts): у существующей сделки заполняются только пустые, метки добавляются,
+//    остальное, и этап тоже, не меняется (ADR 0003). Вторую открытую сделку база не запрещает (тикет
 //    crm-deals/17): две одновременные регистрации одного человека не создают две сделки только
 //    потому, что вторая ждёт первую на ключах контакта или на его строке.
 //    У источника с выбором «всегда новая сделка» (deal_mode, тикет crm-intake/13) сделка всегда
@@ -68,11 +77,14 @@ import { prepareDealFields, type StoredFieldIssue } from './deal-fields.ts'
 //    только event_id (шаг 1).
 // 5. Регистрация, события, история. Легла в открытую сделку — её ответственному уведомление
 //    «повторная заявка» (тикет crm-intake/17); нет ответственного — никому, сделка в общей очереди.
+//    Создала новую — ответственным остальных открытых сделок контакта, в любой воронке, по одному
+//    (openDealOwners, тикет crm-intake/18).
 // 6. Поиск дублей контакта (тикет crm-intake/05) — после каждой регистрации, той же транзакцией:
 //    регистрация могла поставить контакту имя.
 // Порядок блокировок — ключи, контакт, сделка: тот же «контакт, потом сделка», что у слияния и
 // отката контактов и сделок (тикет crm-intake/12; deals/store.ts, lockDeals — основные контакты
-// FOR SHARE до сделок), так что приём с ними не сцепляется. Ответственный новой сделки — последним.
+// FOR SHARE до сделок), так что приём с ними не сцепляется. После сделки — название организации, одно
+// на заявку, и метки. Ответственный новой сделки — последним.
 // Обязательные поля «всегда» приём не проверяет (решено без владельца — подтвердить).
 
 /** Итог обработки: принята, повтор или отказ (откатывает всю обработку). */
@@ -309,21 +321,55 @@ async function resolveContact(
  * подтвердить); время равное — с большим id, как в списке сделок `sort=updatedAt:desc`. Сделка
  * заблокирована до конца транзакции; закрыли, пока ждали строку, — следующая по порядку.
  */
-function lockOpenDeal(trx: Kysely<Database>, contactId: string, pipelineId: string) {
-  return trx
-    .selectFrom('deal')
-    .select(['id', 'custom', 'owner_id'])
-    .where('primary_contact_id', '=', contactId)
+async function lockOpenDeal(
+  trx: Kysely<Database>,
+  contactId: string,
+  pipelineId: string,
+): Promise<DealRow | null> {
+  const row = await openDeals(trx, contactId)
+    .select('id')
     .where('pipeline_id', '=', pipelineId)
-    .where('status', '=', 'open')
-    .where('archived_at', 'is', null)
-    .where('deleted_at', 'is', null)
-    .where('merged_into_id', 'is', null)
     .orderBy('updated_at', 'desc')
     .orderBy('id', 'desc')
     .limit(1)
     .forUpdate()
     .executeTakeFirst()
+  return row ? reloadDeal({ db: trx }, row.id) : null
+}
+
+/** Открытые неархивные сделки контакта, не в корзине и не слитые. */
+const openDeals = (trx: Kysely<Database>, contactId: string) =>
+  trx
+    .selectFrom('deal')
+    .where('primary_contact_id', '=', contactId)
+    .where('status', '=', 'open')
+    .where('archived_at', 'is', null)
+    .where('deleted_at', 'is', null)
+    .where('merged_into_id', 'is', null)
+
+/** Кому сказать о регистрации: ответственный и его открытая сделка (null — регистрация в ней). */
+interface RepeatNotice {
+  ownerId: string
+  openDealId: string | null
+}
+
+/**
+ * Ответственные открытых сделок контакта во всех воронках — о новой сделке клиента (тикет
+ * crm-intake/18). Человек — один раз, из нескольких его сделок — последняя изменённая. Сделки без
+ * ответственного — в общей очереди, о них говорить некому.
+ */
+async function openDealOwners(trx: Kysely<Database>, contactId: string): Promise<RepeatNotice[]> {
+  const rows = await openDeals(trx, contactId)
+    .select(['id', 'owner_id'])
+    .distinctOn('owner_id')
+    .where('owner_id', 'is not', null)
+    .orderBy('owner_id')
+    .orderBy('updated_at', 'desc')
+    .orderBy('id', 'desc')
+    .execute()
+  return rows.flatMap(({ id, owner_id }) =>
+    owner_id === null ? [] : [{ ownerId: owner_id, openDealId: id }],
+  )
 }
 
 /**
@@ -402,6 +448,38 @@ async function newDealPlacement(
 }
 
 /**
+ * Дополняет открытую сделку `deal` (заблокированную) значениями заявки: пустые поля и новые метки,
+ * с историей.
+ */
+async function fillOpenDeal(
+  author: ChangeAuthor,
+  deal: DealRow,
+  custom: CustomWrite,
+  { amount, expectedCloseDate, organizationId, labels }: DealTargetsFill,
+): Promise<void> {
+  const columns = {
+    ...(amount && { amount: amount.amount, amount_entered: true, currency: amount.currency }),
+    ...(expectedCloseDate && { expected_close_date: expectedCloseDate }),
+    ...(organizationId && { organization_id: organizationId }),
+  }
+  const entity = { type: 'deal', id: deal.id } as const
+  if (changesCustom(custom) || Object.keys(columns).length > 0) {
+    await author.db
+      .updateTable('deal')
+      .set({
+        ...columns,
+        ...(changesCustom(custom) ? { custom: customUpdate(custom) } : {}),
+        updated_at: sql`now()`,
+      })
+      .where('id', '=', deal.id)
+      .execute()
+    await recordChanges(author, entity, rowChanges(deal, await reloadDeal(author, deal.id)))
+    await finishCustom(author, entity, custom, { history: true })
+  }
+  if (labels.added.length > 0) await writeDealLabels(author, deal.id, labels)
+}
+
+/**
  * Сделка регистрации (шаг 4 тикета): открытая сделка контакта в воронке источника — пустые поля
  * заполняются из заявки, с историей — или новая. Ответственный — участник с `owner_email`, только
  * у новой сделки (пункт 5).
@@ -417,8 +495,8 @@ async function resolveDeal(
       ok: true
       id: string
       created: boolean
-      /** Ответственный прежней сделки; null — его нет или сделка новая. */
-      repeatOwnerId: string | null
+      /** Кому сказать о повторной заявке. */
+      notices: RepeatNotice[]
       fieldIssues: StoredFieldIssue[]
     }
   | Extract<ProcessResult, { ok: false }>
@@ -427,27 +505,20 @@ async function resolveDeal(
   const settings = await sourceSettings(trx, source)
   const open =
     settings.deal_mode === 'new_deal'
-      ? undefined
+      ? null
       : await lockOpenDeal(trx, contact.id, settings.pipeline_id)
-  const fields = await prepareDealFields(trx, source, reg, open?.custom ?? {})
-  if (fields.issues.length > 0) warnings.push('DEAL_FIELDS_SKIPPED')
+  const sent = await sentMappings(trx, source, reg)
+  const fields = await prepareDealFields(trx, source, sent, open?.custom ?? {})
+  const targets = await prepareDealTargets(author, sent, open)
+  const fieldIssues = [...fields.issues, ...targets.issues]
+  if (fieldIssues.length > 0) warnings.push('DEAL_FIELDS_SKIPPED')
   if (open) {
-    if (changesCustom(fields.write)) {
-      await trx
-        .updateTable('deal')
-        .set({ custom: customUpdate(fields.write), updated_at: sql`now()` })
-        .where('id', '=', open.id)
-        .execute()
-      await finishCustom(author, { type: 'deal', id: open.id }, fields.write, { history: true })
-    }
-    return {
-      ok: true,
-      id: open.id,
-      created: false,
-      repeatOwnerId: open.owner_id,
-      fieldIssues: fields.issues,
-    }
+    await fillOpenDeal(author, open, fields.write, targets)
+    const notices = open.owner_id === null ? [] : [{ ownerId: open.owner_id, openDealId: null }]
+    return { ok: true, id: open.id, created: false, notices, fieldIssues }
   }
+  // До вставки: новая сделка сама стала бы открытой сделкой контакта.
+  const notices = await openDealOwners(trx, contact.id)
   const place = await newDealPlacement(trx, settings, warnings)
   if (!place.ok) return place
   const title = await dealTitle(trx, source, contact, reg.text)
@@ -457,11 +528,19 @@ async function resolveDeal(
     placement: place.value,
     contactId: contact.id,
     ownerId,
+    ...(targets.amount && {
+      amount: targets.amount.amount,
+      amountEntered: true,
+      currency: targets.amount.currency,
+    }),
+    expectedCloseDate: targets.expectedCloseDate ?? null,
+    organizationId: targets.organizationId ?? null,
     custom: customInsert(fields.write),
   })
+  await insertDealLabels(author, id, targets.labels.added)
   if (reg.ownerGiven && ownerId === null) warnings.push('OWNER_NOT_FOUND')
   await finishNewDeal(author, id, fields.write)
-  return { ok: true, id, created: true, repeatOwnerId: null, fieldIssues: fields.issues }
+  return { ok: true, id, created: true, notices, fieldIssues }
 }
 
 /** Обрабатывает регистрацию `reg` источника `source` транзакцией проекта `trx`. */
@@ -549,11 +628,12 @@ export async function processRegistration(
     .where('kind', '=', 'registration')
     .where('event_id', '=', reg.eventId)
     .execute()
-  if (deal.repeatOwnerId !== null) {
+  for (const { ownerId, openDealId } of deal.notices) {
     await notifyRepeatRegistration(trx, {
       projectId: source.projectId,
-      recipientId: deal.repeatOwnerId,
+      recipientId: ownerId,
       registrationId: id,
+      ...(openDealId === null ? {} : { openDealId }),
     })
   }
   await emitEvent(author, 'registration.created', {

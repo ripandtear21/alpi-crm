@@ -47,6 +47,7 @@ import type { FieldViewer } from '../fields/access.ts'
 import { clearedRequired, missingRequired, requiredFieldsOutcome } from '../fields/requirements.ts'
 import {
   type CustomValues,
+  type CustomWrite,
   changesCustom,
   customInsert,
   customUpdate,
@@ -119,7 +120,7 @@ export const LOGGED_FIELDS = [
   'ownerId',
 ] as const satisfies readonly (keyof OrganizationView)[]
 
-const MAX_NAME_LENGTH = 200
+export const MAX_ORGANIZATION_NAME_LENGTH = 200
 const MAX_TEXT_LENGTH = 500
 
 interface OrganizationInput {
@@ -141,7 +142,7 @@ function parseInput(body: Record<string, unknown>, create: boolean): Result<Orga
   }
   const input: OrganizationInput = {}
   if (create || body.name !== undefined) {
-    const name = requiredText(body.name, MAX_NAME_LENGTH)
+    const name = requiredText(body.name, MAX_ORGANIZATION_NAME_LENGTH)
     if (name === undefined) return invalid('name')
     input.name = name
   }
@@ -376,6 +377,59 @@ async function organizationByPipedrive(
   return views(ctx, rows)
 }
 
+/** Вставка новой организации со значениями полей и событием — общая для API и приёма заявок. */
+async function insertOrganization(
+  author: ChangeAuthor,
+  values: { name: string; address?: string | null; website?: string | null; ownerId?: string | null },
+  custom?: CustomWrite,
+): Promise<OrganizationRow> {
+  const row = await author.db
+    .insertInto('organization')
+    .values({
+      project_id: author.projectId,
+      name: values.name,
+      address: values.address ?? null,
+      website: values.website ?? null,
+      ...(custom === undefined ? {} : { custom: customInsert(custom) }),
+      owner_id: values.ownerId ?? null,
+      created_by: author.actorId,
+    })
+    .returningAll()
+    .executeTakeFirstOrThrow()
+  if (custom) {
+    await finishCustom(author, { type: 'organization', id: row.id }, custom, { history: false })
+  }
+  await emitEvent(author, 'organization.created', { organization_id: row.id })
+  return row
+}
+
+/**
+ * Организация проекта с точным названием `name`, не из корзины, — для заявки (тикет crm-intake/18):
+ * нет такой — создаётся, без владельца и без проверки обязательных полей; несколько — null. Ключ
+ * «проект и название» заблокирован до конца транзакции: две заявки сразу не создадут двух. Найденная
+ * заблокирована от окончательного удаления.
+ */
+export async function organizationByName(
+  author: ChangeAuthor,
+  name: string,
+): Promise<string | null> {
+  const { db, projectId } = author
+  const key = `organization_name:${projectId}:${name}`
+  await sql`select pg_advisory_xact_lock(hashtextextended(${key}, 0))`.execute(db)
+  const found = await db
+    .selectFrom('organization')
+    .select('id')
+    .where('project_id', '=', projectId)
+    .where('name', '=', name)
+    .where('deleted_at', 'is', null)
+    .orderBy('id')
+    .limit(2)
+    .forKeyShare()
+    .execute()
+  if (found.length > 1) return null
+  return found[0]?.id ?? (await insertOrganization(author, { name })).id
+}
+
 async function createOrganization(
   ctx: OrganizationContext,
   input: OrganizationInput,
@@ -391,21 +445,8 @@ async function createOrganization(
   const owner = await checkNewOwner(ctx.db, input.ownerId, ctx.actorId)
   if (!owner.ok) return owner
   const { ownerId, ...warnings } = owner.value
-  const row = await ctx.db
-    .insertInto('organization')
-    .values({
-      project_id: ctx.projectId,
-      name: input.name ?? '',
-      address: input.address ?? null,
-      website: input.website ?? null,
-      custom: customInsert(custom.value),
-      owner_id: ownerId,
-      created_by: ctx.actorId,
-    })
-    .returningAll()
-    .executeTakeFirstOrThrow()
-  await finishCustom(ctx, { type: 'organization', id: row.id }, custom.value, { history: false })
-  await emitEvent(ctx, 'organization.created', { organization_id: row.id })
+  const { name = '', address = null, website = null } = input
+  const row = await insertOrganization(ctx, { name, address, website, ownerId }, custom.value)
   return ok({ ...(await view(ctx, row)), ...warnings })
 }
 

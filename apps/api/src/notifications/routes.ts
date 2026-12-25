@@ -1,8 +1,14 @@
 import { can, PAGE_LIMIT_DEFAULT, PAGE_LIMIT_MAX, type PipelineAccess } from '@alpi/shared'
 import { Hono } from 'hono'
-import { type RawBuilder, sql } from 'kysely'
+import { sql } from 'kysely'
 import { type Ctx, fail, type Outcome, ok, readBody, refuse, UUID } from '../contacts/http.ts'
-import { dealColumns, dealInClosedPipeline, dealInScope } from '../deals/scope.ts'
+import {
+  type DealColumns,
+  dealColumns,
+  dealInClosedPipeline,
+  dealInScope,
+  pipelineInAccess,
+} from '../deals/scope.ts'
 import { validCursorValue } from '../filters/page.ts'
 import { type PermissionsEnv, requestAccess, requestPipelines } from '../middleware/permissions.ts'
 import { requestViewer } from '../roles/scope.ts'
@@ -28,7 +34,9 @@ import {
 //   отмечает только свои уведомления. Задача уведомления показывается, только если она не в
 //   корзине и в охвате чтения задач пользователя (tasks/scope.ts), иначе `task: null`. Так же сделка
 //   и форма «повторной заявки» (тикет crm-intake/17): нужны право «сделки: смотреть», охват чтения и
-//   живая сделка, иначе `deal: null` и `form: null`. Имени, телефона и email в ответе нет.
+//   живая сделка, иначе `deal: null` и `form: null`. Заявка создала новую сделку, а получатель её не
+//   видит — `deal` ведёт на его открытую сделку, без формы и всего другого о новой (тикет
+//   crm-intake/18). Имени, телефона и email в ответе нет.
 // - Только по сессии: маршрутов с отметкой apiKeyRoute здесь нет, ключ API получает 403
 //   API_KEY_NOT_ALLOWED (middleware/api-key.ts).
 
@@ -62,7 +70,10 @@ export interface NotificationView {
   kind: NotificationKind
   /** Больше 1 — «вам передали N задач» или «на сегодня N задач» (тогда `task` — null). */
   count: number
-  /** Сделка повторной заявки; null — другой вид, или сделка удалена либо вне охвата чтения. */
+  /**
+   * Сделка повторной заявки; она удалена или вне охвата чтения — открытая сделка получателя, если
+   * заявка создала новую. null — другой вид, или не видна ни одна.
+   */
   deal: { id: string; title: string } | null
   /** Форма повторной заявки; null — не прислана или сделка не видна. */
   form: string | null
@@ -196,17 +207,35 @@ function pageQuery(c: Ctx): Result<{ cursor: Cursor | null; limit: number }> {
   return ok({ cursor, limit })
 }
 
+/** Открытая сделка получателя сейчас: её могли слить — тогда та, в которую слили, по цепочке. */
+const openDealNow = (alias: 'n' | 'notification') => sql`(
+  with recursive chain(id, next) as (
+    select x.id, x.merged_into_id from deal x where x.id = ${sql.ref(`${alias}.open_deal_id`)}
+    union
+    select x.id, x.merged_into_id from deal x join chain on x.id = chain.next
+  )
+  select chain.id from chain where chain.next is null
+)`
+
 /**
  * Уведомление не о сделке воронки, закрытой роли: иначе список и число непрочитанных говорили бы о
  * сделке, которой человек не видит (тикет crm-build/33). Открыли воронку — уведомления вернулись.
+ * Новая сделка — в закрытой, но у получателя есть своя открытая, и её воронка открыта, — уведомление
+ * остаётся и ведёт в неё (тикет crm-intake/18).
  */
-const aboutOpenDeal = (registrationId: RawBuilder<unknown>, access: PipelineAccess) =>
+const aboutOpenDeal = (alias: 'n' | 'notification', access: PipelineAccess) =>
   access === 'all'
     ? sql<boolean>`true`
-    : sql<boolean>`not ${dealInClosedPipeline(
-        sql`(select r.deal_id from registration r where r.id = ${registrationId})`,
-        access,
-      )}`
+    : sql<boolean>`(
+        not ${dealInClosedPipeline(
+          sql`(select r.deal_id from registration r where r.id = ${sql.ref(`${alias}.registration_id`)})`,
+          access,
+        )}
+        or exists (
+          select 1 from deal own where own.id = ${openDealNow(alias)} and own.deleted_at is null
+            and ${pipelineInAccess(sql.ref('own.pipeline_id'), access)}
+        )
+      )`
 
 /** Свои уведомления, новые сверху. Задача и сделка — только не в корзине и в охвате чтения. */
 async function listNotifications(c: Ctx): Promise<Result<NotificationsPage>> {
@@ -219,9 +248,10 @@ async function listNotifications(c: Ctx): Promise<Result<NotificationsPage>> {
   const { permissions } = access
   const viewer = await requestViewer(db, c.get('actor'), permissions.pipelines)
   const scope = { permissions, viewer }
-  const dealVisible = can(permissions, 'deals', 'view')
-    ? dealInScope(dealColumns('d'), permissions.scopes.deals.read, viewer)
-    : sql`false`
+  const visible = (deal: DealColumns) =>
+    can(permissions, 'deals', 'view')
+      ? dealInScope(deal, permissions.scopes.deals.read, viewer)
+      : sql`false`
   const { rows } = await sql<Row>`
     select n.id, n.kind, n.count, n.task_start_at, n.created_at, n.read_at,
       to_char(n.task_day, 'YYYY-MM-DD') as task_day,
@@ -229,7 +259,7 @@ async function listNotifications(c: Ctx): Promise<Result<NotificationsPage>> {
       t.id as task_id, t.subject as task_subject,
       to_char(t.start_date, 'YYYY-MM-DD') as task_start_date,
       to_char(t.start_time, 'HH24:MI') as task_start_time,
-      d.id as deal_id, d.title as deal_title,
+      coalesce(d.id, o.id) as deal_id, coalesce(d.title, o.title) as deal_title,
       case when d.id is not null then r.form end as form,
       n.actor_user_id, u.name as actor_user_name,
       n.actor_api_key_id, k.name as actor_api_key_name
@@ -240,12 +270,15 @@ async function listNotifications(c: Ctx): Promise<Result<NotificationsPage>> {
     left join registration r on r.project_id = n.project_id and r.id = n.registration_id
     left join deal d on d.project_id = n.project_id and d.id = r.deal_id
       and d.deleted_at is null and d.merged_into_id is null
-      and ${dealVisible}
+      and ${visible(dealColumns('d'))}
+    left join deal o on n.open_deal_id is not null and d.id is null
+      and o.project_id = n.project_id and o.id = ${openDealNow('n')} and o.deleted_at is null
+      and ${visible({ owner: sql.ref('o.owner_id'), pipeline: sql.ref('o.pipeline_id') })}
     left join "user" u on u.id = n.actor_user_id
     left join api_key k on k.project_id = n.project_id and k.id = n.actor_api_key_id
     where n.project_id = ${c.get('projectId')}
       and n.user_id = ${recipientOf(c)}
-      and ${aboutOpenDeal(sql.ref('n.registration_id'), permissions.pipelines)}
+      and ${aboutOpenDeal('n', permissions.pipelines)}
       and (${cursor === null}
         or (n.created_at, n.id) < (${cursor?.at ?? null}::timestamptz, ${cursor?.id ?? null}::uuid))
     order by n.created_at desc, n.id desc
@@ -269,7 +302,7 @@ async function unreadCount(c: Ctx): Promise<UnreadCount> {
     .where('project_id', '=', c.get('projectId'))
     .where('user_id', '=', recipientOf(c))
     .where('read_at', 'is', null)
-    .where(aboutOpenDeal(sql.ref('notification.registration_id'), pipelines))
+    .where(aboutOpenDeal('notification', pipelines))
     .executeTakeFirstOrThrow()
   return { count: Number(row.n) }
 }
@@ -300,7 +333,7 @@ async function markRead(c: Ctx): Promise<Result<MarkReadResult>> {
     .where('project_id', '=', c.get('projectId'))
     .where('user_id', '=', recipientOf(c))
     .where('read_at', 'is', null)
-    .where(aboutOpenDeal(sql.ref('notification.registration_id'), pipelines))
+    .where(aboutOpenDeal('notification', pipelines))
   if (ids !== undefined) query = query.where('id', 'in', ids as string[])
   const result = await query.executeTakeFirst()
   return ok({ updated: Number(result.numUpdatedRows) })
