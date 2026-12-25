@@ -1,5 +1,5 @@
 import type { DateFormat, Language, TimeFormat } from '@alpi/shared'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { createFormat, DEFAULT_FORMAT_SETTINGS } from './format.ts'
 
 // Модуль формата (тикет crm-pipedrive-look/04): каждая функция для `dmy`/`us` × `24h`/`12h` ×
@@ -186,10 +186,13 @@ describe('часовой пояс', () => {
     expect(newYork.formatWeekday('2026-12-04', 'long')).toBe('пʼятниця')
   })
 
-  it('без пояса в настройках — пояс браузера, как в экранах до модуля', () => {
-    const format = createFormat(DEFAULT_FORMAT_SETTINGS)
-    const local = new Date(2026, 11, 4, 15, 13)
-    expect(format.formatDateTime(local)).toBe('04.12.2026 15:13')
+  it('часы компьютера в другом поясе показа не меняют', () => {
+    vi.stubEnv('TZ', 'Asia/Tokyo')
+    const kyiv = createFormat({ ...DEFAULT_FORMAT_SETTINGS, timeZone: 'Europe/Kyiv' })
+    expect(kyiv.formatDateTime('2026-12-04T22:30:00Z')).toBe('05.12.2026 00:30')
+    expect(kyiv.toLocalInput('2026-12-04T22:30:00Z')).toBe('2026-12-05T00:30')
+    expect(kyiv.fromLocalInput('2026-12-05T00:30')).toBe('2026-12-04T22:30:00.000Z')
+    vi.unstubAllEnvs()
   })
 })
 
@@ -203,13 +206,12 @@ describe('поле «дата и время» (datetime-local)', () => {
     expect(kyiv.fromLocalInput('2026-07-05T01:30')).toBe('2026-07-04T22:30:00.000Z')
   })
 
-  it('перевод часов: до и после — свой пояс, пропавший час сдвинут, повторный — один из двух', () => {
+  it('перевод часов: до и после — свой пояс, пропавший час сдвинут, повторный — второй', () => {
     // 29.03.2026 в 03:00 часы переводят на 04:00, 25.10.2026 в 04:00 — на 03:00.
     expect(kyiv.fromLocalInput('2026-03-29T02:59')).toBe('2026-03-29T00:59:00.000Z')
     expect(kyiv.fromLocalInput('2026-03-29T04:00')).toBe('2026-03-29T01:00:00.000Z')
-    expect(['02:30', '04:30']).toContain(
-      kyiv.toLocalInput(kyiv.fromLocalInput('2026-03-29T03:30')).slice(11),
-    )
+    expect(kyiv.toLocalInput(kyiv.fromLocalInput('2026-03-29T03:30')).slice(11)).toBe('04:30')
+    expect(kyiv.fromLocalInput('2026-10-25T03:30')).toBe('2026-10-25T01:30:00.000Z')
     for (const local of ['2026-10-25T02:59', '2026-10-25T03:30', '2026-10-25T04:00']) {
       expect(kyiv.toLocalInput(kyiv.fromLocalInput(local))).toBe(local)
     }
@@ -226,7 +228,10 @@ describe('по умолчанию', () => {
   })
 
   it('сравнение строк — по алфавиту языка интерфейса', () => {
-    const collator = createFormat(DEFAULT_FORMAT_SETTINGS).createCollator()
+    const collator = createFormat({
+      ...DEFAULT_FORMAT_SETTINGS,
+      timeZone: 'UTC',
+    }).createCollator()
     expect(['Яна', 'Іван', 'Ганна', 'Євген'].sort(collator.compare)).toEqual([
       'Ганна',
       'Євген',

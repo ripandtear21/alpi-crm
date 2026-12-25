@@ -4,6 +4,9 @@ import { type FormEvent, useId, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { DateInput, useDateProblem } from '../../../components/date-input/date-input.tsx'
 import { projectQueryKey } from '../../../components/project-switcher/current-project.tsx'
+import { useFormat } from '../../../format/format-provider.tsx'
+import { useFieldZoneHint } from '../../../format/zone-mark.tsx'
+import { useFrozen } from '../../../held-data.ts'
 import { Button } from '../../../ui/button.tsx'
 import { Dialog } from '../../../ui/dialog.tsx'
 import { Field } from '../../../ui/field.tsx'
@@ -14,8 +17,8 @@ import { useDateFormat, useErrorText } from './intake-sources-format.ts'
 // «Провести заново вхідні з моменту…» (тикет crm-intake/07 на API тикета 06): только
 // администратору проекта. Кто администратор, экран узнаёт по запросу хода (`GET
 // /v1/inbound/replay`): остальным API отвечает 403, и раздела нет (решено без владельца —
-// подтвердить); другой сбой этого запроса — сообщение в разделе. Момент — дата и время по
-// местному времени, не старше 30 дней; после подтверждения задача уходит в очередь, экран
+// подтвердить); другой сбой этого запроса — сообщение в разделе. Момент — дата и время
+// часами смотрящего, не старше 30 дней; после подтверждения задача уходит в очередь, экран
 // перечитывает её ход, пока не придёт итог: числа или «не завершилось» (задача провалила все
 // попытки, apps/api/src/intake/replay-status.ts).
 
@@ -29,15 +32,6 @@ const DAY_MS = 24 * 60 * 60 * 1000
  * 30 дней; дольше — API ответит 422 REPLAY_TOO_OLD, и экран покажет причину.
  */
 const earliest = () => Date.now() - INBOUND_RETENTION_DAYS * DAY_MS + 60 * 1000
-
-/** Значение поля type="datetime-local" (`YYYY-MM-DDTHH:mm`) по местному времени. */
-function localMinute(time: number): string {
-  const date = new Date(time)
-  const pad = (n: number) => String(n).padStart(2, '0')
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(
-    date.getHours(),
-  )}:${pad(date.getMinutes())}`
-}
 
 /** Порядок счётчиков итога; незнакомые (новые итоги) — после них. */
 const COUNT_ORDER = ['accepted', 'repeats', 'errors', 'unmatched']
@@ -63,6 +57,8 @@ export function InboundReplay({ api, projectId }: { api: IntakeSourcesApi; proje
     onSettled: () => queryClient.invalidateQueries({ queryKey: statusKey }),
   })
   const [since, setSince] = useState('')
+  const format = useFrozen(useFormat(), since !== '')
+  const zoneHint = useFieldZoneHint()
   const [fieldError, setFieldError] = useState<string | null>(null)
   const [confirming, setConfirming] = useState<string | null>(null)
   const [notice, setNotice] = useState<Notice>(null)
@@ -88,7 +84,7 @@ export function InboundReplay({ api, projectId }: { api: IntakeSourcesApi; proje
     setNotice(null)
     const problem = since === '' ? t('replay.required') : dateProblem('datetime-local', since)
     if (problem) return setFieldError(problem)
-    const time = new Date(since).getTime()
+    const time = Date.parse(format.fromLocalInput(since))
     if (time < earliest()) return setFieldError(t('replay.tooOld'))
     if (time > Date.now()) return setFieldError(t('replay.inFuture'))
     setFieldError(null)
@@ -111,11 +107,15 @@ export function InboundReplay({ api, projectId }: { api: IntakeSourcesApi; proje
       <h2 id={titleId}>{t('replay.title')}</h2>
       <p className="directory__hint">{t('replay.hint')}</p>
       <form className="intake-sources__filters" onSubmit={submit} noValidate>
-        <Field label={t('replay.since')} error={fieldError ?? undefined}>
+        <Field
+          label={t('replay.since')}
+          hint={zoneHint(format.settings.timeZone, since)}
+          error={fieldError ?? undefined}
+        >
           <DateInput
             type="datetime-local"
-            min={localMinute(earliest())}
-            max={localMinute(Date.now())}
+            min={format.toLocalInput(earliest())}
+            max={format.toLocalInput(Date.now())}
             value={since}
             onValue={(value) => {
               setSince(value)
@@ -133,7 +133,8 @@ export function InboundReplay({ api, projectId }: { api: IntakeSourcesApi; proje
         <Dialog
           open
           onClose={() => setConfirming(null)}
-          title={t('replay.confirm.title', { date: date(confirming) })}
+          // Часами поля: подтверждают то, что ввели.
+          title={t('replay.confirm.title', { date: format.formatDateTime(confirming) })}
           footer={
             <>
               <Button variant="quiet" onClick={() => setConfirming(null)}>

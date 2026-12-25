@@ -1,10 +1,12 @@
 import {
   can,
+  dayStart,
   EVENT_TYPE_TITLES,
   type EventType,
   MAX_WEBHOOK_DESCRIPTION_LENGTH,
   MAX_WEBHOOK_URL_LENGTH,
   type RolePermissions,
+  todayIn,
   WEBHOOK_DELIVERY_STATES,
   WEBHOOK_RETENTION_DAYS,
   type WebhookDeliveryState,
@@ -23,7 +25,9 @@ import {
   useCurrentProject,
 } from '../../../components/project-switcher/current-project.tsx'
 import { StaleNotice } from '../../../components/stale-notice/stale-notice.tsx'
-import { useFormat } from '../../../format/format-provider.tsx'
+import { useFormat, useZones } from '../../../format/format-provider.tsx'
+import { useFieldZoneHint } from '../../../format/zone-mark.tsx'
+import { useFrozen } from '../../../held-data.ts'
 import { NoAccess } from '../../../layout/no-access.tsx'
 import { loadFailed, useOfflineText } from '../../../offline.ts'
 import { Badge } from '../../../ui/badge.tsx'
@@ -62,13 +66,6 @@ const PENDING_REFRESH_MS = 5000
 
 const DAY_MS = 24 * 60 * 60 * 1000
 
-/** Дата `YYYY-MM-DD` по местному времени — значение поля type="date". */
-function localDay(time: number): string {
-  const date = new Date(time)
-  const pad = (n: number) => String(n).padStart(2, '0')
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
-}
-
 /**
  * Самое раннее время, с которого API позволит «наздогнати події» (тикет 09): не раньше создания
  * вебхука и не старше срока хранения событий. shortcut: минута запаса на дорогу запроса до API
@@ -82,12 +79,13 @@ function catchUpBound(endpoint: WebhookEndpointListItem): number {
 }
 
 /**
- * Начало выбранного дня по местному времени; в первый доступный день — сама граница: день
+ * Начало выбранного дня в поясе смотрящего `zone`; в первый доступный день — сама граница: день
  * создания вебхука начинается раньше него, а API такую дату отклонил бы (422).
  */
-function catchUpSince(day: string, bound: number): string {
-  const start = new Date(`${day}T00:00:00`).getTime()
-  return new Date(day === localDay(bound) ? Math.max(start, bound) : start).toISOString()
+function catchUpSince(day: string, bound: number, zone: string): string {
+  const start = dayStart(day, zone).getTime()
+  const first = day === todayIn(zone, new Date(bound))
+  return new Date(first ? Math.max(start, bound) : start).toISOString()
 }
 
 type Language = 'uk' | 'ru'
@@ -712,6 +710,11 @@ function DeliveryLog({
   const [type, setType] = useState<EventType | ''>('')
   const [since, setSince] = useState('')
   const [catchUpDay, setCatchUpDay] = useState('')
+  // День в полях — смотрящего, как и время доставок в журнале (тикет crm-build/35).
+  const { viewer } = useZones()
+  const sinceZone = useFrozen(viewer, since !== '')
+  const catchUpZone = useFrozen(viewer, catchUpDay !== '')
+  const zoneHint = useFieldZoneHint()
   const [confirmCatchUp, setConfirmCatchUp] = useState(false)
   const dateProblem = useDateProblem()
   // Недописанный день или описка в годе: текст у поля после нажатия его кнопки.
@@ -778,7 +781,7 @@ function DeliveryLog({
   const runCatchUp = () => {
     setConfirmCatchUp(false)
     void runRetry(
-      () => api.catchUp(projectId, endpoint.id, catchUpSince(catchUpDay, bound)),
+      () => api.catchUp(projectId, endpoint.id, catchUpSince(catchUpDay, bound, catchUpZone)),
       (n) => t('log.catchUpQueued', { n }),
     )
   }
@@ -818,15 +821,19 @@ function DeliveryLog({
       </div>
       {canEdit && (
         <div className="webhooks__filters">
-          <Field label={t('log.since')} error={dayErrorOf('since')}>
+          <Field
+            label={t('log.since')}
+            hint={zoneHint(sinceZone, since)}
+            error={dayErrorOf('since')}
+          >
             <DateInput size="sm" type="date" value={since} onValue={changeDay(setSince)} />
           </Field>
           <Button
             size="sm"
             disabled={disabled || since === '' || retry.isPending}
             onClick={withDay('since', since, () => {
-              // Дата без времени — с начала этого дня по местному времени.
-              const from = new Date(`${since}T00:00:00`).toISOString()
+              // Дата без времени — с начала этого дня.
+              const from = dayStart(since, sinceZone).toISOString()
               void runRetry(
                 () => api.retryFailed(projectId, endpoint.id, from),
                 (n) => t('log.retryFailedQueued', { n }),
@@ -839,13 +846,17 @@ function DeliveryLog({
       )}
       {canEdit && (
         <div className="webhooks__filters">
-          <Field label={t('log.catchUpSince')} error={dayErrorOf('catchUp')}>
+          <Field
+            label={t('log.catchUpSince')}
+            hint={zoneHint(catchUpZone, catchUpDay)}
+            error={dayErrorOf('catchUp')}
+          >
             <DateInput
               size="sm"
               type="date"
               aria-describedby={catchUpHintId}
-              min={localDay(bound)}
-              max={localDay(Date.now())}
+              min={todayIn(catchUpZone, new Date(bound))}
+              max={todayIn(catchUpZone)}
               value={catchUpDay}
               onValue={changeDay(setCatchUpDay)}
             />

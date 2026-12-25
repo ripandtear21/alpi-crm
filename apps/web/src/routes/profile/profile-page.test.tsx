@@ -5,8 +5,10 @@ import { I18nextProvider } from 'react-i18next'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { axeViolations } from '../../components/filter-menu/axe.ts'
 import { fakeProjectsApi } from '../../components/project-switcher/fake-projects-api.ts'
+import { fakeComputerZone } from '../../format/fake-computer-zone.ts'
 import { fakePreferencesApi } from '../../format/fake-preferences-api.ts'
 import type { PreferencesApi } from '../../format/preferences-api.ts'
+import { browserZone } from '../../format/zones.ts'
 import { createI18n, LANGUAGE_STORAGE_KEY } from '../../i18n/index.ts'
 import {
   type NotificationsApi,
@@ -308,6 +310,93 @@ describe('окно следующей задачи на странице лич�
     const alert = await screen.findByRole('alert')
     expect(alert.closest('section')).toBe(show().closest('section'))
     expect(show().checked).toBe(false)
+  })
+})
+
+describe('часовой пояс на странице личных настроек (тикет crm-build/35)', () => {
+  const ZONE = 'Часовий пояс'
+  // Ни проектом, ни сервером пояс компьютера здесь не решает: вопроса о нём нет — уже отвечали.
+  const person = (timeZone: string | null = null) =>
+    fakePreferencesApi({ timeZone, timeZoneOffered: browserZone() })
+
+  it('по умолчанию — как в проекте; свой уходит на сервер и сбрасывается обратно', async () => {
+    const user = userEvent.setup()
+    const api = person()
+    await renderProfile(api)
+    await waitFor(() => expect(select(ZONE).disabled).toBe(false))
+    expect(select(ZONE).value).toBe('')
+    expect(select(ZONE).selectedOptions[0]?.textContent).toMatch(
+      /^Як у проєкті: Europe\/Kyiv \(GMT\+[23]\)$/,
+    )
+    expect(await axeViolations(screen.getByRole('main'))).toEqual([])
+
+    await user.selectOptions(select(ZONE), 'Asia/Tokyo')
+    await waitFor(() => expect(api.saved.timeZone).toBe('Asia/Tokyo'))
+    await waitFor(() => expect(select(ZONE).disabled).toBe(false))
+    expect(select(ZONE).value).toBe('Asia/Tokyo')
+    // Выбрали сами — предлагать пояс компьютера незачем.
+    expect(api.updates).toEqual([{ timeZone: 'Asia/Tokyo', timeZoneOffered: browserZone() }])
+
+    await user.selectOptions(select(ZONE), '')
+    await waitFor(() => expect(api.saved.timeZone).toBeNull())
+    await waitFor(() => expect(select(ZONE).value).toBe(''))
+  })
+
+  it('в списке — пояса по областям нынешними именами, каждый один раз; пояс компьютера — первым', async () => {
+    await renderProfile(person('Europe/Madrid'))
+    await waitFor(() => expect(select(ZONE).value).toBe('Europe/Madrid'))
+    const zones = [...select(ZONE).options].map((option) => option.value)
+    expect(new Set(zones).size).toBe(zones.length)
+    expect(zones[1]).toBe(browserZone())
+    expect(zones).toContain('Europe/Kyiv')
+    expect(zones).not.toContain('Europe/Kiev')
+    expect(select(ZONE).querySelector('optgroup[label="America"]')).toBeTruthy()
+  })
+
+  it('пояс компьютера серверу незнаком — выбранный пояс всё равно сохранён', async () => {
+    const user = userEvent.setup()
+    const api = person()
+    await renderProfile({
+      get: api.get,
+      update: (change, projectId) =>
+        change.timeZoneOffered === undefined
+          ? api.update(change, projectId)
+          : Promise.reject(new Error('400')),
+    })
+    await waitFor(() => expect(select(ZONE).disabled).toBe(false))
+    await user.selectOptions(select(ZONE), 'Asia/Tokyo')
+    await waitFor(() => expect(select(ZONE).disabled).toBe(false))
+    expect(select(ZONE).value).toBe('Asia/Tokyo')
+    expect(api.updates).toEqual([{ timeZone: 'Asia/Tokyo' }])
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it('пояс компьютера не распознан — в списке его нет, выбранный сохраняется без него', async () => {
+    const user = userEvent.setup()
+    fakeComputerZone('EET')
+    const api = fakePreferencesApi()
+    await renderProfile(api)
+    await waitFor(() => expect(select(ZONE).disabled).toBe(false))
+    expect(select(ZONE).querySelector('optgroup[label="Цей комп’ютер"]')).toBeNull()
+    await user.selectOptions(select(ZONE), 'Asia/Tokyo')
+    await waitFor(() => expect(api.updates).toEqual([{ timeZone: 'Asia/Tokyo' }]))
+  })
+
+  it('сохранён пояс, которого браузер не знает, — в списке он под своим именем', async () => {
+    await renderProfile(person('Antarctica/New_Base'))
+    await waitFor(() => expect(select(ZONE).value).toBe('Antarctica/New_Base'))
+    expect(select(ZONE).selectedOptions[0]?.textContent).toBe('Antarctica/New Base')
+  })
+
+  it('сервер отказал — своё сообщение; в списке снова прежний пояс', async () => {
+    const user = userEvent.setup()
+    await renderProfile({ get: person().get, update: () => Promise.reject(new Error('400')) })
+    await waitFor(() => expect(select(ZONE).disabled).toBe(false))
+    await user.selectOptions(select(ZONE), 'Asia/Tokyo')
+    expect((await screen.findByRole('alert')).textContent).toBe(
+      'Не вдалося зберегти часовий пояс. Час показуємо, як і раніше.',
+    )
+    expect(select(ZONE).value).toBe('')
   })
 })
 

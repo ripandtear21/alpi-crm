@@ -5,7 +5,9 @@ import { useTranslation } from 'react-i18next'
 import { projectQueryKey, useProjectCode } from '../components/project-switcher/current-project.tsx'
 import { projectHeaders } from '../components/project-switcher/projects-api.ts'
 import { TaskDialog } from '../components/task-form/task-dialog.tsx'
-import { useFormat } from '../format/format-provider.tsx'
+import { useFormat, useZones } from '../format/format-provider.tsx'
+import { TaskZoneMark } from '../format/zone-mark.tsx'
+import { startForViewer } from '../format/zones.ts'
 import { Select } from '../ui/field.tsx'
 import { usePopupInViewport } from '../ui/menu.tsx'
 import './notifications-bell.css'
@@ -163,12 +165,26 @@ export const notificationsQueryKey = (projectId: string) =>
 
 const HOURS = Array.from({ length: 24 }, (_, hour) => hour)
 
+type BellTask = NonNullable<NotificationItem['task']>
+
 /** Дата задачи YYYY-MM-DD как ДД.ММ.РРРР и время, если оно есть; без даты — null. */
-function taskStart(task: NonNullable<NotificationItem['task']>): string | null {
+function taskStart(task: Pick<BellTask, 'startDate' | 'startTime'>): string | null {
   if (task.startDate === null) return null
   const [year, month, day] = task.startDate.split('-')
   const date = `${day}.${month}.${year}`
   return task.startTime ? `${date} ${task.startTime}` : date
+}
+
+/** Когда задача — часами смотрящего (тикет crm-build/35), с подписью его пояса. */
+function TaskStart({ task }: { task: BellTask }) {
+  const { t } = useTranslation('layout')
+  const seen = startForViewer(task, useZones())
+  return (
+    <>
+      {taskStart(seen) ?? t('notifications.undated')}
+      <TaskZoneMark task={seen} />
+    </>
+  )
 }
 
 /** Колокольчик текущего проекта; `currentUserId` нужен окну задачи. */
@@ -429,7 +445,7 @@ export function NotificationsBell({
                       className="notifications__task"
                       onClick={() => openTask(item)}
                     >
-                      {item.task.subject} · {taskStart(item.task) ?? t('notifications.undated')}
+                      {item.task.subject} · <TaskStart task={item.task} />
                     </button>
                   ) : (
                     item.count === 1 &&

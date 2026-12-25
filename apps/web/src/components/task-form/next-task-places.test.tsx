@@ -165,7 +165,7 @@ const PROMPT = { name: 'Запланувати наступну задачу' }
 beforeEach(() => {
   window.localStorage.clear()
   vi.useFakeTimers({ toFake: ['Date'] })
-  vi.setSystemTime(new Date(`${TODAY}T10:00:00`))
+  vi.setSystemTime(new Date(`${TODAY}T10:00:00Z`))
 })
 
 afterEach(() => {

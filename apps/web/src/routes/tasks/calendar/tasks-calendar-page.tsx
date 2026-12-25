@@ -1,4 +1,4 @@
-import { can } from '@alpi/shared'
+import { can, dayStart, todayIn } from '@alpi/shared'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { type CSSProperties, useLayoutEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -23,14 +23,16 @@ import {
 } from '../../../components/task-calendar/task-move.ts'
 import { UndatedTasks } from '../../../components/task-calendar/undated-tasks.tsx'
 import { TaskDialog } from '../../../components/task-form/task-dialog.tsx'
-import { addMonths, todayIso } from '../../../components/task-form/task-draft.ts'
+import { addMonths } from '../../../components/task-form/task-draft.ts'
 import { useTaskErrorText } from '../../../components/task-form/task-errors.ts'
 import type { TaskDefaults } from '../../../components/task-form/task-form.tsx'
 import type { TaskChange } from '../../../components/task-form/tasks-api.ts'
 import { tasksQueryKey, useTasksApi } from '../../../components/task-form/tasks-api-context.tsx'
 import { TaskTypeChips } from '../../../components/task-type-chips/task-type-chips.tsx'
 import { useTaskTypeChoice } from '../../../components/task-type-chips/task-type-choice.ts'
-import { useFormat } from '../../../format/format-provider.tsx'
+import { useFormat, useZones } from '../../../format/format-provider.tsx'
+import { ZoneMark } from '../../../format/zone-mark.tsx'
+import { toProject, toViewer } from '../../../format/zones.ts'
 import { MOBILE_MEDIA_QUERY, useMediaQuery } from '../../../layout/use-media-query.ts'
 import { Button } from '../../../ui/button.tsx'
 import { cx } from '../../../ui/cx.ts'
@@ -55,8 +57,8 @@ import './tasks-calendar-page.css'
 //   ответственный в охвате записи (`GET /v1/tasks/owners?for=write` — тот же taskOwnerAllowed,
 //   что проверяет API). Решает всё равно сервер: отказ показывается сообщением.
 // - Клик по пустому месту — TaskDialog с этим днём и временем (при праве «створювати»).
-// - shortcut: «Сьогодні» — по часам браузера (todayIso, как в форме и «Фокусе»): часового пояса
-//   проекта у клиента нет; переделать, когда API отдаст пояс проекта или «сегодня».
+// - «Сьогодні», дни и часы сетки — смотрящего (тикет crm-build/35): задачи переводятся из часов проекта
+//   при показе, а перенос — обратно при отправке. Часы другие — у периода подпись пояса.
 
 /** Вид календаря. */
 export type CalendarView = 'day' | 'week' | 'month'
@@ -68,7 +70,7 @@ export interface TasksCalendarPageProps {
   projectCode: string
   /** Вошедший пользователь: фильтр «Відповідальний» по умолчанию и ответственный новой задачи. */
   userId: string
-  /** «Сегодня», YYYY-MM-DD; по умолчанию — по часам браузера. Тесты задают свою дату. */
+  /** «Сегодня», YYYY-MM-DD; по умолчанию — день смотрящего. Тесты задают свою дату. */
   today?: string
 }
 
@@ -150,8 +152,8 @@ function newTaskDefaults(date: string, time: string | null, ownerId: string): Ta
     ownerId,
     startDate: date,
     startTime: time,
-    endDate: change.endDate ?? date,
-    endTime: change.endTime ?? null,
+    endDate: change.endDate,
+    endTime: change.endTime,
   }
 }
 
@@ -160,10 +162,12 @@ export function TasksCalendarPage({
   projectId,
   projectCode,
   userId,
-  today = todayIso(),
+  today: fixedToday,
 }: TasksCalendarPageProps) {
   const { t } = useTranslation('calendar')
   const format = useFormat()
+  const zones = useZones()
+  const today = fixedToday ?? todayIn(zones.viewer)
   const { t: tt } = useTranslation('tasks')
   const tasksApi = useTasksApi()
   const queryClient = useQueryClient()
@@ -230,7 +234,7 @@ export function TasksCalendarPage({
     queryFn: () => tasksApi.owners(projectId),
   })
 
-  const tasks = list.data?.tasks ?? []
+  const tasks = (list.data?.tasks ?? []).map((task) => toViewer(task, zones))
   const undated = undatedList.data?.tasks ?? []
   const allTasks = [...tasks, ...undated]
   const loading = list.isPending || list.isPlaceholderData
@@ -261,12 +265,12 @@ export function TasksCalendarPage({
     const task = allTasks.find((row) => row.id === taskId)
     if (!task || !canWrite(task)) return
     const change = taskMove(task, target)
-    const same = (Object.keys(change) as (keyof TaskChange)[]).every(
-      (key) => change[key] === task[key as keyof typeof task],
+    const same = (Object.keys(change) as (keyof typeof change)[]).every(
+      (key) => change[key] === task[key],
     )
     if (same) return
     setNotice(null)
-    move.mutate({ taskId, change })
+    move.mutate({ taskId, change: toProject(change, zones) })
   }
 
   const actions: DayColumnActions = {
@@ -392,6 +396,7 @@ export function TasksCalendarPage({
               <h2 className="tasks-calendar__title" aria-live="polite">
                 {upperFirst(title)}
               </h2>
+              <ZoneMark whose="viewer" at={dayStart(anchor, zones.viewer)} />
             </div>
           }
         />

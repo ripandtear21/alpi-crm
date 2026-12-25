@@ -1,15 +1,16 @@
-import { can, type RolePermissions } from '@alpi/shared'
+import { can, type RolePermissions, todayIn, wallClockIn } from '@alpi/shared'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useId, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { useFormat } from '../../format/format-provider.tsx'
+import { useFormat, useZones } from '../../format/format-provider.tsx'
+import { TaskZoneMark } from '../../format/zone-mark.tsx'
+import { toViewer, type Zones } from '../../format/zones.ts'
 import { TaskTypeIcon } from '../../routes/settings/task-types-page.tsx'
 import { Button } from '../../ui/button.tsx'
 import { cx } from '../../ui/cx.ts'
 import { Menu } from '../../ui/menu.tsx'
 import { useCreateWindow } from '../create-window/create-window.tsx'
 import { TaskDialog } from '../task-form/task-dialog.tsx'
-import { todayIso } from '../task-form/task-draft.ts'
 import { useTaskErrorText } from '../task-form/task-errors.ts'
 import type { Task, TaskOwner, TaskTypeSummary } from '../task-form/tasks-api.ts'
 import { tasksQueryKey, useTasksApi } from '../task-form/tasks-api-context.tsx'
@@ -62,28 +63,29 @@ export const PINNED_HIDDEN_KEY = 'alpi.focus.pinnedHidden'
 
 type Due = 'overdue' | 'today' | 'future' | 'undated'
 
-const pad = (value: number) => String(value).padStart(2, '0')
-
 /**
  * Срок задачи: просрочена — конец прошёл (конец — дата и время конца, нет времени конца — время
  * начала; задача на день — со следующего дня после даты конца), как фильтр `overdue` API
- * (apps/api/src/tasks/list.ts); без даты — не просрочена никогда; сегодня — уже началась и не просрочена; иначе — будущая.
- * shortcut: «сейчас» — по часам браузера, а не в часовом поясе проекта (клиент его не знает);
- * переделать, когда API отдаст часовой пояс проекта или срок задачи.
+ * (apps/api/src/tasks/list.ts); без даты — не просрочена никогда; сегодня — уже началась и не
+ * просрочена; иначе — будущая. Как у сервера, время сравнивается часами проекта, а день — день
+ * смотрящего (тикет crm-build/35); часы компьютера ничего не решают. `task` — как пришла из API.
  */
 export function taskDue(
   task: Pick<Task, 'startDate' | 'endDate' | 'startTime' | 'endTime'>,
+  zones: Zones,
   now = new Date(),
 ): Due {
   if (task.startDate === null || task.endDate === null) return 'undated'
-  const today = todayIso(now)
+  const today = todayIn(zones.viewer, now)
   const end = task.endTime ?? task.startTime
+  const clock = wallClockIn(zones.project, now)
   const overdue =
     end === null
       ? task.endDate < today
-      : `${task.endDate}T${end}` < `${today}T${pad(now.getHours())}:${pad(now.getMinutes())}`
+      : `${task.endDate}T${end}:00` < `${clock.date}T${clock.time}`
   if (overdue) return 'overdue'
-  return task.startDate <= today ? 'today' : 'future'
+  const { startDate } = toViewer(task, zones)
+  return startDate !== null && startDate <= today ? 'today' : 'future'
 }
 
 /** Охват записи задач без состава команд: «команда» — как «все», лишнее отклонит сервер. */
@@ -381,12 +383,14 @@ function FocusItem({
     mutationFn: () => api.deleteTask(projectId, task.id),
     onSuccess: onDeleted,
   })
-  const due = taskDue(task)
+  const zones = useZones()
+  const due = taskDue(task, zones)
+  const seen = toViewer(task, zones)
   const when =
-    task.startDate === null
+    seen.startDate === null
       ? t('focus.undated')
-      : `${format.formatDate(task.startDate)} ${
-          task.startTime === null ? t('focus.allDay') : format.formatTime(task.startTime)
+      : `${format.formatDate(seen.startDate)} ${
+          seen.startTime === null ? t('focus.allDay') : format.formatTime(seen.startTime)
         }`
   const error = complete.isError
     ? taskErrorText(complete.error)
@@ -418,6 +422,7 @@ function FocusItem({
         <p className="focus__meta">
           <span className={cx('focus__when', `focus__when--${due}`)} data-due={due}>
             {when}
+            <TaskZoneMark task={seen} />
           </span>
           {owner && <span>{owner.name}</span>}
         </p>

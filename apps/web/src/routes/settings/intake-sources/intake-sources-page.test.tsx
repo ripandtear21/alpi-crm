@@ -1,4 +1,4 @@
-import { fullPermissions, type RolePermissions } from '@alpi/shared'
+import { fullPermissions, instantOf, type RolePermissions, wallClockIn } from '@alpi/shared'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createMemoryHistory, RouterProvider } from '@tanstack/react-router'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
@@ -6,9 +6,13 @@ import { I18nextProvider } from 'react-i18next'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { typePart, typeWhole } from '../../../components/date-input/type-date.ts'
 import { fakeProjectsApi } from '../../../components/project-switcher/fake-projects-api.ts'
+import { fakePreferencesApi } from '../../../format/fake-preferences-api.ts'
+import type { PreferencesApi } from '../../../format/preferences-api.ts'
 import { createI18n, type Language } from '../../../i18n/index.ts'
 import { resources } from '../../../i18n/resources.ts'
 import { createAppRouter } from '../../../router.tsx'
+import { zoneFromOtherTab } from '../../../test/other-tab.ts'
+import { projectClock } from '../../../test/project-clock.ts'
 import { fakeAuthApi } from '../../auth/fake-auth-api.ts'
 import { fakeFieldsApi } from '../fields/fake-fields-api.ts'
 import { RolesApiError } from '../roles-api.ts'
@@ -28,7 +32,13 @@ async function renderAt(
     language = 'uk',
     permissions = fullPermissions(),
     api = fakeIntakeSourcesApi({ permissions }),
-  }: { language?: Language; permissions?: RolePermissions; api?: FakeIntakeSourcesApi } = {},
+    preferences,
+  }: {
+    language?: Language
+    permissions?: RolePermissions
+    api?: FakeIntakeSourcesApi
+    preferences?: PreferencesApi
+  } = {},
 ) {
   const queryClient = new QueryClient()
   lastQueryClient = queryClient
@@ -38,6 +48,7 @@ async function renderAt(
     projects: fakeProjectsApi(),
     fields: fakeFieldsApi({ permissions }),
     intakeSources: api,
+    ...(preferences ? { preferences } : {}),
     queryClient,
   })
   render(
@@ -71,15 +82,6 @@ function stubClipboard() {
     configurable: true,
   })
   return spy
-}
-
-/** Значение поля type="datetime-local" по местному времени. */
-function localMinute(time: number): string {
-  const date = new Date(time)
-  const pad = (n: number) => String(n).padStart(2, '0')
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(
-    date.getHours(),
-  )}:${pad(date.getMinutes())}`
 }
 
 const DAY = 24 * 60 * 60 * 1000
@@ -773,7 +775,7 @@ describe('экран источников: провести заново', () =>
     )
     expect(await within(section).findByText('Вкажіть дату й час.')).toBeTruthy()
     fireEvent.change(within(section).getByLabelText('З моменту'), {
-      target: { value: localMinute(Date.now() - 31 * DAY) },
+      target: { value: projectClock.toLocalInput(Date.now() - 31 * DAY) },
     })
     fireEvent.click(
       within(section).getByRole('button', { name: 'Провести заново вхідні з моменту…' }),
@@ -797,7 +799,7 @@ describe('экран источников: провести заново', () =>
     typePart(input)
     submit()
     expect(await within(section).findByText('Введіть дату й час повністю.')).toBeTruthy()
-    const moment = localMinute(Date.now() - DAY)
+    const moment = projectClock.toLocalInput(Date.now() - DAY)
     for (const year of ['20265', '0026']) {
       typeWhole(input, `${year}${moment.slice(4)}`)
       expect(within(section).queryByRole('alert')).toBeNull()
@@ -812,11 +814,37 @@ describe('экран источников: провести заново', () =>
     expect(await screen.findByRole('dialog', { name: /^Провести заново вхідні з / })).toBeTruthy()
   })
 
+  // Тикет crm-build/35: поле стоит на экране постоянно, а не открывается окном.
+  it('момент — своими часами; пояс сменили в другой вкладке — введённый момент прежний', async () => {
+    const mine = 'America/New_York'
+    const preferences = fakePreferencesApi({ timeZone: mine })
+    const api = await renderAt('/settings/intake-sources', { preferences })
+    const section = await region()
+    const { date } = wallClockIn(mine, new Date(Date.now() - 2 * DAY))
+    fireEvent.change(within(section).getByLabelText('З моменту'), {
+      target: { value: `${date}T09:15` },
+    })
+    expect(within(section).queryByText(/^Часовий пояс цього поля/)).toBeNull()
+    await zoneFromOtherTab(preferences, 'user-1', 'Asia/Tokyo')
+    // На экране уже другой пояс — у поля сказано, чьими часами введено.
+    expect(within(section).getByText(/^Часовий пояс цього поля: America\/New York/)).toBeTruthy()
+    fireEvent.click(
+      within(section).getByRole('button', { name: 'Провести заново вхідні з моменту…' }),
+    )
+    // Подтверждают то же время, что введено.
+    const confirm = await screen.findByRole('dialog', { name: /^Провести заново вхідні з .*09:15/ })
+    fireEvent.click(within(confirm).getByRole('button', { name: 'Провести заново' }))
+    await waitFor(() => expect(api.calls.some((c) => c.method === 'replay')).toBe(true))
+    expect(api.calls.find((c) => c.method === 'replay')?.input).toBe(
+      instantOf({ date, time: '09:15' }, mine).toISOString(),
+    )
+  })
+
   it('подтверждение с пояснением, ход, затем итог', async () => {
     const api = fakeIntakeSourcesApi({ replayRunningPolls: 1 })
     await renderAt('/settings/intake-sources', { api })
     const section = await region()
-    const since = localMinute(Date.now() - 2 * DAY)
+    const since = projectClock.toLocalInput(Date.now() - 2 * DAY)
     fireEvent.change(within(section).getByLabelText('З моменту'), { target: { value: since } })
     fireEvent.click(
       within(section).getByRole('button', { name: 'Провести заново вхідні з моменту…' }),
@@ -830,7 +858,7 @@ describe('экран источников: провести заново', () =>
     expect(api.calls.filter((c) => c.method === 'replay')).toEqual([
       {
         method: 'replay',
-        input: new Date(since).toISOString(),
+        input: projectClock.fromLocalInput(since),
       },
     ])
     // Ход перечитывается сам, пока не придёт итог.
@@ -852,7 +880,7 @@ describe('экран источников: провести заново — с�
     await renderAt('/settings/intake-sources', { api })
     const section = await region()
     fireEvent.change(within(section).getByLabelText('З моменту'), {
-      target: { value: localMinute(Date.now() - DAY) },
+      target: { value: projectClock.toLocalInput(Date.now() - DAY) },
     })
     fireEvent.click(
       within(section).getByRole('button', { name: 'Провести заново вхідні з моменту…' }),

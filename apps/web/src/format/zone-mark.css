@@ -1,0 +1,9 @@
+/* Подпись пояса рядом со временем (тикет crm-build/35): мельче и тише самого времени. */
+.zone-mark {
+  color: var(--ink-3);
+  font-size: var(--fs-meta);
+  font-weight: 400;
+  text-decoration: none;
+  white-space: nowrap;
+  cursor: help;
+}

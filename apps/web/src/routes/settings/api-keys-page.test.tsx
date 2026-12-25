@@ -3,13 +3,17 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createMemoryHistory, RouterProvider } from '@tanstack/react-router'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { I18nextProvider } from 'react-i18next'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { CustomFieldsApiProvider } from '../../components/custom-fields/custom-fields-api.tsx'
 import { fakeCustomFieldsApi } from '../../components/custom-fields/fake-custom-fields-api.ts'
 import { typePart, typeWhole } from '../../components/date-input/type-date.ts'
 import { fakeProjectsApi } from '../../components/project-switcher/fake-projects-api.ts'
+import { fakePreferencesApi } from '../../format/fake-preferences-api.ts'
+import type { PreferencesApi } from '../../format/preferences-api.ts'
 import { createI18n, type Language } from '../../i18n/index.ts'
 import { createAppRouter } from '../../router.tsx'
+import { zoneFromOtherTab } from '../../test/other-tab.ts'
+import { projectClock } from '../../test/project-clock.ts'
 import { fakeAuthApi } from '../auth/fake-auth-api.ts'
 import { type FakeApiKeysApi, fakeApiKeysApi } from './fake-api-keys-api.ts'
 import { fakeFieldsApi } from './fields/fake-fields-api.ts'
@@ -32,11 +36,13 @@ async function renderAt(
     history = fakeHistoryApi(),
     api = fakeApiKeysApi({ history }),
     fields = [],
+    preferences,
   }: {
     language?: Language
     api?: FakeApiKeysApi
     history?: FakeHistoryApi
     fields?: FieldDefinitionSummary[]
+    preferences?: PreferencesApi
   } = {},
 ) {
   const queryClient = new QueryClient()
@@ -46,6 +52,7 @@ async function renderAt(
     projects: fakeProjectsApi(),
     apiKeys: api,
     fields: fakeFieldsApi(),
+    ...(preferences ? { preferences } : {}),
     queryClient,
   })
   render(
@@ -174,7 +181,7 @@ describe('экран ключей API', () => {
     submit()
     await screen.findByRole('dialog', { name: 'Секрет ключа «Make»' })
     expect(create.mock.calls.map((call) => call[1])).toMatchObject([
-      { name: 'Make', expiresAt: new Date('2027-12-23T23:59:59').toISOString() },
+      { name: 'Make', expiresAt: '2027-12-23T21:59:59.000Z' },
     ])
   })
 
@@ -312,12 +319,9 @@ function keyReport(): UndoReportItem[] {
   ]
 }
 
-/** Значение поля `datetime-local` по местному времени. */
-function localInput(ms: number): string {
-  const d = new Date(ms)
-  const two = (n: number) => String(n).padStart(2, '0')
-  return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}T${two(d.getHours())}:${two(d.getMinutes())}`
-}
+/** Поля периода — часами проекта (тикет crm-build/35). */
+const { toLocalInput, fromLocalInput } = projectClock
+const momentOf = (value: string) => Date.parse(fromLocalInput(value))
 
 async function openPeriod(name = 'Скасувати зміни за період…') {
   const card = await screen.findByRole('article', { name: 'n8n' })
@@ -326,6 +330,88 @@ async function openPeriod(name = 'Скасувати зміни за періо�
 }
 
 describe('откат изменений ключа за период (тикет crm-history/09)', () => {
+  // Тикет crm-build/35: окно отката — часами проекта, срок ключа — своими.
+  describe('у человека с личным поясом', () => {
+    const zoneKey = 'alpi.time-zone.user-1'
+    beforeEach(() => window.localStorage.setItem(zoneKey, 'America/New_York'))
+    afterEach(() => window.localStorage.removeItem(zoneKey))
+
+    it('период — часами проекта с подписью: уходит тот же последний час, а не сдвинутый', async () => {
+      const api = await renderAt('/settings/api-keys')
+      const period = await openPeriod()
+      const from = within(period).getByLabelText('З') as HTMLInputElement
+      const to = within(period).getByLabelText('По') as HTMLInputElement
+      expect(within(period).getAllByText(/^Часовий пояс проєкту: Europe\/Kyiv/)).toHaveLength(2)
+      const shown = { from: fromLocalInput(from.value), to: fromLocalInput(to.value) }
+
+      fireEvent.click(within(period).getByRole('button', { name: 'Переглянути' }))
+      await screen.findByRole('dialog', { name: /^Зміни ключа «n8n»/ })
+      // Показано и отправлено одно и то же, и это последний час.
+      expect(api.calls).toEqual([{ method: 'undoPreview', keyId: api.keys[0]?.id, period: shown }])
+      expect(Math.abs(Date.parse(shown.to) - Date.now())).toBeLessThan(2 * MINUTE)
+      expect(Math.abs(Date.parse(shown.from) - (Date.now() - 60 * MINUTE))).toBeLessThan(2 * MINUTE)
+    })
+
+    it('чей пояс у поля периода — по его дате: летом сдвиг другой', async () => {
+      await renderAt('/settings/api-keys')
+      const period = await openPeriod()
+      const hints = () =>
+        within(period)
+          .getAllByText(/^Часовий пояс проєкту/)
+          .map((hint) => hint.textContent)
+      typeWhole(within(period).getByLabelText('З'), '2026-07-10T12:00')
+      typeWhole(within(period).getByLabelText('По'), '2026-12-10T12:00')
+      expect(hints()).toEqual([
+        'Часовий пояс проєкту: Europe/Kyiv (GMT+3)',
+        'Часовий пояс проєкту: Europe/Kyiv (GMT+2)',
+      ])
+      typePart(within(period).getByLabelText('З'))
+      expect(hints()).toHaveLength(2)
+    })
+
+    it('предпросмотр: у времени задачи — сдвиг на её дату из соседней строки', async () => {
+      const row = (field: string, from: string, to: string): UndoPreviewField => ({
+        ...(keyReport()[1] as UndoReportItem),
+        entityType: 'task',
+        title: 'Дзвінок',
+        field,
+        change: { from, to },
+      })
+      const history = fakeHistoryApi([], keyReport())
+      history.changes = {
+        total: 2,
+        rows: [row('startDate', '2026-07-01', '2026-12-10'), row('startTime', '10:00', '11:00')],
+      }
+      await renderAt('/settings/api-keys', { history })
+      const period = await openPeriod()
+      fireEvent.click(within(period).getByRole('button', { name: 'Переглянути' }))
+      expect(await screen.findByText(/було: 10:00 GMT\+3, стане: 11:00 GMT\+2/)).toBeTruthy()
+      expect(screen.getByText(/було: 01\.07\.2026 GMT\+3, стане: 10\.12\.2026 GMT\+2/)).toBeTruthy()
+    })
+
+    it('срок ключа — до конца своего дня; пояс сменили в другой вкладке — срок прежний', async () => {
+      const preferences = fakePreferencesApi({ timeZone: 'America/New_York' })
+      const api = fakeApiKeysApi({ history: fakeHistoryApi() })
+      const create = vi.spyOn(api, 'create')
+      await renderAt('/settings/api-keys', { api, preferences })
+      fireEvent.click(await screen.findByRole('button', { name: 'Створити ключ' }))
+      const dialog = await screen.findByRole('dialog', { name: 'Новий ключ API' })
+      fireEvent.change(within(dialog).getByRole('textbox', { name: 'Назва' }), {
+        target: { value: 'Make' },
+      })
+      const role = within(dialog).getByRole('combobox', { name: /Роль/ })
+      const manager = await within(role).findByRole('option', { name: 'Керівник' })
+      fireEvent.change(role, { target: { value: manager.getAttribute('value') } })
+      fireEvent.change(within(dialog).getByLabelText(/^Діє до/), {
+        target: { value: '2027-12-23' },
+      })
+      await zoneFromOtherTab(preferences, 'user-1', 'Asia/Tokyo')
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Створити' }))
+      await waitFor(() => expect(create).toHaveBeenCalled())
+      expect(create.mock.calls[0]?.[1]).toMatchObject({ expiresAt: '2027-12-24T04:59:59.000Z' })
+    })
+  })
+
   it('администратор выбирает период, видит предпросмотр, запускает и видит отчёт с разделом слияний', async () => {
     const history = fakeHistoryApi([], keyReport())
     history.undoSteps = 0
@@ -336,21 +422,16 @@ describe('откат изменений ключа за период (тикет
     // По умолчанию — последний час до текущей минуты; поле не предлагает начало раньше 30 дней.
     const from = within(period).getByLabelText('З') as HTMLInputElement
     const to = within(period).getByLabelText('По') as HTMLInputElement
-    const span = new Date(to.value).getTime() - new Date(from.value).getTime()
+    const span = momentOf(to.value) - momentOf(from.value)
     expect(span).toBeGreaterThanOrEqual(60 * MINUTE)
     expect(span).toBeLessThanOrEqual(61 * MINUTE)
-    expect(Math.abs(new Date(to.value).getTime() - Date.now())).toBeLessThan(2 * MINUTE)
-    expect(Math.abs(new Date(from.min).getTime() - (Date.now() - 30 * DAY))).toBeLessThan(
-      2 * MINUTE,
-    )
+    expect(Math.abs(momentOf(to.value) - Date.now())).toBeLessThan(2 * MINUTE)
+    expect(Math.abs(momentOf(from.min) - (Date.now() - 30 * DAY))).toBeLessThan(2 * MINUTE)
 
     fireEvent.click(within(period).getByRole('button', { name: 'Переглянути' }))
     const dialog = await screen.findByRole('dialog', { name: /^Зміни ключа «n8n»/ })
     expect(await within(dialog).findByText('Повернеться записів: 1. Пропущено: 2.')).toBeTruthy()
-    const chosen = {
-      from: new Date(from.value).toISOString(),
-      to: new Date(to.value).toISOString(),
-    }
+    const chosen = { from: fromLocalInput(from.value), to: fromLocalInput(to.value) }
     expect(api.calls).toEqual([{ method: 'undoPreview', keyId: api.keys[0]?.id, period: chosen }])
 
     fireEvent.click(within(dialog).getByRole('button', { name: 'Скасувати операцію' }))
@@ -844,7 +925,7 @@ describe('откат изменений ключа за период (тикет
     const api = await renderAt('/settings/api-keys')
     const period = await openPeriod()
     fireEvent.change(within(period).getByLabelText('З'), {
-      target: { value: localInput(Date.now() - 31 * DAY) },
+      target: { value: toLocalInput(Date.now() - 31 * DAY) },
     })
     fireEvent.click(within(period).getByRole('button', { name: 'Переглянути' }))
     expect((await within(period).findByRole('alert')).textContent).toBe(
@@ -852,10 +933,10 @@ describe('откат изменений ключа за период (тикет
     )
     // Конец раньше начала — тоже ошибка без запроса.
     fireEvent.change(within(period).getByLabelText('З'), {
-      target: { value: localInput(Date.now() - 2 * DAY) },
+      target: { value: toLocalInput(Date.now() - 2 * DAY) },
     })
     fireEvent.change(within(period).getByLabelText('По'), {
-      target: { value: localInput(Date.now() - 3 * DAY) },
+      target: { value: toLocalInput(Date.now() - 3 * DAY) },
     })
     fireEvent.click(within(period).getByRole('button', { name: 'Переглянути' }))
     expect((await within(period).findByRole('alert')).textContent).toBe(

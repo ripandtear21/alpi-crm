@@ -16,6 +16,7 @@ import { useState } from 'react'
 import { I18nextProvider } from 'react-i18next'
 import { afterEach, describe, expect, it } from 'vitest'
 import { fieldDef, fieldGroup } from '../../../components/custom-fields/fake-custom-fields-api.ts'
+import { typePart, typeWhole } from '../../../components/date-input/type-date.ts'
 import {
   DealLabelsApiError,
   DealLabelsApiProvider,
@@ -24,9 +25,10 @@ import { fakeDealLabelsApi } from '../../../components/deal-labels/fake-deal-lab
 import { CurrentProjectProvider } from '../../../components/project-switcher/current-project.tsx'
 import { PROJECT_ALPI } from '../../../components/project-switcher/fake-projects-api.ts'
 import { FAKE_TASK_IDS, fakeTasksApi } from '../../../components/task-form/fake-tasks-api.ts'
-import { todayIso } from '../../../components/task-form/task-draft.ts'
 import { TasksApiProvider } from '../../../components/task-form/tasks-api-context.tsx'
 import { createI18n } from '../../../i18n/index.ts'
+import { InZones } from '../../../test/in-zones.tsx'
+import { computerDay } from '../../../test/project-clock.ts'
 import {
   allowedBulkActions,
   BULK_ACTIONS,
@@ -114,6 +116,8 @@ interface Options {
   reasonRequired?: boolean
   /** Справочник, первое чтение которого не удалось. */
   broken?: Directory
+  /** Личный пояс; без него — часы компьютера. */
+  personal?: string
 }
 
 /** Справочник экрана: прочитан заранее, а `broken` — со второго раза. */
@@ -162,7 +166,13 @@ async function open(action: BulkActionCode, options: Options = {}) {
   const rootRoute = createRootRoute({
     component: () => (
       <CurrentProjectProvider projects={[PROJECT_ALPI]} code="alpi" queryClient={queryClient}>
-        <Dialog api={api} ids={ids} options={options} />
+        {options.personal === undefined ? (
+          <Dialog api={api} ids={ids} options={options} />
+        ) : (
+          <InZones personal={options.personal}>
+            <Dialog api={api} ids={ids} options={options} />
+          </InZones>
+        )}
       </CurrentProjectProvider>
     ),
   })
@@ -320,7 +330,7 @@ describe('массовое действие: данные и запуск', () =
     await run(opened)
     await waitFor(() => expect(sent(opened)).toHaveLength(1))
     expect(sent(opened)[0]).toMatchObject({
-      params: { typeId: expect.any(String), startDate: todayIso(), endDate: todayIso() },
+      params: { typeId: expect.any(String), startDate: computerDay(), endDate: computerDay() },
     })
     const [first] = sent(opened) as { params: object }[]
     expect(Object.keys(first?.params ?? {}).sort()).toEqual(['endDate', 'startDate', 'typeId'])
@@ -344,6 +354,47 @@ describe('массовое действие: данные и запуск', () =
       note: 'Нагадати про договір',
       ownerId: FAKE_TASK_IDS.olena,
     })
+  })
+})
+
+// Тикет crm-build/35: проект — в Киеве, человек — в Нью-Йорке.
+describe('массовое действие человека с личным поясом', () => {
+  it('время задачи — его часами, уходит часами проекта', async () => {
+    const opened = await open('deals.task', { personal: 'America/New_York' })
+    enter(await opened.dialog.findByLabelText('Дата початку'), '2027-01-15')
+    enter(opened.dialog.getByLabelText('Час початку'), '18:00')
+    await run(opened)
+    await waitFor(() => expect(sent(opened)).toHaveLength(1))
+    expect(sent(opened)[0]).toMatchObject({
+      params: {
+        startDate: '2027-01-16',
+        startTime: '01:00',
+        endDate: '2027-01-16',
+        endTime: '01:30',
+      },
+    })
+  })
+
+  it('чей пояс — по введённой дате: зимой в Киеве и Йоханнесбурге одно время, летом — нет', async () => {
+    const opened = await open('deals.task', { personal: 'Africa/Johannesburg' })
+    const date = await opened.dialog.findByLabelText('Дата початку')
+    const hint = () => opened.dialog.queryByText(/^Ваш часовий пояс/)?.textContent
+    typeWhole(date, '2027-01-15')
+    expect(hint()).toBeUndefined()
+    typeWhole(date, '2027-07-15')
+    expect(hint()).toBe('Ваш часовий пояс: Africa/Johannesburg (GMT+2)')
+    // Дату переписывают — окно на месте.
+    typePart(date)
+    typeWhole(date, '20277-07-15')
+    typeWhole(date, '2027-07-16')
+    expect(hint()).toBe('Ваш часовий пояс: Africa/Johannesburg (GMT+2)')
+  })
+
+  it('дата выигрыша — часами проекта', async () => {
+    const opened = await open('deals.win', { personal: 'America/New_York' })
+    enter(opened.dialog.getByLabelText('Дата виграшу'), '2026-11-03T12:30')
+    await run(opened)
+    await expectSent(opened, 'deals.win', { wonAt: '2026-11-03T10:30:00.000Z' })
   })
 })
 

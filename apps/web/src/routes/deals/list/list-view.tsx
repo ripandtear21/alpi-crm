@@ -16,6 +16,7 @@ import {
   type SavedFilterResponse,
   type SavedFilterVisibility,
   SORTABLE_COLUMNS,
+  todayIn,
 } from '@alpi/shared'
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
 import { type ReactNode, useEffect, useState } from 'react'
@@ -45,7 +46,7 @@ import {
 } from '../../../components/filter-menu/selection.ts'
 import { PageToolbar, ToolbarRow } from '../../../components/page-toolbar/page-toolbar.tsx'
 import { projectQueryKey } from '../../../components/project-switcher/current-project.tsx'
-import { useFormat } from '../../../format/format-provider.tsx'
+import { useFormat, useZones } from '../../../format/format-provider.tsx'
 import { useReadFailureText } from '../../../query-timeout.ts'
 import { Button } from '../../../ui/button.tsx'
 import { Checkbox } from '../../../ui/checkbox.tsx'
@@ -285,6 +286,7 @@ export function ListView<E extends FilterEntity>({
 }) {
   const { t, i18n } = useTranslation('lists')
   const formatter = useFormat()
+  const { viewer } = useZones()
   const { t: tFilters } = useTranslation('filters')
   const failureText = useReadFailureText()
   const queryClient = useQueryClient()
@@ -656,7 +658,7 @@ export function ListView<E extends FilterEntity>({
         columns: shownColumns,
         lang: i18n.language === 'ru' ? 'ru' : 'uk',
       })
-      download(blob, `${entity}-${new Date().toISOString().slice(0, 10)}.csv`)
+      download(blob, `${entity}-${todayIn(viewer)}.csv`)
       setNotice({ kind: 'status', text: t('export.done') })
     } catch {
       setNotice({ kind: 'alert', text: t('export.failed') })

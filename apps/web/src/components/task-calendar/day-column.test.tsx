@@ -34,7 +34,7 @@ function renderDay(tasks: DayColumnTask[], highlightId?: string) {
 }
 
 describe('Колонка дня', () => {
-  it('без времени и на несколько дней — сверху; со временем — по началу', () => {
+  it('без времени и на несколько дней — сверху, у вторых видно время; со временем — по началу', () => {
     const day = renderDay([
       task({ id: 't1', subject: 'Пізня зустріч', startTime: '16:00', endTime: '17:00' }),
       task({ id: 't2', subject: 'Підготувати договір' }),
@@ -54,7 +54,7 @@ describe('Колонка дня', () => {
       within(allDay)
         .getAllByRole('listitem')
         .map((item) => item.textContent),
-    ).toEqual([expect.stringContaining('Підготувати договір'), expect.stringContaining('Виставка')])
+    ).toEqual(['Підготувати договір', '10:00–18:00 Виставка'])
     const rows = within(timed)
       .getAllByRole('listitem')
       .map((item) => item.textContent)

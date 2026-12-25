@@ -25,6 +25,7 @@ import type { RecordNameSource } from '../../../components/timeline/record-name.
 import type { TimelineItem } from '../../../components/timeline/timeline-api.ts'
 import { createI18n, type Language } from '../../../i18n/index.ts'
 import { apiHistoryFields } from '../../../test/api-history-fields.ts'
+import { InZones } from '../../../test/in-zones.tsx'
 import { currenciesAt, useDescribeChange } from './deal-changes.tsx'
 import { accessOf } from './fake-deal-card-api.ts'
 
@@ -116,18 +117,27 @@ function setup(
     language = 'uk',
     loadProducts = async () => [],
     currencies = { before: 'EUR', after: 'EUR' },
+    personal,
   }: {
     labels?: FakeDealLabelsApi
     language?: Language
     loadProducts?: LoadProducts
     currencies?: Currencies
+    /** Личный пояс; null — человек с часами проекта. */
+    personal?: string | null
   } = {},
 ) {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   const rootRoute = createRootRoute({
     component: () => (
       <CurrentProjectProvider projects={[PROJECT_ALPI]} code="alpi" queryClient={queryClient}>
-        <Row change={change} loadProducts={loadProducts} currencies={currencies} />
+        {personal === undefined ? (
+          <Row change={change} loadProducts={loadProducts} currencies={currencies} />
+        ) : (
+          <InZones personal={personal}>
+            <Row change={change} loadProducts={loadProducts} currencies={currencies} />
+          </InZones>
+        )}
       </CurrentProjectProvider>
     ),
   })
@@ -151,6 +161,17 @@ const row = () => screen.findByTestId('change')
 /** Строка истории дошла до текста `text`: названия меток приходят со справочником. */
 const expectRow = (text: string) =>
   waitFor(() => expect(screen.getByTestId('change').textContent).toBe(text))
+
+describe('история сделки: дата выигрыша (тикет crm-build/35)', () => {
+  it('часами проекта; подпись пояса — только тому, у кого часы другие', async () => {
+    const change = { field: 'wonAt', before: null, after: '2026-11-05T23:30:00.000Z' }
+    setup(change, { personal: 'America/New_York' })
+    await expectRow('Дата виграшу: — → 06.11.2026 01:30 GMT+2')
+    cleanup()
+    setup(change, { personal: null })
+    await expectRow('Дата виграшу: — → 06.11.2026 01:30')
+  })
+})
 
 describe('история сделки: изменение меток', () => {
   it('показывает названия меток «було → стало» в порядке записи', async () => {

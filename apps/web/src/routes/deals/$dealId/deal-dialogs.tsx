@@ -86,7 +86,7 @@ export function WinDialog({
 }) {
   const { t } = useTranslation('deal-card')
   const [error, setError] = useState<unknown>(null)
-  const wonAt = useMomentField()
+  const wonAt = useMomentField('project')
 
   const submit = async (event: FormEvent) => {
     event.preventDefault()

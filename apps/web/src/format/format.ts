@@ -3,8 +3,10 @@ import {
   DEFAULT_DATE_FORMAT,
   DEFAULT_TIME_FORMAT,
   FALLBACK_LANGUAGE,
+  instantOf,
   type Language,
   type TimeFormat,
+  wallClockIn,
 } from '@alpi/shared'
 
 // Формат дат, времени, чисел и денег по личным настройкам (тикет crm-pipedrive-look/04;
@@ -22,17 +24,18 @@ import {
 //   без сдвига часового пояса;
 // - строка `HH:MM` или `HH:MM:SS` (только formatTime) — время на часах (время задачи);
 // - остальное (ISO-момент, Date, миллисекунды) — момент времени, показывается в часовом поясе
-//   `timeZone` настроек; без него — в поясе браузера, как сейчас во всех экранах.
+//   `timeZone` настроек. Он обязателен (тикет crm-build/35): место, которое пояс не назвало, не
+//   собирается, а не показывает время часами компьютера.
 
 export interface FormatSettings {
   language: Language
   dateFormat: DateFormat
   timeFormat: TimeFormat
-  /** Часовой пояс моментов времени (IANA); не задан — пояс браузера. */
-  timeZone?: string | undefined
+  /** Часовой пояс моментов времени (IANA). */
+  timeZone: string
 }
 
-export const DEFAULT_FORMAT_SETTINGS: FormatSettings = {
+export const DEFAULT_FORMAT_SETTINGS: Omit<FormatSettings, 'timeZone'> = {
   language: FALLBACK_LANGUAGE,
   dateFormat: DEFAULT_DATE_FORMAT,
   timeFormat: DEFAULT_TIME_FORMAT,
@@ -85,7 +88,7 @@ export interface Format {
   toLocalInput(value: DateInput): string
   /**
    * Обратно: значение поля `datetime-local` в поясе `timeZone` → момент ISO. Час, которого нет
-   * (часы перевели вперёд), сдвигается на час; повторный час осени — один из двух.
+   * (часы перевели вперёд), сдвигается на час; повторный час осени — второй, как у сервера.
    */
   fromLocalInput(value: string): string
   /** Сравнение строк для сортировки по алфавиту языка интерфейса. */
@@ -98,7 +101,7 @@ const US_LOCALE = 'en-US'
 
 interface Instant {
   ms: number
-  timeZone: string | undefined
+  timeZone: string
 }
 
 // Разные версии ICU ставят перед AM/PM обычный или узкий неразрывный пробел (U+202F), а вокруг
@@ -272,24 +275,14 @@ export function createFormat(settings: FormatSettings): Format {
     },
 
     toLocalInput(value) {
-      const found = parts(value, US_LOCALE, {
-        year: 'numeric',
-        month: '2-digit',
-        day: '2-digit',
-        hour: '2-digit',
-        minute: '2-digit',
-        hourCycle: 'h23',
-      })
-      const field = (type: string) => found.find((part) => part.type === type)?.value ?? ''
-      const day = `${field('year').padStart(4, '0')}-${field('month')}-${field('day')}`
-      return `${day}T${field('hour')}:${field('minute')}`
+      const { ms, timeZone: zone } = instant(value)
+      const { date, time } = wallClockIn(zone, new Date(ms))
+      return `${date}T${time.slice(0, 5)}`
     },
 
     fromLocalInput(value) {
-      const local = Date.parse(`${value}Z`)
-      // Смещение пояса зависит от самого момента: второй проход уточняет его у перевода часов.
-      const offset = (ms: number) => Date.parse(`${format.toLocalInput(ms)}Z`) - ms
-      return new Date(local - offset(local - offset(local))).toISOString()
+      const [date = '', time = ''] = value.split('T')
+      return instantOf({ date, time }, timeZone).toISOString()
     },
 
     createCollator(options) {

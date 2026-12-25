@@ -1,4 +1,4 @@
-import { fullPermissions, type RolePermissions } from '@alpi/shared'
+import { dayStart, fullPermissions, type RolePermissions, todayIn } from '@alpi/shared'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createMemoryHistory, RouterProvider } from '@tanstack/react-router'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
@@ -6,9 +6,13 @@ import { I18nextProvider } from 'react-i18next'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { typePart, typeWhole } from '../../../components/date-input/type-date.ts'
 import { fakeProjectsApi } from '../../../components/project-switcher/fake-projects-api.ts'
+import { fakePreferencesApi } from '../../../format/fake-preferences-api.ts'
+import type { PreferencesApi } from '../../../format/preferences-api.ts'
 import { createI18n, type Language } from '../../../i18n/index.ts'
 import { resources } from '../../../i18n/resources.ts'
 import { createAppRouter } from '../../../router.tsx'
+import { zoneFromOtherTab } from '../../../test/other-tab.ts'
+import { projectToday } from '../../../test/project-clock.ts'
 import { fakeAuthApi } from '../../auth/fake-auth-api.ts'
 import { fakeFieldsApi } from '../fields/fake-fields-api.ts'
 import { type FakeWebhooksApi, fakeWebhooksApi } from './fake-webhooks-api.ts'
@@ -24,7 +28,13 @@ async function renderAt(
     language = 'uk',
     permissions = fullPermissions(),
     api = fakeWebhooksApi({ permissions }),
-  }: { language?: Language; permissions?: RolePermissions; api?: FakeWebhooksApi } = {},
+    preferences,
+  }: {
+    language?: Language
+    permissions?: RolePermissions
+    api?: FakeWebhooksApi
+    preferences?: PreferencesApi
+  } = {},
 ) {
   const queryClient = new QueryClient()
   const router = createAppRouter({
@@ -33,6 +43,7 @@ async function renderAt(
     projects: fakeProjectsApi(),
     fields: fakeFieldsApi({ permissions }),
     webhooks: api,
+    ...(preferences ? { preferences } : {}),
     queryClient,
   })
   render(
@@ -66,12 +77,6 @@ function stubClipboard() {
     configurable: true,
   })
   return spy
-}
-
-/** Дата `YYYY-MM-DD` по местному времени — значение поля type="date". */
-function localDay(date: Date): string {
-  const pad = (n: number) => String(n).padStart(2, '0')
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
 }
 
 async function openCreate() {
@@ -140,7 +145,7 @@ describe('экран вебхуков: список', () => {
     const retryAll = within(log).getByRole('button', { name: 'Надіслати всі невдалі з дати' })
     expect((retryAll as HTMLButtonElement).disabled).toBe(true)
     fireEvent.change(within(log).getByLabelText('Події з дати'), {
-      target: { value: localDay(new Date()) },
+      target: { value: projectToday() },
     })
     const catchUp = within(log).getByRole('button', { name: 'Наздогнати події з дати' })
     expect((catchUp as HTMLButtonElement).disabled).toBe(true)
@@ -355,7 +360,7 @@ describe('экран вебхуков: журнал доставок', () => {
     const call = api.calls.at(-1)
     expect(call?.method).toBe('retryFailed')
     const since = (call?.input as { since: string } | undefined)?.since ?? ''
-    expect(new Date(since).getDate()).toBe(20)
+    expect(since).toBe('2026-11-19T22:00:00.000Z')
   })
 
   it('журнал подгружается курсором: «показати ще»', async () => {
@@ -415,10 +420,38 @@ describe('экран вебхуков: «наздогнати події з да
       // Очистили — кнопка снова недоступна, как без даты; дописали — действие идёт.
       typeWhole(input, '')
       expect(button.disabled).toBe(true)
-      typeWhole(input, localDay(new Date()))
+      typeWhole(input, projectToday())
       fireEvent.click(button)
       if (method === 'catchUp') await screen.findByRole('dialog')
       else await waitFor(() => expect(api.calls.at(-1)?.method).toBe(method))
+    },
+  )
+
+  // Тикет crm-build/35: поле стоит в журнале постоянно, а не открывается окном.
+  it.each([
+    ['Невдалі з дати', 'Надіслати всі невдалі з дати', 'retryFailed'],
+    ['Події з дати', 'Наздогнати події з дати', 'catchUp'],
+  ])(
+    '«%s»: день — своими часами; пояс сменили в другой вкладке — введённый день прежний',
+    async (label, action, method) => {
+      const mine = 'America/New_York'
+      const preferences = fakePreferencesApi({ timeZone: mine })
+      const api = await renderAt('/settings/webhooks', { preferences })
+      const log = await openLog()
+      const day = todayIn(mine)
+      fireEvent.change(within(log).getByLabelText(label), { target: { value: day } })
+      expect(within(log).queryByText(/^Часовий пояс цього поля/)).toBeNull()
+      await zoneFromOtherTab(preferences, 'user-1', 'Asia/Tokyo')
+      // На экране уже другой пояс — у поля сказано, чьими часами введено.
+      expect(within(log).getByText(/^Часовий пояс цього поля: America\/New York/)).toBeTruthy()
+      fireEvent.click(within(log).getByRole('button', { name: action }))
+      if (method === 'catchUp') {
+        const dialog = await screen.findByRole('dialog')
+        fireEvent.click(within(dialog).getByRole('button', { name: 'Наздогнати' }))
+      }
+      const sent = () => api.calls.find((call) => call.method === method)
+      await waitFor(() => expect(sent()).toBeTruthy())
+      expect(sent()?.input).toMatchObject({ since: dayStart(day, mine).toISOString() })
     },
   )
 
@@ -429,7 +462,7 @@ describe('экран вебхуков: «наздогнати події з да
     // Без даты кнопка недоступна.
     expect((catchUp as HTMLButtonElement).disabled).toBe(true)
 
-    const today = localDay(new Date())
+    const today = projectToday()
     pick(log, today)
     const cancelled = await screen.findByRole('dialog', {
       name: 'Наздогнати події вебхука «n8n: нові угоди»?',
@@ -450,14 +483,14 @@ describe('экран вебхуков: «наздогнати події з да
     const call = api.calls.at(-1)
     expect(call?.method).toBe('catchUp')
     expect(call?.endpointId).toBe(api.endpoints[0]?.id)
-    // Дата без времени — с начала этого дня по местному времени.
+    // Дата без времени — с начала этого дня в поясе смотрящего; он свой не выбирал — проекта.
     const since = (call?.input as { since: string } | undefined)?.since ?? ''
-    expect(since).toBe(new Date(`${today}T00:00:00`).toISOString())
+    expect(since).toBe(dayStart(today, 'Europe/Kyiv').toISOString())
   })
 
   describe('первый доступный день', () => {
     const DAY = 24 * 60 * 60 * 1000
-    // Часы стоят на полудне 26.11.2026 по местному времени: границы не зависят от дня запуска и
+    // Часы стоят на полудне 26.11.2026: границы не зависят от дня запуска и
     // не попадают на полночь. Подменяется только Date — таймеры waitFor и findBy настоящие.
     beforeEach(() => {
       vi.useFakeTimers({ toFake: ['Date'] })
@@ -508,7 +541,7 @@ describe('экран вебхуков: «наздогнати події з да
     const api = await renderAt('/settings/webhooks')
     const log = await openLog()
     api.failNextWith = 'WEBHOOK_CATCH_UP_TOO_OLD'
-    pick(log, localDay(new Date()))
+    pick(log, projectToday())
     fireEvent.click(
       within(await screen.findByRole('dialog')).getByRole('button', { name: 'Наздогнати' }),
     )

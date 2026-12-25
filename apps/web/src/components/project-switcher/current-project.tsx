@@ -11,7 +11,7 @@ import { createContext, type ReactNode, useCallback, useContext, useEffect, useM
 export const PROJECT_STORAGE_KEY = 'alpi.project'
 
 /** Корень ключей TanStack Query для данных проекта: данные прежнего проекта удаляются при смене. */
-const PROJECT_QUERY_ROOT = 'project'
+export const PROJECT_QUERY_ROOT = 'project'
 
 /**
  * Ключ запроса с данными проекта: `projectQueryKey(id, 'deals')`. id проекта в ключе — данные

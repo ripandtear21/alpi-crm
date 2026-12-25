@@ -1,7 +1,8 @@
 import { useQueryClient } from '@tanstack/react-query'
 import { type ReactNode, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { useFormat } from '../../format/format-provider.tsx'
+import { useProjectFormat } from '../../format/format-provider.tsx'
+import { ProjectZoneMark } from '../../format/zone-mark.tsx'
 import { useOfflineText } from '../../offline.ts'
 import { dropMovedTasks } from '../../routes/deals/$dealId/handed-over.tsx'
 import { Button } from '../../ui/button.tsx'
@@ -222,7 +223,8 @@ export function MergeList<Item extends MergeRecord>({
   renderUndo: (target: UndoTarget, close: () => void) => ReactNode
 }) {
   const { t } = useTranslation(ns)
-  const format = useFormat()
+  // Окно отката — часами проекта, у всех один последний день (тикет crm-build/35).
+  const format = useProjectFormat()
   const [undoing, setUndoing] = useState<UndoTarget | null>(null)
   if (items.length === 0 && undoing === null) return null
   return (
@@ -241,6 +243,7 @@ export function MergeList<Item extends MergeRecord>({
                   date: format.formatDate(item.mergedAt),
                   until: format.formatDate(item.undoUntil),
                 })}
+                <ProjectZoneMark at={item.undoUntil} />
               </span>
               {canUndo && (
                 <Button size="sm" onClick={() => setUndoing({ id: item.id, name })}>

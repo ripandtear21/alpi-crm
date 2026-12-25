@@ -1,12 +1,13 @@
+import { todayIn } from '@alpi/shared'
 import { useQueryClient } from '@tanstack/react-query'
 import { type ReactNode, useCallback, useId, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { useLatestNextTask, useSavePreferences } from '../../format/format-provider.tsx'
+import { useLatestNextTask, useSavePreferences, useZones } from '../../format/format-provider.tsx'
 import { Button } from '../../ui/button.tsx'
 import { Dialog } from '../../ui/dialog.tsx'
 import { projectQueryKey } from '../project-switcher/current-project.tsx'
 import { NextTaskOfferContext } from './next-task-offer.ts'
-import { addWorkingDays, todayIso } from './task-draft.ts'
+import { addWorkingDays } from './task-draft.ts'
 import { TaskForm } from './task-form.tsx'
 import type { Task } from './tasks-api.ts'
 import './task-form.css'
@@ -18,7 +19,8 @@ import './task-form.css'
 //
 // Показывать ли окно и через сколько рабочих дней срок (по умолчанию — следующий рабочий день) —
 // личная настройка (тикет crm-tasks/20), одна на все проекты и устройства: её спрашиваем у сервера
-// при каждом «виконано». Выключить окно можно и в нём самом — «Більше не показувати».
+// при каждом «виконано». «Сегодня», от которого считается срок, — день смотрящего (тикет
+// crm-build/35). Выключить окно можно и в нём самом — «Більше не показувати».
 //
 // Провайдер стоит в каркасе приложения, а не там, где нажали «виконано»: строка «Фокуса» и
 // окно метки следующей задачи исчезают сразу после отметки, и окно ушло бы вместе с ними.
@@ -70,6 +72,7 @@ export function NextTaskPromptProvider({ children }: { children: ReactNode }) {
 function NextTaskPrompt({ offer, onClose }: { offer: Offer; onClose: () => void }) {
   const { t } = useTranslation('tasks')
   const queryClient = useQueryClient()
+  const { viewer } = useZones()
   const { projectId, task, days } = offer
   const edited = useRef(false)
   return (
@@ -95,7 +98,7 @@ function NextTaskPrompt({ offer, onClose }: { offer: Offer; onClose: () => void 
         defaults={{
           typeId: task.typeId,
           ownerId: task.ownerId,
-          startDate: addWorkingDays(todayIso(), days),
+          startDate: addWorkingDays(todayIn(viewer), days),
         }}
         cancelLabel={t('next.skip')}
         onCancel={onClose}

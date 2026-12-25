@@ -112,10 +112,10 @@ export async function knownToDatabase(db: Kysely<Database>, zone: string): Promi
 /**
  * Сохранённое имя пояса `name` (выражение text), если база его знает, иначе null: `at time zone` с
  * незнакомым именем — ошибка всей команды. Без чтения списка поясов: имя разбирается само по себе.
- * Сначала — вид имени: разбор даты прощает лишнее (`Europe/Kyiv'`, `BC`), а `at time zone` — нет.
+ * Сначала — вид имени: дата прощает лишнее (`Europe/Kyiv'`, `BC`, `+3/AD`), `at time zone` — нет.
  */
 export const storedZoneSql = (name: RawBuilder<unknown>) =>
-  sql<string | null>`(case when ${name} ~ '^(UTC|[A-Za-z0-9_+-]+(/[A-Za-z0-9_+-]+)+)$'
+  sql<string | null>`(case when ${name} ~ '^(UTC|[A-Za-z][A-Za-z0-9_+-]*(/[A-Za-z0-9_+-]+)+)$'
     and pg_input_is_valid('2000-01-01 00:00 ' || ${name}, 'timestamptz') then ${name} end)`
 
 // ---- Дни смотрящего в часах проекта -------------------------------------------------------------
