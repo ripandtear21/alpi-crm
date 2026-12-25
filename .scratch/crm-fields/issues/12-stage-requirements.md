@@ -1,7 +1,8 @@
 # Обязательные поля этапа: заполнение при массовом переносе, метки, участники, поля контакта и организации
 
 Type: task
-Status: open 2026-12-25T05:30Z
+Status: done 2026-12-25T13:00Z
+PR: #547
 Blocked by: None
 Risk: high
 Source: пункты 14 и 33 списка, который владелец одобрил целиком 2026-12-24 (`.scratch/crm-mvp/spec.md`, 13.0.5); остаток нашла сверка с кодом 2026-12-25. Состав и способ — решения управляющей сессии, не слова владельца. Отменяет решение crm-fields/11 «массовые действия fill не принимают»
@@ -34,17 +35,24 @@ Source: пункты 14 и 33 списка, который владелец од
 
 - [ ] Одна миграция вперёд и назад; прежние требования сохраняются. Удаление своего поля убирает и требование к нему.
   - evidence: test-run pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51774377615 · linux - · 527d402a4f78f1e023cf2ba505511aa0911d527b
+  - evidence: review pass · PR #547 · - - · 7fcdfbc0b4771a0d7616cbd5c1154146db9efe10
 - [ ] Тест: каждое новое требование при переходе, выигрыше, создании сделки, массовом переносе и через ключ API.
   - evidence: test-run pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51774377615 · linux - · 527d402a4f78f1e023cf2ba505511aa0911d527b
+  - evidence: review pass · PR #547 · - - · 7fcdfbc0b4771a0d7616cbd5c1154146db9efe10
 - [ ] Тест: массовый перенос заполняет только пустое; нет права на поле; отмена; повтор порции.
   - evidence: test-run pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51774377615 · linux - · 527d402a4f78f1e023cf2ba505511aa0911d527b
+  - evidence: review pass · PR #547 · - - · 7fcdfbc0b4771a0d7616cbd5c1154146db9efe10
 - [ ] Тест: закрытые для роли контакт, организация и поле не раскрываются ни значением, ни названием.
   - evidence: test-run pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51774377615 · linux - · 527d402a4f78f1e023cf2ba505511aa0911d527b
+  - evidence: review pass · PR #547 · - - · 7fcdfbc0b4771a0d7616cbd5c1154146db9efe10
 - [ ] Замер массового переноса 10 тыс. сделок до и после в одном прогоне.
   - evidence: test-run pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51766548622/job/160033864091 · linux - · e15c328d830224bac2e5e93ce43623db08ba9e63
+  - evidence: review pass · PR #547 · - - · 7fcdfbc0b4771a0d7616cbd5c1154146db9efe10
 - [ ] Снимки окна массового переноса, перехода одной сделки и настройки: 390 и 1440 px, обе темы.
   - evidence: screenshot pass · .scratch/crm-fields/evidence/12-{bulk,bulk-end,settings,settings-end,stage,stage-errors,stage-denied}-{390,1440}-{light,dark}.png · linux dev · df63fd06761485106e0d3ddb13ec6e4139d15aab
+  - evidence: review pass · PR #547 · - - · 7fcdfbc0b4771a0d7616cbd5c1154146db9efe10
 - [ ] `pnpm verify` зелёный (CI).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51775803768 · ci - · 7fcdfbc0b4771a0d7616cbd5c1154146db9efe10
 
 ## Результат
 
