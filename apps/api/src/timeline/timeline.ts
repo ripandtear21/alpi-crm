@@ -9,6 +9,7 @@ import { mergedDealIds } from '../deals/store.ts'
 import { CUSTOM_HISTORY_PREFIX, visibleHistoryFields } from '../fields/access.ts'
 import { filesRoutes } from '../files/files.ts'
 import { decodePageCursor, encodePageCursor } from '../filters/page.ts'
+import { fromPipedriveRoutes } from '../from-pipedrive/routes.ts'
 import { memberName } from '../members/active-member.ts'
 import { type PermissionsEnv, requirePermission } from '../middleware/permissions.ts'
 import { notesRoutes } from '../notes/notes.ts'
@@ -588,7 +589,7 @@ export function timelineRoutes(type: EntityType) {
 }
 
 /**
- * Заметки, файлы и лента записи вида `type` — монтируются на путь её раздела рядом с его
+ * Заметки, файлы, лента и непринятое из Pipedrive записи вида `type` — монтируются на путь её раздела рядом с его
  * маршрутами: `.route('/deals', entityRecordsRoutes('deal', storage))`.
  */
 export function entityRecordsRoutes(type: EntityType, storage: FileStorage) {
@@ -597,4 +598,6 @@ export function entityRecordsRoutes(type: EntityType, storage: FileStorage) {
     .route('/', notesRoutes(type))
     .route('/', filesRoutes(type, storage))
     .route('/', timelineRoutes(type))
+    // Непринятые значения Pipedrive (тикет crm-pipedrive-sync/45): …/:id/from-pipedrive.
+    .route('/', fromPipedriveRoutes(type))
 }

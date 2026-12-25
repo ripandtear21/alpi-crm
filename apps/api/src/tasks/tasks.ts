@@ -13,6 +13,7 @@ import { contactScopePredicate } from '../contacts/scope.ts'
 import { closedDealIds } from '../deals/scope.ts'
 import { emitTaskEvent } from '../events/task-events.ts'
 import { readTaskListFilter } from '../filters/tasks.ts'
+import { taskFromPipedriveRoutes } from '../from-pipedrive/routes.ts'
 import { type PermissionsEnv, requirePermission } from '../middleware/permissions.ts'
 import { notifyTaskAssignment } from '../notifications/notifications.ts'
 import { OUT_OF_TRASH, trashedBy } from '../trash/mark.ts'
@@ -618,6 +619,8 @@ export function tasksRoutes() {
     },
     hook,
   )
+  // Непринятые значения Pipedrive (тикет crm-pipedrive-sync/45): /:id/from-pipedrive.
+  app.route('/', taskFromPipedriveRoutes())
   app.post('/:id/restore', requirePermission('trash', 'edit'), async (c) => {
     const ctx = await taskContext(c)
     return respondTask(c, ctx, await restoreTask(ctx, c.req.param('id')))
