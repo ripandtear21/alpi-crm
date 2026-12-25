@@ -1,6 +1,7 @@
 import {
   type ApiKeySummary,
   type ApiKeyWithSecret,
+  instantOf,
   MAX_API_KEY_NAME_LENGTH,
   type RoleSummary,
   SCOPED_RESOURCES,
@@ -17,7 +18,8 @@ import {
   useCurrentProject,
 } from '../../components/project-switcher/current-project.tsx'
 import { StaleNotice } from '../../components/stale-notice/stale-notice.tsx'
-import { useFormat } from '../../format/format-provider.tsx'
+import { useFormat, useProjectFormat, useZones } from '../../format/format-provider.tsx'
+import { useZoneHint, useZoneText } from '../../format/zone-mark.tsx'
 import { loadFailed, useOfflineText } from '../../offline.ts'
 import { Button } from '../../ui/button.tsx'
 import { Dialog } from '../../ui/dialog.tsx'
@@ -25,7 +27,7 @@ import { Field, Input, Select } from '../../ui/field.tsx'
 import type { ApiKeysApi, KeyUndoPeriod } from './api-keys-api.ts'
 import { type Notice, NoticeLine } from './directory-controls.tsx'
 import { HistoryApiError, MERGE_SECTION_ENTITY } from './history/history-api.tsx'
-import { UndoDialog, useFormatWhen } from './history/undo-dialog.tsx'
+import { UndoDialog } from './history/undo-dialog.tsx'
 import { RolesApiError } from './roles-api.ts'
 import { useRoleName } from './roles-page.tsx'
 import { RightsFailed, useSectionRights } from './section-rights.tsx'
@@ -351,6 +353,7 @@ function CreateDialog({
   const role = roles.data?.find((r) => r.id === roleId)
   // Недописанный срок — ошибка, а не «безстроково».
   const expiresProblem = useDateProblem()('date', expires)
+  const { viewer } = useZones()
 
   const submit = async (event: FormEvent) => {
     event.preventDefault()
@@ -358,8 +361,9 @@ function CreateDialog({
       setMissing(true)
       return
     }
-    // Дата без времени — ключ действует до конца этого дня по местному времени.
-    const expiresAt = expires === '' ? null : new Date(`${expires}T23:59:59`).toISOString()
+    // Дата без времени — ключ действует до конца этого дня часами смотрящего: ими же показан срок.
+    const lastSecond = { date: expires, time: '23:59:59' }
+    const expiresAt = expires === '' ? null : instantOf(lastSecond, viewer).toISOString()
     await onSubmit({ name: name.trim(), roleId: role.id, expiresAt })
   }
 
@@ -478,13 +482,6 @@ const MINUTE_MS = 60_000
 const HOUR_MS = 60 * MINUTE_MS
 const DAY_MS = 24 * HOUR_MS
 
-/** Значение поля «дата и время» (`datetime-local`) по местному времени, с точностью до минуты. */
-function localInput(ms: number): string {
-  const d = new Date(ms)
-  const two = (n: number) => String(n).padStart(2, '0')
-  return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}T${two(d.getHours())}:${two(d.getMinutes())}`
-}
-
 /** Самое раннее начало периода: UNDO_WINDOW_DAYS дней назад, вверх до минуты (поле — минуты). */
 const earliestStart = (now: number) =>
   Math.ceil((now - UNDO_WINDOW_DAYS * DAY_MS) / MINUTE_MS) * MINUTE_MS
@@ -499,7 +496,8 @@ interface KeyUndoReady {
  * Откат изменений ключа за период: окно «з — по» с предпросмотром, затем общее окно отката
  * (тикет 07) — его предпросмотр уже посчитан, дальше подтверждение, прогресс и отчёт. Отказ
  * предпросмотра (за период нечего откатывать, период слишком большой, не администратор)
- * показывается в окне периода текстами экрана ключей: период можно поправить.
+ * показывается в окне периода текстами экрана ключей: период можно поправить. Период — часами
+ * проекта, с подписью (тикет crm-build/35).
  */
 function KeyUndo({
   api,
@@ -513,7 +511,10 @@ function KeyUndo({
   onClose: () => void
 }) {
   const { t } = useTranslation('settings')
-  const when = useFormatWhen()
+  const format = useProjectFormat()
+  const zoneText = useZoneText()
+  const when = (iso: string) =>
+    `${format.formatDateTime(iso)} ${zoneText('project', new Date(iso))}`.trimEnd()
   const [ready, setReady] = useState<KeyUndoReady | null>(null)
   if (!ready) {
     return (
@@ -569,8 +570,10 @@ function PeriodDialog({
   const { t } = useTranslation('settings')
   const offlineText = useOfflineText()
   const [opened] = useState(() => Date.now())
-  const [from, setFrom] = useState(() => localInput(opened - HOUR_MS))
-  const [to, setTo] = useState(() => localInput(Math.ceil(opened / MINUTE_MS) * MINUTE_MS))
+  const { toLocalInput, fromLocalInput } = useProjectFormat()
+  const zoneHint = useZoneHint()('project')
+  const [from, setFrom] = useState(() => toLocalInput(opened - HOUR_MS))
+  const [to, setTo] = useState(() => toLocalInput(Math.ceil(opened / MINUTE_MS) * MINUTE_MS))
   const [error, setError] = useState<PeriodError | null>(null)
   const [pending, setPending] = useState(false)
   const dateProblem = useDateProblem()
@@ -581,8 +584,8 @@ function PeriodDialog({
       const text = value === '' ? t('apiKeys.undo.required') : dateProblem('datetime-local', value)
       if (text) return { field, text }
     }
-    const start = new Date(from).getTime()
-    const end = new Date(to).getTime()
+    const start = Date.parse(fromLocalInput(from))
+    const end = Date.parse(fromLocalInput(to))
     if (start < earliestStart(Date.now())) {
       return { field: 'from', text: t('apiKeys.undo.tooEarly', { days: UNDO_WINDOW_DAYS }) }
     }
@@ -644,17 +647,19 @@ function PeriodDialog({
         <div className="api-keys__period">
           <Field
             label={t('apiKeys.undo.from')}
+            hint={zoneHint}
             error={error?.field === 'from' ? error.text : undefined}
           >
             <DateInput
               type="datetime-local"
               value={from}
-              min={localInput(earliestStart(opened))}
+              min={toLocalInput(earliestStart(opened))}
               onValue={setFrom}
             />
           </Field>
           <Field
             label={t('apiKeys.undo.to')}
+            hint={zoneHint}
             error={error?.field === 'to' ? error.text : undefined}
           >
             <DateInput type="datetime-local" value={to} onValue={setTo} />

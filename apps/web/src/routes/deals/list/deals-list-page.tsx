@@ -39,7 +39,8 @@ import {
   useProjectCode,
 } from '../../../components/project-switcher/current-project.tsx'
 import { ViewSwitcher } from '../../../components/view-switcher/view-switcher.tsx'
-import { useFormat } from '../../../format/format-provider.tsx'
+import { useFormat, useProjectFormat } from '../../../format/format-provider.tsx'
+import { ProjectZoneMark } from '../../../format/zone-mark.tsx'
 import { Button } from '../../../ui/button.tsx'
 import { dropMovedTasks } from '../$dealId/handed-over.tsx'
 import type { DealsApi } from '../deals-api.ts'
@@ -306,6 +307,7 @@ function DealsListBody({
 }) {
   const { t } = useTranslation('lists')
   const format = useFormat()
+  const projectFormat = useProjectFormat()
   const { t: tDeals } = useTranslation('deals')
   const { t: tFilters } = useTranslation('filters')
   const code = useProjectCode()
@@ -435,6 +437,16 @@ function DealsListBody({
     for (const reason of group.reasons) reasonName.set(reason.id, reason.name)
   }
   const at = (value: string | null) => (value ? format.formatDate(value) : '')
+  // Выигрыш и проигрыш — день проекта: у всех один (тикет crm-build/35).
+  const projectDay = (value: string | null) =>
+    value ? (
+      <>
+        {projectFormat.formatDate(value)}
+        <ProjectZoneMark at={value} />
+      </>
+    ) : (
+      ''
+    )
   // Длинный перечень товаров или метка — в одну строку с многоточием; весь текст — в подсказке.
   const clipped = (value: string) =>
     value === '' ? (
@@ -500,8 +512,8 @@ function DealsListBody({
     },
     createdAt: { key: 'createdAt', cell: (row) => at(row.createdAt) },
     stageChangedAt: { key: 'stageChangedAt', cell: (row) => at(row.stageChangedAt) },
-    wonAt: { key: 'wonAt', cell: (row) => at(row.wonAt) },
-    lostAt: { key: 'lostAt', cell: (row) => at(row.lostAt) },
+    wonAt: { key: 'wonAt', cell: (row) => projectDay(row.wonAt) },
+    lostAt: { key: 'lostAt', cell: (row) => projectDay(row.lostAt) },
     lostReason: {
       key: 'lostReason',
       // Свободная причина — текстом, как в выгрузке: пустая ячейка — только «без причины».

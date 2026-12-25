@@ -6,13 +6,13 @@ import { I18nextProvider } from 'react-i18next'
 import { describe, expect, it } from 'vitest'
 import { createI18n, type Language } from '../../i18n/index.ts'
 import { accessOf } from '../../routes/deals/$dealId/fake-deal-card-api.ts'
+import { computerDay } from '../../test/project-clock.ts'
 import {
   type FakeTasksApi,
   fakeTask,
   fakeTasksApi,
   FAKE_TASK_IDS as ids,
 } from '../task-form/fake-tasks-api.ts'
-import { todayIso } from '../task-form/task-draft.ts'
 import { TasksApiProvider } from '../task-form/tasks-api-context.tsx'
 import { type FakeTimelineApi, fakeTimelineApi } from './fake-timeline-api.ts'
 import { Focus } from './focus.tsx'
@@ -21,13 +21,6 @@ import { Timeline } from './timeline.tsx'
 // Блок «Фокус» над историей ленты сделки и записи `task` в истории (тикет crm-tasks/06):
 // подставные клиенты задач и ленты делят одни задачи — «виконано» через клиент задач сразу видно и
 // в «Фокусе», и в истории. Даты — от сегодняшнего дня по часам браузера. Имена вымышленные.
-
-/** День через `days` дней от сегодня, YYYY-MM-DD. */
-function dayFromToday(days: number): string {
-  const date = new Date()
-  date.setDate(date.getDate() + days)
-  return todayIso(date)
-}
 
 function permissionsOf(role: 'admin' | 'manager', change?: (p: RolePermissions) => void) {
   const { permissions } = accessOf(role, ids.me)
@@ -85,7 +78,7 @@ function dealTasks(): FakeTasksApi {
     fakeTask({
       subject: 'Відправити договір',
       dealId: ids.deal,
-      startDate: dayFromToday(5),
+      startDate: computerDay(5),
       startTime: '09:00',
       endTime: '09:30',
       ownerId: ids.olena,
@@ -93,7 +86,7 @@ function dealTasks(): FakeTasksApi {
     fakeTask({
       subject: 'Передзвонити',
       dealId: ids.deal,
-      startDate: dayFromToday(-1),
+      startDate: computerDay(-1),
       startTime: '15:00',
       endTime: '15:15',
     }),
@@ -101,16 +94,16 @@ function dealTasks(): FakeTasksApi {
       subject: 'Зустріч у школі',
       typeId: ids.meeting,
       dealId: ids.deal,
-      startDate: dayFromToday(0),
+      startDate: computerDay(0),
     }),
     fakeTask({
       subject: 'Вже зроблено',
       dealId: ids.deal,
-      startDate: dayFromToday(-2),
+      startDate: computerDay(-2),
       doneAt: '2026-12-01T10:00:00.000Z',
       doneBy: ids.me,
     }),
-    fakeTask({ subject: 'Інша угода', dealId: null, startDate: dayFromToday(0) }),
+    fakeTask({ subject: 'Інша угода', dealId: null, startDate: computerDay(0) }),
   )
   return tasks
 }

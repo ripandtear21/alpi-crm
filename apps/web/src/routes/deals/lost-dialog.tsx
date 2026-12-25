@@ -124,7 +124,7 @@ function LostReasonField({
 export function useLossForm(reasonRequired: boolean) {
   const [reason, setReason] = useState(NO_REASON)
   const [comment, setComment] = useState('')
-  const lostAt = useMomentField()
+  const lostAt = useMomentField('project')
   return {
     reasonRequired,
     reason,

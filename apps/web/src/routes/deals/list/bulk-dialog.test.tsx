@@ -24,9 +24,9 @@ import { fakeDealLabelsApi } from '../../../components/deal-labels/fake-deal-lab
 import { CurrentProjectProvider } from '../../../components/project-switcher/current-project.tsx'
 import { PROJECT_ALPI } from '../../../components/project-switcher/fake-projects-api.ts'
 import { FAKE_TASK_IDS, fakeTasksApi } from '../../../components/task-form/fake-tasks-api.ts'
-import { todayIso } from '../../../components/task-form/task-draft.ts'
 import { TasksApiProvider } from '../../../components/task-form/tasks-api-context.tsx'
 import { createI18n } from '../../../i18n/index.ts'
+import { computerDay } from '../../../test/project-clock.ts'
 import {
   allowedBulkActions,
   BULK_ACTIONS,
@@ -320,7 +320,7 @@ describe('массовое действие: данные и запуск', () =
     await run(opened)
     await waitFor(() => expect(sent(opened)).toHaveLength(1))
     expect(sent(opened)[0]).toMatchObject({
-      params: { typeId: expect.any(String), startDate: todayIso(), endDate: todayIso() },
+      params: { typeId: expect.any(String), startDate: computerDay(), endDate: computerDay() },
     })
     const [first] = sent(opened) as { params: object }[]
     expect(Object.keys(first?.params ?? {}).sort()).toEqual(['endDate', 'startDate', 'typeId'])

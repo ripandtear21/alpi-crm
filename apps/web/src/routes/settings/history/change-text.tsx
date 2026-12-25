@@ -11,7 +11,8 @@ import { useCustomFieldsApi } from '../../../components/custom-fields/custom-fie
 import { projectQueryKey } from '../../../components/project-switcher/current-project.tsx'
 import { rawValue } from '../../../components/timeline/raw-value.ts'
 import { useValueList } from '../../../components/value-lists/value-lists-api.tsx'
-import { useFormat } from '../../../format/format-provider.tsx'
+import { useFormat, useProjectFormat } from '../../../format/format-provider.tsx'
+import { useZoneText } from '../../../format/zone-mark.tsx'
 import { formatCustomValue } from '../../deals/list/custom-values.ts'
 import { useHistoryApi } from './history-api.tsx'
 
@@ -44,6 +45,11 @@ const phone = (value: unknown) => formatPhone(String(value)).replaceAll(' ', ' 
 export function ChangeText({ projectId, item, name }: ChangeProps) {
   const { t } = useTranslation(['history', 'timeline', 'deal-card', 'settings'])
   const format = useFormat()
+  const projectFormat = useProjectFormat()
+  const zoneText = useZoneText()
+  // Выигрыш, проигрыш и время задачи — часами проекта, с подписью (тикет crm-build/35): дата задачи
+  // приходит отдельным полем, и на часы смотрящего их пару не перевести.
+  const inProject = (text: string, at: Date) => `${text} ${zoneText('project', at)}`.trimEnd()
   const { change } = item
   const field = item.field ?? ''
   if (change === null) return t('dialog.changeHidden')
@@ -80,8 +86,12 @@ export function ChangeText({ projectId, item, name }: ChangeProps) {
     if (typeof value === 'number') return format.formatNumber(value, { maximumFractionDigits: 2 })
     if (['expectedCloseDate', 'birthday', 'startDate', 'endDate'].includes(field))
       return format.formatDate(String(value))
-    if (field === 'startTime' || field === 'endTime') return format.formatTime(String(value))
-    if (['createdAt', 'wonAt', 'lostAt', 'doneAt', 'archivedAt'].includes(field))
+    if (field === 'startTime' || field === 'endTime') {
+      return inProject(format.formatTime(String(value)), new Date())
+    }
+    if (field === 'wonAt' || field === 'lostAt')
+      return inProject(projectFormat.formatDateTime(String(value)), new Date(String(value)))
+    if (['createdAt', 'doneAt', 'archivedAt'].includes(field))
       return format.formatDateTime(String(value))
     // Название причины проигрыша предпросмотр не присылает.
     if (field === 'lostReasonId') return t('timeline:values.lostReason')

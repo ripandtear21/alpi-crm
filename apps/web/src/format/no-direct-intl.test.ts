@@ -10,7 +10,20 @@ import { describe, expect, it } from 'vitest'
 // роняет тест с именем файла и строкой. Тесты (`*.test.*`) не исключены: их ожидания тоже идут
 // через модуль (`createFormat`) или фиксированными строками.
 
-const DIRECT = /\bIntl\s*\.\s*(?:DateTimeFormat|NumberFormat)\b|\btoLocale(?:Date|Time)?String\b/
+const INTL = /\bIntl\s*\.\s*(?:DateTimeFormat|NumberFormat)\b|\btoLocale(?:Date|Time)?String\b/
+
+// Часы компьютера ничего не решают и не показывают (тикет crm-build/35): день, время и пояс берут из
+// useZones() и общего модуля `packages/shared/src/time-zone`. Поэтому запрещены чтение и правка даты
+// местными часами, пояс компьютера, момент из дня без пояса и день UTC вместо дня человека.
+const COMPUTER_CLOCK = [
+  /\.\s*[gs]et(?:FullYear|Month|Date|Day|Hours|Minutes|Seconds|Milliseconds)\s*\(/,
+  /\bgetTimezoneOffset\b/,
+  /\bresolvedOptions\s*\(\s*\)\s*\.\s*timeZone\b/,
+  /\bto(?:Date|Time)String\s*\(/,
+  /\b(?:new\s+Date|Date\.parse)\s*\(\s*`[^`]*T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?`/,
+  /\btoISOString\s*\(\s*\)\s*\.\s*(?:slice|split|substring)\b/,
+]
+const FORBIDDEN = [INTL, ...COMPUTER_CLOCK]
 
 const SOURCE = /\.(?:[cm]?[jt]sx?)$/
 
@@ -18,7 +31,9 @@ const SOURCE = /\.(?:[cm]?[jt]sx?)$/
 function directCalls(file: string, text: string): string[] {
   return text
     .split('\n')
-    .flatMap((line, index) => (DIRECT.test(line) ? [`${file}:${index + 1}: ${line.trim()}`] : []))
+    .flatMap((line, index) =>
+      FORBIDDEN.some((rule) => rule.test(line)) ? [`${file}:${index + 1}: ${line.trim()}`] : [],
+    )
 }
 
 // Путь — строкой: глобальный URL в тестах от happy-dom, readdirSync его не принимает.
@@ -32,7 +47,7 @@ function sourceFiles(): string[] {
     .filter((path) => SOURCE.test(path) && !path.startsWith(formatDir + sep))
 }
 
-describe('прямые Intl и toLocale*String вне модуля формата', () => {
+describe('прямые Intl, toLocale*String и часы компьютера вне модуля формата', () => {
   it('находит каждый вид вызова и называет файл и строку', () => {
     const text = [
       'const a = 1',
@@ -51,6 +66,31 @@ describe('прямые Intl и toLocale*String вне модуля формат�
       'src/x.tsx:5: date.toLocaleTimeString()',
       'src/x.tsx:6: amount.toLocaleString()',
     ])
+  })
+
+  it('находит часы компьютера, а не дату по UTC и не момент с поясом', () => {
+    const forbidden = [
+      'const h = date.getHours()',
+      'date.setDate(date.getDate() + 1)',
+      'now.getTimezoneOffset()',
+      'new Intl.Collator().resolvedOptions().timeZone',
+      'now.toDateString()',
+      `new Date(\`\${day}T00:00:00\`)`,
+      `Date.parse(\`\${day}T23:59\`)`,
+      'new Date().toISOString().slice(0, 10)',
+    ]
+    const allowed = [
+      'date.getUTCHours()',
+      'date.setUTCDate(1)',
+      'setDate(value)',
+      `new Date(\`\${day}T00:00:00Z\`)`,
+      'new Date().toISOString()',
+      'date.getTime()',
+      `type(input, \`\${day}T12:30\`)`,
+    ]
+    expect(directCalls('src/x.tsx', [...forbidden, ...allowed].join('\n'))).toEqual(
+      forbidden.map((line, index) => `src/x.tsx:${index + 1}: ${line}`),
+    )
   })
 
   it('в apps/web/src вне format/ их нет', () => {

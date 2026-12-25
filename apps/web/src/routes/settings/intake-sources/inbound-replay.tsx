@@ -4,6 +4,7 @@ import { type FormEvent, useId, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { DateInput, useDateProblem } from '../../../components/date-input/date-input.tsx'
 import { projectQueryKey } from '../../../components/project-switcher/current-project.tsx'
+import { useFormat } from '../../../format/format-provider.tsx'
 import { Button } from '../../../ui/button.tsx'
 import { Dialog } from '../../../ui/dialog.tsx'
 import { Field } from '../../../ui/field.tsx'
@@ -14,8 +15,8 @@ import { useDateFormat, useErrorText } from './intake-sources-format.ts'
 // «Провести заново вхідні з моменту…» (тикет crm-intake/07 на API тикета 06): только
 // администратору проекта. Кто администратор, экран узнаёт по запросу хода (`GET
 // /v1/inbound/replay`): остальным API отвечает 403, и раздела нет (решено без владельца —
-// подтвердить); другой сбой этого запроса — сообщение в разделе. Момент — дата и время по
-// местному времени, не старше 30 дней; после подтверждения задача уходит в очередь, экран
+// подтвердить); другой сбой этого запроса — сообщение в разделе. Момент — дата и время
+// часами смотрящего, не старше 30 дней; после подтверждения задача уходит в очередь, экран
 // перечитывает её ход, пока не придёт итог: числа или «не завершилось» (задача провалила все
 // попытки, apps/api/src/intake/replay-status.ts).
 
@@ -30,15 +31,6 @@ const DAY_MS = 24 * 60 * 60 * 1000
  */
 const earliest = () => Date.now() - INBOUND_RETENTION_DAYS * DAY_MS + 60 * 1000
 
-/** Значение поля type="datetime-local" (`YYYY-MM-DDTHH:mm`) по местному времени. */
-function localMinute(time: number): string {
-  const date = new Date(time)
-  const pad = (n: number) => String(n).padStart(2, '0')
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(
-    date.getHours(),
-  )}:${pad(date.getMinutes())}`
-}
-
 /** Порядок счётчиков итога; незнакомые (новые итоги) — после них. */
 const COUNT_ORDER = ['accepted', 'repeats', 'errors', 'unmatched']
 
@@ -46,6 +38,7 @@ export function InboundReplay({ api, projectId }: { api: IntakeSourcesApi; proje
   const { t } = useTranslation('intake-sources')
   const errorText = useErrorText()
   const date = useDateFormat()
+  const format = useFormat()
   const dateProblem = useDateProblem()
   const queryClient = useQueryClient()
   const statusKey = projectQueryKey(projectId, 'inbound-replay')
@@ -88,7 +81,7 @@ export function InboundReplay({ api, projectId }: { api: IntakeSourcesApi; proje
     setNotice(null)
     const problem = since === '' ? t('replay.required') : dateProblem('datetime-local', since)
     if (problem) return setFieldError(problem)
-    const time = new Date(since).getTime()
+    const time = Date.parse(format.fromLocalInput(since))
     if (time < earliest()) return setFieldError(t('replay.tooOld'))
     if (time > Date.now()) return setFieldError(t('replay.inFuture'))
     setFieldError(null)
@@ -114,8 +107,8 @@ export function InboundReplay({ api, projectId }: { api: IntakeSourcesApi; proje
         <Field label={t('replay.since')} error={fieldError ?? undefined}>
           <DateInput
             type="datetime-local"
-            min={localMinute(earliest())}
-            max={localMinute(Date.now())}
+            min={format.toLocalInput(earliest())}
+            max={format.toLocalInput(Date.now())}
             value={since}
             onValue={(value) => {
               setSince(value)

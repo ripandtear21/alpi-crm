@@ -36,7 +36,7 @@ import type { TaskOwner, TaskTypeSummary } from '../../../components/task-form/t
 import { tasksQueryKey, useTasksApi } from '../../../components/task-form/tasks-api-context.tsx'
 import { TaskTypeChips } from '../../../components/task-type-chips/task-type-chips.tsx'
 import { useZones } from '../../../format/format-provider.tsx'
-import { ZoneMark } from '../../../format/zone-mark.tsx'
+import { useZoneHint } from '../../../format/zone-mark.tsx'
 import { toProject } from '../../../format/zones.ts'
 import { Button } from '../../../ui/button.tsx'
 import { Checkbox } from '../../../ui/checkbox.tsx'
@@ -211,7 +211,7 @@ export function StageForm({ sources, ...form }: BulkFormProps) {
 
 export function WinForm({ sources: _, ...form }: BulkFormProps) {
   const { t } = useTranslation('deal-card')
-  const wonAt = useMomentField()
+  const wonAt = useMomentField('project')
   const read = () => {
     const at = wonAt.read()
     return at === null ? null : at === '' ? {} : { wonAt: at }
@@ -487,6 +487,7 @@ function TaskTemplateInputs({
   const [subject, setSubject] = useState('')
   // Дата и время — часами смотрящего, с которыми окно открылось (тикет crm-build/35).
   const [zones] = useState(useZones())
+  const [zoneHint] = useState(useZoneHint()('viewer'))
   const [date, setDate] = useState(() => todayIn(zones.viewer))
   const [time, setTime] = useState('')
   const [note, setNote] = useState('')
@@ -552,7 +553,7 @@ function TaskTemplateInputs({
         <Field label={tTasks('form.startDate')} error={problems.date}>
           <DateInput type="date" value={date} onValue={setDate} />
         </Field>
-        <Field label={tTasks('form.startTime')} error={problems.time}>
+        <Field label={tTasks('form.startTime')} hint={zoneHint} error={problems.time}>
           <DateInput type="time" disabled={date === ''} value={time} onValue={setTime} />
         </Field>
       </div>

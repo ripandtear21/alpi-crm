@@ -7,6 +7,7 @@ import { fakePreferencesApi } from '../../format/fake-preferences-api.ts'
 import { FormatProvider } from '../../format/format-provider.tsx'
 import type { PreferencesApi } from '../../format/preferences-api.ts'
 import { createI18n } from '../../i18n/index.ts'
+import { computerDay } from '../../test/project-clock.ts'
 import { typePart, typeWhole } from '../date-input/type-date.ts'
 import { axeViolations } from '../filter-menu/axe.ts'
 import {
@@ -22,7 +23,6 @@ import {
   FAKE_TASK_IDS as ids,
 } from './fake-tasks-api.ts'
 import { TaskDialog } from './task-dialog.tsx'
-import { todayIso } from './task-draft.ts'
 import { TaskForm, type TaskFormProps } from './task-form.tsx'
 import { TasksApiProvider } from './tasks-api-context.tsx'
 
@@ -358,8 +358,8 @@ describe('Форма задачи: без даты (тикет crm-tasks/16)', (
     await waitFor(() => expect(saved).toHaveLength(1))
     expect(api.calls.update).toEqual([])
     await userEvent.click(undated())
-    expect(fieldValue('Дата початку')).toBe(todayIso())
-    expect(fieldValue('Дата закінчення')).toBe(todayIso())
+    expect(fieldValue('Дата початку')).toBe(computerDay())
+    expect(fieldValue('Дата закінчення')).toBe(computerDay())
     cleanup()
 
     renderForm(api, { task: dated })
