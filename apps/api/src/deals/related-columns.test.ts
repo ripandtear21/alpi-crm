@@ -329,20 +329,20 @@ describe('колонки полей контакта и организации �
     }
     const [header, mine, other] = await file(admin, columns)
     expect(header).toBe(
-      'Назва,Телефон (Контакт),Email (Контакт),Місто (Контакт),Адреса (Організація),Галузь (Організація)',
+      'Назва,Телефон (Контакт),Інші телефони (Контакт),Email (Контакт),Інші email (Контакт),Місто (Контакт),Адреса (Організація),Галузь (Організація)',
     )
     expect(mine).toBe(
-      'Колонки 1,+380671112233,olena@example.com,Київ,"Київ, вул. Вигадана, 1",Освіта',
+      'Колонки 1,+380671112233,+380501112233,olena@example.com,a@example.com,Київ,"Київ, вул. Вигадана, 1",Освіта',
     )
-    expect(other).toBe('Колонки 2,+380931112233,chuzhyi@example.com,Львів,,')
+    expect(other).toBe('Колонки 2,+380931112233,,chuzhyi@example.com,,Львів,,')
     // Контакт вне охвата — пустые ячейки, как в списке.
     const scoped = await file(limited, columns)
     expect(scoped[1]).toBe(mine)
-    expect(scoped[2]).toBe('Колонки 2,,,,,')
+    expect(scoped[2]).toBe('Колонки 2,,,,,,,')
     // Поле скрытой группы — отказ, а не столбец; без права смотреть контакты — пусто.
     await file(limited, ['title', 'contact.custom.sekret'], 422)
     expect((await file(dealsOnly, ['title', 'contact.phone', 'organization.address']))[1]).toBe(
-      'Колонки 1,,',
+      'Колонки 1,,,',
     )
   })
 
