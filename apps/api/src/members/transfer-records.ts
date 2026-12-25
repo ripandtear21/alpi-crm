@@ -20,12 +20,7 @@ import {
 import { type BulkAction, type BulkContext, BulkRecordError } from '../bulk/registry.ts'
 import { type ChangeAuthor, recordChanges } from '../change-log/record.ts'
 import { contactScopePredicate } from '../contacts/scope.ts'
-import {
-  dealColumns,
-  dealInClosedPipeline,
-  dealInScope,
-  personInScope,
-} from '../deals/scope.ts'
+import { dealColumns, dealInClosedPipeline, dealInScope, personInScope } from '../deals/scope.ts'
 import { closedDeal, handOverDeal, openDeal } from '../deals/transfer.ts'
 import type { Viewer } from '../roles/scope.ts'
 import { reassign } from '../tasks/deal-transfer.ts'
@@ -318,7 +313,7 @@ export const transferMemberRecords: BulkAction = {
         }
         // Счёт общий на все виды: поровну и внутри вида, и всего. Мимо него — только выполненная
         // задача переданной сделки: она идёт за сделкой.
-        const index = (dealId && ofDeal.get(dealId)) ?? dealt++ % toUserIds.length
+        const index = ofDeal.get(dealId ?? '') ?? dealt++ % toUserIds.length
         if (kind === 'deals') ofDeal.set(id, index)
         keys.push(`${table}:${id}:${index}`)
       }

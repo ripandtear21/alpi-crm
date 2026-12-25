@@ -349,26 +349,29 @@ describe('экран пользователей', () => {
     it.each([
       ['uk', 'Передати записи: Олена', 'Передати', 'Без позначки вони залишаться за користувачем.'],
       ['ru', 'Передать записи: Олена', 'Передать', 'Без отметки они останутся за пользователем.'],
-    ] as const)('%s: с галочкой уходит и закрытое; у неё — число и пояснение', async (language, title, send, hint) => {
-      const api = withClosed()
-      await renderAt('/settings/users', language, api)
-      fireEvent.click(await screen.findByRole('button', { name: title }))
-      const dialog = within(await screen.findByRole('dialog', { name: title }))
-      const closed = box(dialog, LABEL[language])
-      const note = document.getElementById(closed.getAttribute('aria-describedby') ?? '')
-      expect(note?.textContent).toContain(hint)
-      fireEvent.click(closed)
-      fireEvent.click(box(dialog, 'Власник'))
-      fireEvent.click(dialog.getByRole('button', { name: send }))
-      await waitFor(() =>
-        expect(sent(api)).toEqual({
-          kinds: ['deals', 'contacts'],
-          closedKinds: ['deals', 'tasks'],
-          toUserIds: ['user-1'],
-        }),
-      )
-      expect(await dialog.findByText(/20/)).toBeTruthy()
-    })
+    ] as const)(
+      '%s: с галочкой уходит и закрытое; у неё — число и пояснение',
+      async (language, title, send, hint) => {
+        const api = withClosed()
+        await renderAt('/settings/users', language, api)
+        fireEvent.click(await screen.findByRole('button', { name: title }))
+        const dialog = within(await screen.findByRole('dialog', { name: title }))
+        const closed = box(dialog, LABEL[language])
+        const note = document.getElementById(closed.getAttribute('aria-describedby') ?? '')
+        expect(note?.textContent).toContain(hint)
+        fireEvent.click(closed)
+        fireEvent.click(box(dialog, 'Власник'))
+        fireEvent.click(dialog.getByRole('button', { name: send }))
+        await waitFor(() =>
+          expect(sent(api)).toEqual({
+            kinds: ['deals', 'contacts'],
+            closedKinds: ['deals', 'tasks'],
+            toUserIds: ['user-1'],
+          }),
+        )
+        expect(await dialog.findByText(/20/)).toBeTruthy()
+      },
+    )
 
     it('в общую очередь — только закрытые сделки, без задач', async () => {
       const api = withClosed()

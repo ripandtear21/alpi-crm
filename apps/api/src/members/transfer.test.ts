@@ -177,7 +177,9 @@ describe('передача записей участника', () => {
     json<BulkJobDetails>(await call(admin, 'GET', `/v1/bulk-jobs/${id}`))
 
   /** Передать от имени администратора и выполнить до конца. */
-  async function transfer(...what: Parameters<typeof start> extends [unknown, ...infer R] ? R : never) {
+  async function transfer(
+    ...what: Parameters<typeof start> extends [unknown, ...infer R] ? R : never
+  ) {
     const { id } = await json<BulkJobSummary>(await start(admin, ...what), 202)
     await run(id)
     const job = await jobOf(id)
@@ -437,7 +439,9 @@ describe('передача записей участника', () => {
       // Операция, которую запустили до появления поля.
       const later = await taskOf(from.id, { deal_id: won })
       const { id } = await json<BulkJobSummary>(await start(admin, from.id, ALL, [to.id]), 202)
-      await sql`update bulk_job set params = params - 'closedKinds' where id = ${id}`.execute(h.owner)
+      await sql`update bulk_job set params = params - 'closedKinds' where id = ${id}`.execute(
+        h.owner,
+      )
       await run(id)
       expect(await jobOf(id)).toMatchObject({ status: 'done', total: 1, failed: 0 })
 
@@ -628,7 +632,9 @@ describe('передача записей участника', () => {
       }
       // Охват «команда»: чужой сотрудник и его закрытые сделки — вне её.
       expect((await start(lead, from.id, [], [lead.id], ['deals'])).status).toBe(403)
-      const seen = await json<MemberListEntry[]>(await call(lead, 'GET', '/members?include=records'))
+      const seen = await json<MemberListEntry[]>(
+        await call(lead, 'GET', '/members?include=records'),
+      )
       expect(seen.find((m) => m.userId === from.id)?.closedRecords).toEqual({ deals: 0, tasks: 0 })
 
       for (const closedKinds of [['contacts'], ['notes'], 'deals', null]) {

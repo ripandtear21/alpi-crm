@@ -591,9 +591,9 @@ describe('доступ роли к воронкам: настройка и де�
       kept: [await doneOf(hidden), await doneOf(await wonIn(closed.id, manager.id))],
     }
     const numbers = async (user: SignedInUser) =>
-      (
-        await json<MemberListEntry[]>(call(user, 'GET', '/members?include=records'))
-      ).find((member) => member.userId === leaving.id)?.closedRecords
+      (await json<MemberListEntry[]>(call(user, 'GET', '/members?include=records'))).find(
+        (member) => member.userId === leaving.id,
+      )?.closedRecords
     expect(await numbers(admin)).toEqual({ deals: 2, tasks: 4 })
     expect(await numbers(chief)).toEqual({ deals: 1, tasks: 2 })
 
