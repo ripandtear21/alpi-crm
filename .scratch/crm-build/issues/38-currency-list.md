@@ -1,7 +1,8 @@
 # Валюты проекта: список в настройках, часть 1 — список и проверка валюты
 
 Type: task
-Status: open 2026-12-25T10:10Z
+Status: done 2026-12-25T13:00Z
+PR: #548
 Blocked by: None
 Risk: high
 Source: пункт 34 списка, который владелец одобрил целиком 2026-12-24 (`.scratch/crm-mvp/spec.md`, 13.0.5). Устройство и деление на три тикета — решения управляющих сессий, не слова владельца
@@ -32,24 +33,33 @@ Source: пункт 34 списка, который владелец одобри
 - [ ] Одна миграция вперёд и назад. Откат отказывает, если в данных есть валюта вне трёх.
   - evidence: test-run pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51784408227, тесты 1–6 success: packages/db/src/project-currencies.test.ts · linux - · e4c10d02b43c2ed7b98a2c01375b909bbd7c4abc
   - evidence: test-run pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51786206841, тесты 1–6 и 72 поломки из 72 success · linux - · 1019c2c84c14371dca8ddffbd50a0e4b66511343
+  - evidence: review pass · PR #548 · - - · 466821e6679d408997e1db00168feff9a5202c11
 - [ ] Замер миграции на 220 тыс. сделок, загруженных кодом 6de299d2: сколько ждёт таблица сделок. Дольше минуты — сообщить до слияния.
   - evidence: test-run pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51783687050, «обновление, полный объём» success: запись сделки ждала не дольше 421 мс, чтение — 8 мс · linux - · 025584dfff289338e28d65a1a3554dfe710f0dfa
+  - evidence: review pass · PR #548 · - - · 466821e6679d408997e1db00168feff9a5202c11
 - [ ] Отпечатки до и после обновления той же базы равны: суммы и валюты сделок, отборы, итоги, файл выгрузки, ответы API.
   - evidence: test-run pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51783687050, «обновление, полный объём» success: отпечаток, 909 ответов API, 70 запросов по валютам, итогам и выгрузке · linux - · 025584dfff289338e28d65a1a3554dfe710f0dfa
+  - evidence: review pass · PR #548 · - - · 466821e6679d408997e1db00168feff9a5202c11
 - [ ] Тест: архивная валюта в старой сделке, отборе, копии, слиянии, отмене; в новой сделке — отказ; валюта другого проекта — отказ.
   - evidence: test-run pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51784408227, тесты 1–6 success: apps/api/src/currencies/currencies.test.ts · linux - · e4c10d02b43c2ed7b98a2c01375b909bbd7c4abc
   - evidence: test-run pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51786206841, тесты 1–6 и 72 поломки из 72 success · linux - · 1019c2c84c14371dca8ddffbd50a0e4b66511343
+  - evidence: review pass · PR #548 · - - · 466821e6679d408997e1db00168feff9a5202c11
 - [ ] Тест: переезд сделки между проектами, где в другом проекте этой валюты нет или она в архиве: сумма и валюта не меняются.
   - evidence: test-run pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51784408227, тесты 1–6 success: apps/api/src/pipedrive-sync/deals.test.ts, describe «валюты проекта» · linux - · e4c10d02b43c2ed7b98a2c01375b909bbd7c4abc
   - evidence: test-run pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51786206841, тесты 1–6 и 72 поломки из 72 success · linux - · 1019c2c84c14371dca8ddffbd50a0e4b66511343
+  - evidence: review pass · PR #548 · - - · 466821e6679d408997e1db00168feff9a5202c11
 - [ ] Тест: права на экран и API, ключ API, проект-зеркало.
   - evidence: test-run pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51784408227, тесты 1–6 success: currencies.test.ts, currencies-page.test.tsx · linux - · e4c10d02b43c2ed7b98a2c01375b909bbd7c4abc
   - evidence: test-run pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51786206841, тесты 1–6 и 72 поломки из 72 success · linux - · 1019c2c84c14371dca8ddffbd50a0e4b66511343
+  - evidence: review pass · PR #548 · - - · 466821e6679d408997e1db00168feff9a5202c11
 - [ ] Списки и канбан не медленнее прежнего больше чем на 20 %, замер в одном прогоне.
   - evidence: test-run pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51783687050, «обновление, полный объём» success: сумма медиан 24 адресов 3923 → 3897 мс · linux - · 025584dfff289338e28d65a1a3554dfe710f0dfa
+  - evidence: review pass · PR #548 · - - · 466821e6679d408997e1db00168feff9a5202c11
 - [ ] Снимки экрана настроек: 390 и 1440 px, обе темы, uk и ru.
   - evidence: screenshot pass · .scratch/crm-build/evidence/38-currencies-{390,1440}-{light,dark}-{uk,ru}.png, прогон 51781007406 · linux dev · 095db9c44ec8e685b5e658afe8acf0f8143fa570
+  - evidence: review pass · PR #548 · - - · 466821e6679d408997e1db00168feff9a5202c11
 - [ ] `pnpm verify` зелёный (CI).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51787833331 · ci - · 466821e6679d408997e1db00168feff9a5202c11
 
 ## Результат
 
