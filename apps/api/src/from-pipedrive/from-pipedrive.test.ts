@@ -173,6 +173,29 @@ async function withLinks(
   }
 }
 
+/** В запись CRM `record` влита ещё и запись Pipedrive `id` со строкой `data`, пока идёт `check`. */
+async function withMerged(
+  [type, record]: readonly [type: string, record: string],
+  id: string,
+  data: Record<string, unknown>,
+  check: () => Promise<void>,
+): Promise<void> {
+  await h.owner
+    .insertInto('pipedrive_unmapped')
+    .values({
+      project_id: alpi,
+      entity_type: type,
+      entity_id: id,
+      data: JSON.stringify(data),
+    })
+    .execute()
+  try {
+    await withLinks(type, record, [id], check)
+  } finally {
+    await h.owner.deleteFrom('pipedrive_unmapped').where('entity_id', '=', id).execute()
+  }
+}
+
 const get = (who: Caller, type: Type, id: string, project = alpi) =>
   who.call(app, 'GET', `/v1/${type}/${id}/from-pipedrive`, { project })
 
@@ -385,20 +408,31 @@ describe('блок «Из Pipedrive»: каждый раздел', () => {
         (await shown(admin, 'contacts', ids.contact)).filter((text) => text.startsWith('phones'))
       expect(await found()).toEqual([bad, bad])
       // У слитой персоны тот же телефон: это повтор между записями, строк столько же.
-      await h.owner
-        .insertInto('pipedrive_unmapped')
-        .values({
-          project_id: alpi,
-          entity_type: 'contact',
-          entity_id: '9998',
-          data: JSON.stringify({ standard_fields: { phones: ['уточнити'] } }),
-        })
-        .execute()
-      await withLinks('contact', ids.contact, ['9998'], async () => {
+      const merged = { standard_fields: { phones: ['уточнити'] } }
+      await withMerged(['contact', ids.contact], '9998', merged, async () => {
         expect(await found()).toEqual([bad, bad])
       })
-      await h.owner.deleteFrom('pipedrive_unmapped').where('entity_id', '=', '9998').execute()
     })
+  })
+
+  it('сделки слили в Pipedrive: строка товара и файл с тем же id — раз, по оставшейся сделке', async () => {
+    const before = await shown(admin, 'deals', ids.deal)
+    const merged = {
+      deal_products: { [LINE]: { is_enabled: false, item_price: -9 } },
+      files: { 5002: { name: 'стара назва.mp4', reason: 'too_large', size: BIG } },
+    }
+    await withMerged(['deal', ids.deal], '9997', merged, async () => {
+      expect(await shown(admin, 'deals', ids.deal)).toEqual(before)
+    })
+    // Строка с другим id — другая, даже если выглядит так же.
+    const line = await recordId(alpi, 'deal_product', LINE)
+    const other = { deal_products: { 7002: { is_enabled: false } } }
+    await withMerged(['deal', ids.deal], '9997', other, () =>
+      withLinks('deal_product', line, ['7002'], async () => {
+        const disabled = 'product Курс is_enabled:  — disabled_line'
+        expect(await shown(admin, 'deals', ids.deal)).toEqual([...before, disabled].sort())
+      }),
+    )
   })
 
   it('непринятого нет — пустой список', async () => {

@@ -9,7 +9,7 @@ Kind: pr · Epic: crm-pipedrive-sync · Ticket: 45 · PR: - · Language: ru
 
 ## 2. Перечень показываемого — закрытый
 
-Code: `apps/api/src/from-pipedrive/values.ts:128-133` · key lines: 128, 129, 133
+Code: `apps/api/src/from-pipedrive/values.ts:134-139` · key lines: 134, 135, 139
 ```ts
   contact: {
     name: { reason: 'too_long', read: personName },
@@ -39,7 +39,7 @@ Code: `apps/api/src/from-pipedrive/unaccepted.ts:109-110` · key lines: 109, 110
 
 ## 4. Своё поле — по праву на его группу
 
-Code: `apps/api/src/from-pipedrive/unaccepted.ts:254-257` · key lines: 255, 256, 257
+Code: `apps/api/src/from-pipedrive/unaccepted.ts:261-264` · key lines: 262, 263, 264
 ```ts
     const field = fields.get(key)
     if (field === undefined) return integrations ? [customItem(key, left, null)] : []
@@ -52,21 +52,16 @@ Code: `apps/api/src/from-pipedrive/unaccepted.ts:254-257` · key lines: 255, 256
 - Требование: [Что сделать](../issues/45-unmapped-block.md#что-сделать)
 - Риски и пробелы test-ов: значение поля из архива не видит никто, как и в самой карточке.
 
-## 5. Адреса — без ключей
+## 5. Ключи из текста вырезаются с запасом
 
-Code: `apps/api/src/from-pipedrive/values.ts:56-63` · key lines: 56, 57, 62, 63
+Code: `apps/api/src/from-pipedrive/values.ts:74-76` · key lines: 74, 75, 76
 ```ts
-  const bare = raw.split(/[?#]/, 1)[0] ?? ''
-  if (!URL.canParse(raw)) return bare
-  const url = new URL(raw)
-  const names = [url.search, url.hash].flatMap((part) => [
-    ...new URLSearchParams(part.slice(1)).keys(),
-  ])
-  const secret = isPipedriveHost(url.hostname) || names.some((name) => SECRET_PARAM.test(name))
-  return secret ? bare : raw
+  const head = part.split(DELIMITER, 1)[0] ?? ''
+  if (leaks(head)) return `${head.split(EQUALS, 1)[0]}=…`
+  return leaks(part) || /pipedrive\.com/i.test(plain) ? head : part
 ```
-- Что делает: у адресов Pipedrive и у адресов с ключом или временной подписью оставляет только часть до `?` и `#`. Имя и пароль вырезаются у любого адреса ещё до этой функции. Обычный адрес не меняется.
-- Почему здесь: пункт 5 тикета. Правило общее для любого текста блока, а не только для файлов: ссылка может стоять и в заметке. Концом адреса считается только пробел или следующий адрес: апостроф и кавычка в имени файла раньше обрывали его, и подпись после них уходила в ответ.
+- Что делает: обрабатывает один кусок текста без пробелов. Есть в нём секретное имя перед `=` — остаётся начало до первого `?`, `#`, `;` или `&`, а если ключ раньше них — до `=`. Закодированные знаки считаются теми же.
+- Почему здесь: пункт 5 тикета. Прежний разбор решал, где кончается адрес и чей это параметр, и дважды ошибся: апостроф в имени файла и ссылка внутри другой ссылки оставляли подпись.
 - Без него: по скопированной подписи чужой человек открыл бы файл.
 - Требование: [Что сделать](../issues/45-unmapped-block.md#что-сделать)
 - Риски и пробелы test-ов: секрет узнаётся по имени параметра. Под незнакомым именем он остался бы.
@@ -133,7 +128,7 @@ const unmappedTypes = (type: string) => (type === 'deal' ? ['deal', 'lead'] : [t
 
 ## 10. Одинаковое считается по записи Pipedrive
 
-Code: `apps/api/src/from-pipedrive/unaccepted.ts:144-148` · key lines: 144, 146, 147
+Code: `apps/api/src/from-pipedrive/unaccepted.ts:151-155` · key lines: 151, 153, 154
 ```ts
       const nth = (own.get(key) ?? 0) + 1
       own.set(key, nth)
@@ -145,7 +140,7 @@ Code: `apps/api/src/from-pipedrive/unaccepted.ts:144-148` · key lines: 144, 146
 - Почему здесь: лид и сделка из него или слитые записи несут одно и то же. А два одинаковых непринятых телефона одной персоны — два значения.
 - Без него: блок называл бы меньше непринятого, чем есть, или повторял бы одно и то же.
 - Требование: [Результат](../issues/45-unmapped-block.md#результат)
-- Риски и пробелы test-ов: строки товара и файлы сюда не входят и не сводятся: у каждой свой id Pipedrive.
+- Риски и пробелы test-ов: строки товара и файлы сюда не входят: они сводятся по id Pipedrive (`byPipedriveId`).
 
 ## 11. Нечего показать — блока нет
 
@@ -179,7 +174,7 @@ Code: `apps/web/src/components/from-pipedrive/from-pipedrive-api.tsx:80-82` · k
    - Строки: `apps/api/src/pipedrive-sync/left-links.ts:128-129`
 2. Менеджеру закрыта группа полей, а значение поля из неё CRM не приняла. Что он увидит в блоке?
    - Ответ: ничего об этом поле, ни названия, ни значения.
-   - Строки: `apps/api/src/from-pipedrive/unaccepted.ts:254-257`
+   - Строки: `apps/api/src/from-pipedrive/unaccepted.ts:261-264`
 3. Почему слияние двух контактов не переносит строки `pipedrive_unmapped`?
    - Ответ: чтение само собирает строки слитых записей, поэтому и откату возвращать нечего.
    - Строки: `apps/api/src/from-pipedrive/unaccepted.ts:109-110`

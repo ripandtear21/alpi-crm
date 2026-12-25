@@ -121,15 +121,22 @@ export async function unacceptedOf(
   if (type !== 'task') {
     items.push(...onceAcross(await customItems(reader, type, rows, lines.purchases)))
   }
-  // Строка товара и файл Pipedrive — у одной записи: одинаковые на вид — разные, и видны все.
-  for (const row of rows) items.push(...lineItems(row.products, lines.names))
-  for (const row of rows) items.push(...fileItems(row.files))
-  if (type !== 'task') {
-    const notes = await unmappedRows(db, ['note'], await notesOf(db, type, ids))
-    for (const note of notes) items.push(...fileItems(note.files))
-  }
+  // У строки товара и у файла свой id Pipedrive: одинаковые на вид, но с разным id — разные.
+  items.push(...lineItems(byPipedriveId(rows.map((row) => row.products)), lines.names))
+  const notes =
+    type === 'task' ? [] : await unmappedRows(db, ['note'], await notesOf(db, type, ids))
+  items.push(...fileItems(byPipedriveId([...rows, ...notes].map((row) => row.files))))
   return items
 }
+
+/**
+ * Разделы `id Pipedrive → запись` нескольких строк одним. Сделки слили в Pipedrive — строка товара остаётся и
+ * в разделе слитой, и в разделе оставшейся: повторный id — по первой строке, она у оставшейся (unmappedRows).
+ */
+const byPipedriveId = (sections: readonly unknown[]): Record<string, unknown> =>
+  Object.fromEntries(
+    sections.toReversed().flatMap((section) => (isObject(section) ? Object.entries(section) : [])),
+  )
 
 /**
  * Значения записей Pipedrive (`records` — по списку на запись) одним списком. Лид и сделка из него или слитые

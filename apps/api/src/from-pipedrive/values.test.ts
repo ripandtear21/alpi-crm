@@ -108,6 +108,7 @@ describe('адреса и ключи', () => {
     'upload_token',
     'client_secret',
     'password',
+    'pwd',
     'Signature',
     'Credential',
     'Policy',
@@ -132,9 +133,77 @@ describe('адреса и ключи', () => {
     )
   })
 
-  it('обычный адрес и текст — как есть', () => {
-    const text = "https://example.com/об'єкт?page=2#b і ціна 5; а чи так? x=1"
+  it.each([
+    "https://example.com/об'єкт?page=2#b і ціна 5; а чи так? x=1",
+    'ключ = 5, ціна=7; token та password без значення; знижка 10% (a&b)',
+    'https://medium.com/@user і https://example.com/a%2Fb?q=50%25&n=%ZZ',
+    'https://example.com/tokens?page=2',
+    'рядок\nрядок\t\u00a0кінець',
+  ])('обычный адрес и текст — как есть: %j', (text) => {
     expect(publicText(text)).toBe(text)
+  })
+
+  it('слово с `=` в обычном тексте: вырезан один кусок', () => {
+    expect(publicText('Умови: policy=2026; решта = без змін?')).toBe(
+      'Умови: policy=… решта = без змін?',
+    )
+  })
+
+  it.each([
+    ['https://site.example.com/login?next=/files/5?token=S', 'https://site.example.com/login'],
+    ['https://files.example.com/a?page=2;sig=S', 'https://files.example.com/a'],
+    ['files.example.com/a?page=2#sig=S', 'files.example.com/a'],
+    ['https://files.example.com/a;sig=S', 'https://files.example.com/a'],
+    ['files.example.com/a&key=S', 'files.example.com/a'],
+    [
+      'https://files.example.com/мій файл.pdf?page=2#token=S',
+      'https://files.example.com/мій файл.pdf',
+    ],
+    [
+      'https://www.google.com/url?q=https%3A%2F%2Ffiles.example.com%2Fa%3FX-Amz-Signature%3DS',
+      'https://www.google.com/url',
+    ],
+    // Закодирован дважды и четырежды; рядом — негодная последовательность.
+    ['https://example.com/go?n=%ZZ&u=a%253Fsig%253DS', 'https://example.com/go'],
+    ['https://example.com/go?u=a%2525253Fto%2525256Ben%2525253DS', 'https://example.com/go'],
+    // Разделители только закодированные, и разделителя нет вовсе.
+    ['https://example.com/go/files%3Fsig%3DS', 'https://example.com/go/files'],
+    ['api_token%3DS', 'api_token=…'],
+    // Ключ раньше первого разделителя.
+    ['api_token=S&page=2', 'api_token=…'],
+    ['"api_token=S;page=2"', '"api_token=…'],
+  ])('ключ внутри другого параметра или закодирован: %s', (text, shown) => {
+    expect(publicText(text)).toBe(shown)
+  })
+
+  it('адрес Pipedrive без схемы, вложенный и закодированный — без параметров', () => {
+    expect(publicText('vygadka.pipedrive.com/b?x=5')).toBe('vygadka.pipedrive.com/b')
+    expect(publicText('https://example.com/go?u=https%3A%2F%2Fvygadka%2Epipedrive%2Ecom')).toBe(
+      'https://example.com/go',
+    )
+  })
+
+  it('имя и пароль — у любой схемы и в закодированном адресе', () => {
+    expect(publicText('ftp://user:pass@files.example.com/a?page=2')).toBe(
+      'ftp://files.example.com/a?page=2',
+    )
+    expect(publicText('https://user:p%2Fss@files.example.com/a')).toBe(
+      'https://files.example.com/a',
+    )
+    expect(publicText('https://example.com/go?u=ftp%3A%2F%2Fuser%3Apass%40files.example.com')).toBe(
+      'https://example.com/go?u=ftp://files.example.com',
+    )
+  })
+
+  it('время растёт вместе с длиной, а не с её квадратом', () => {
+    const LENGTH = 65_000
+    const parts = ['a', 'token', '%', '%25', '25', '://', '://a:', 'a=', 'sig?', 'key;', '@']
+    const started = performance.now()
+    for (const part of parts) {
+      publicText(part.repeat(LENGTH / part.length))
+      publicText(`%${part.repeat(LENGTH / part.length)}=`)
+    }
+    expect(performance.now() - started).toBeLessThan(1_500)
   })
 
   it.each([
@@ -152,7 +221,7 @@ describe('адреса и ключи', () => {
     expect(publicText(`api_token=ab${sign}cdef далі`)).toBe('api_token=… далі')
   })
 
-  it('адрес внутри разметки: подписи нет, следующий адрес разобран отдельно', () => {
+  it('адрес внутри разметки: подписи и всего после неё нет', () => {
     expect(publicText('<a href="https://files.example.com/a.pdf?sig=0123abcd">файл</a>')).toBe(
       '<a href="https://files.example.com/a.pdf',
     )
@@ -163,12 +232,10 @@ describe('адреса и ключи', () => {
 
   it('адрес с пробелом в пути, без `https://` или с негодным портом — тоже без ключа', () => {
     expect(publicText('https://files.example.com/мій файл.pdf?X-Amz-Date=1&sig=0123 далі')).toBe(
-      'https://files.example.com/мій файл.pdf?X-Amz-Date=…&sig=… далі',
+      'https://files.example.com/мій файл.pdf далі',
     )
-    expect(publicText('files.example.com/a?page=2&key=0123abcd')).toBe(
-      'files.example.com/a?page=2&key=…',
-    )
-    expect(publicText('https://user:pass@files.example.com:0123x/a?page=2')).toBe(
+    expect(publicText('files.example.com/a?page=2&key=0123abcd')).toBe('files.example.com/a')
+    expect(publicText('https://user:pass@files.example.com:0123x/a?key=0123')).toBe(
       'https://files.example.com:0123x/a',
     )
   })

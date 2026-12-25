@@ -6,7 +6,6 @@ import {
   type UnacceptedValue,
 } from '@alpi/shared'
 import { MAX_KEYS } from '../contacts/phones.ts'
-import { isPipedriveHost } from '../pipedrive-filters/client.ts'
 
 // Непринятые значения Pipedrive словами карточки (тикет crm-pipedrive-sync/45): из разделов строки
 // `pipedrive_unmapped` (пишет apps/api/src/pipedrive-sync) — строки блока «Из Pipedrive». Здесь только
@@ -39,39 +38,46 @@ export const isObject = (value: unknown): value is Record<string, unknown> =>
 const entries = (section: unknown): [string, unknown][] =>
   isObject(section) ? Object.entries(section) : []
 
-// Адрес в тексте кончается пробелом или началом следующего адреса. Кавычки, апостроф и угловые скобки его
-// не завершают: лишнее вырезать безопаснее, чем отдать ключ, который стоит после них.
-const URL_IN_TEXT = /https?:\/\/(?:(?!https?:\/\/)\S)+/gi
-/** Имя и пароль в адресе: `https://имя:пароль@сайт`. */
-const LOGIN_IN_URL = /(https?:\/\/)[^\s/?#]*@/gi
-/** Параметры адреса, которые открывают чужое: ключи, временные подписи хранилищ (`;` — после `&amp;`). */
-const SECRET_PARAM =
-  /token|secret|password|signature|credential|policy|expires|apikey|key$|(^|;)(sig$|x-amz-)/i
-/** Параметр вне разобранного адреса: в пути был пробел, у адреса нет `https://`. */
-const PARAM_IN_TEXT = /([?&#;])([^\s=?&#;]+)=[^\s&]*/g
-const TOKEN_IN_TEXT = /\b(api_token|access_token)=[^\s&]+/gi
+// Ключи в тексте. Значение ключа стоит после `=`, поэтому у куска без пробелов с секретным именем остаётся
+// только начало — до первого разделителя параметров или до `=`. Где кончается адрес и чей параметр, решать
+// не нужно: лишнее вырезать безопаснее, чем отдать ключ. Всё — за один проход по тексту.
 
-/** Адрес без ключей: у адресов Pipedrive и у любых с SECRET_PARAM параметров нет вовсе. */
-function publicUrl(raw: string): string {
-  const bare = raw.split(/[?#]/, 1)[0] ?? ''
-  if (!URL.canParse(raw)) return bare
-  const url = new URL(raw)
-  const names = [url.search, url.hash].flatMap((part) => [
-    ...new URLSearchParams(part.slice(1)).keys(),
-  ])
-  const secret = isPipedriveHost(url.hostname) || names.some((name) => SECRET_PARAM.test(name))
-  return secret ? bare : raw
+/** Имена параметров, которые открывают чужое: ключи, пароли, временные подписи хранилищ. */
+const SECRET_NAME =
+  /token|secret|password|pwd|signature|credential|policy|expires|apikey|x-amz-|key$|(?:^|[^a-z])sig$/i
+/** `?`, `#`, `;`, `&` — и закодированные, сколько бы раз их ни кодировали (`%3F`, `%253F`). */
+const DELIMITER = /[?#;&]|%(?:25)*(?:3f|23|3b|26)/i
+const EQUALS = /=|%(?:25)*3d/i
+
+/** Знаки ASCII вместо `%XX`, во вложенных адресах тоже (`%253D` → `=`); негодное остаётся как есть. */
+const decoded = (text: string): string =>
+  text.replace(/%(?:25)*([0-7][\da-f])/gi, (_, hex: string) =>
+    String.fromCharCode(Number.parseInt(hex, 16)),
+  )
+
+/** Без имени и пароля в адресе любой схемы: `https://имя:пароль@сайт`. */
+const withoutLogin = (text: string): string => text.replace(/(:\/\/)[^\s/?#]*@/g, '$1')
+
+/** Есть ли в тексте значение секретного параметра. */
+const leaks = (text: string): boolean =>
+  decoded(text)
+    .split('=')
+    .slice(0, -1)
+    .some((before) => SECRET_NAME.test(before.split(DELIMITER).at(-1) ?? ''))
+
+/** Кусок текста без пробелов — без ключей; у адресов Pipedrive параметров нет вовсе. */
+function publicPart(raw: string): string {
+  const open = withoutLogin(raw)
+  const plain = decoded(open)
+  const bare = withoutLogin(plain)
+  const part = bare === plain ? open : bare
+  const head = part.split(DELIMITER, 1)[0] ?? ''
+  if (leaks(head)) return `${head.split(EQUALS, 1)[0]}=…`
+  return leaks(part) || /pipedrive\.com/i.test(plain) ? head : part
 }
 
 /** Текст без ключей, временных подписей, имён и паролей в адресах. */
-export const publicText = (text: string): string =>
-  text
-    .replace(LOGIN_IN_URL, '$1')
-    .replace(URL_IN_TEXT, publicUrl)
-    .replace(PARAM_IN_TEXT, (param: string, before: string, name: string) =>
-      SECRET_PARAM.test(name) ? `${before}${name}=…` : param,
-    )
-    .replace(TOKEN_IN_TEXT, '$1=…')
+export const publicText = (text: string): string => text.replace(/\S+/g, publicPart)
 
 /** Значение Pipedrive текстом: строка, число, список, составное (`value`, `until`, `currency`). */
 export function valueText(raw: unknown): string | null {
