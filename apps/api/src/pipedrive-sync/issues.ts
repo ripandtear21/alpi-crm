@@ -116,6 +116,33 @@ export function rejectedIssueCode(error: unknown): string | null {
 }
 
 /**
+ * Свои SQLSTATE триггеров базы об одной записи (REJECTED_ISSUES): открытая сделка на
+ * удалённом этапе (DL001), причина проигрыша в архиве (DL002), товар в архиве (DP001). Общий
+ * P0001 (`raise exception` без кода — права, инварианты проекта) сюда не входит: он не о данных
+ * записи и повторился бы на каждой.
+ */
+const RECORD_TRIGGER_CODES: ReadonlySet<string> = new Set(Object.keys(REJECTED_ISSUES))
+
+/**
+ * Ошибка одной записи, а не загрузки: данные не той формы (разбор pd-schema.ts), отказ
+ * ограничения базы (SQLSTATE классов 22 и 23) или триггера о данных записи
+ * (RECORD_TRIGGER_CODES). Её код — для итога; текста ошибки в итоге нет: в DETAIL базы бывают
+ * значения записи.
+ */
+export function recordErrorCode(error: unknown): string | null {
+  const code = sqlState(error)
+  if (typeof code === 'string' && /^(22|23)[0-9A-Z]{3}$/.test(code)) return code
+  if (typeof code === 'string' && RECORD_TRIGGER_CODES.has(code)) return code
+  if (
+    error instanceof Error &&
+    /^Pipedrive .*(запись не той формы|нет update_time)/.test(error.message)
+  ) {
+    return 'FORMAT'
+  }
+  return null
+}
+
+/**
  * Запись копии `fn` (транзакция `withSyncProject`) с проблемой отказа триггера: отказ
  * (REJECTED_ISSUES) — блокирующая проблема `key` в проекте записи своей транзакцией (запись уже
  * откатилась), и ошибка идёт дальше — в `failed` итога, как раньше. Другая ошибка — как есть.

@@ -9,7 +9,7 @@ import {
 import { type Kysely, sql, type Transaction } from 'kysely'
 import { withSyncProject } from './context.ts'
 import type { DealWrite } from './deals.ts'
-import { unmappedFieldIssues } from './fields.ts'
+import { fieldFailure, unmappedFieldIssues } from './fields.ts'
 import {
   DEAL_LABEL_LIMIT,
   newIssues,
@@ -440,7 +440,8 @@ async function syncProjectLabels(
  * Справочник меток в проектах `projectIds` (проекты маршрутов загрузки, опроса или сверки) по
  * списку `deal_labels` (fetchDealLabelField). Список пуст — поля меток нет в ответе Pipedrive:
  * справочник не трогается. Каждый проект — своя транзакция `withSyncProject`, затем проблема
- * UNMAPPED_FIELD поля `label`: открывается, если вариант не лёг, иначе закрывается.
+ * UNMAPPED_FIELD поля `label`: открывается, если вариант не лёг, иначе закрывается. База не приняла
+ * поле (fieldFailure) — справочник проекта остаётся прежним с той же проблемой, проход идёт дальше.
  */
 export async function syncLabelDictionary(
   db: Kysely<Database>,
@@ -451,9 +452,14 @@ export async function syncLabelDictionary(
   const field = list.map(readLabelField).find((f) => f !== null)
   if (!field) return total
   for (const projectId of projectIds) {
-    const report = await withSyncProject(db, projectId, (trx) =>
-      syncProjectLabels(trx, projectId, field),
-    )
+    let report = { ...emptyReport(), unmapped: Math.max(1, field.options.length) }
+    try {
+      report = await withSyncProject(db, projectId, (trx) =>
+        syncProjectLabels(trx, projectId, field),
+      )
+    } catch (error) {
+      if (fieldFailure(error) === null) throw error
+    }
     const [issue] = unmappedFieldIssues(projectId, 'deal', [LABEL_FIELD_KEY])
     if (issue && report.unmapped > 0) await raiseIssue(db, issue)
     else if (issue) await resolveIssue(db, issue)

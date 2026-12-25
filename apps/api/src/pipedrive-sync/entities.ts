@@ -7,7 +7,6 @@ import {
   type PipedriveSyncClient,
   type Query,
 } from '../pipedrive-filters/client.ts'
-import { sqlState } from '../roles/roles.ts'
 import type { ArchiveList, ListLookup } from './archive.ts'
 import {
   type DealIndex,
@@ -48,7 +47,7 @@ import {
 import { dealPages, fetchDeals, upsertDeal } from './deals.ts'
 import { fetchDictionaries, syncDictionaries } from './dictionaries.ts'
 import { fetchPdFields, filledFieldKeys, type PdField, syncProjectFields } from './fields.ts'
-import { REJECTED_ISSUES } from './issues.ts'
+import { recordErrorCode } from './issues.ts'
 import { labelFieldList, personLabels, syncLabelDictionary, writeDealLabels } from './labels.ts'
 import {
   ARCHIVED_LEADS_PATH,
@@ -88,10 +87,10 @@ import { fetchUsers, type PipedriveUser, type SyncedUser, upsertUser } from './u
 //   load.ts не начинает загрузку, если маршрут, проект по умолчанию или хоть одна ссылка
 //   Pipedrive (external_link) — вне проектов загрузки.
 // - Ошибка записи одной записи (данные не той формы, отказ ограничения базы — SQLSTATE 22, 23,
-//   отказ триггера о данных записи — RECORD_TRIGGER_CODES) не останавливает загрузку: запись — в
+//   отказ триггера о данных записи — recordErrorCode, issues.ts) не останавливает загрузку: запись — в
 //   `failed` (id и код, без данных). Любая другая ошибка (соединение, Pipedrive, права)
 //   останавливает: следующий запуск продолжит эту сущность с последнего сохранённого места
-//   (WriteProgress; тикет 31).
+//   (WriteProgress; тикет 31). Поле, которое база не приняла, пропускается так же (fields.ts; тикет 48).
 
 /** Сущности первичной загрузки в порядке зависимостей. */
 export const LOAD_ENTITIES = [
@@ -499,33 +498,6 @@ export function createLoadContext(
     skippedDeals: skippedDeals.get,
   }
   return ctx
-}
-
-/**
- * Свои SQLSTATE триггеров базы об одной записи (REJECTED_ISSUES, issues.ts): открытая сделка на
- * удалённом этапе (DL001), причина проигрыша в архиве (DL002), товар в архиве (DP001). Общий
- * P0001 (`raise exception` без кода — права, инварианты проекта) сюда не входит: он не о данных
- * записи и повторился бы на каждой.
- */
-const RECORD_TRIGGER_CODES: ReadonlySet<string> = new Set(Object.keys(REJECTED_ISSUES))
-
-/**
- * Ошибка одной записи, а не загрузки: данные не той формы (разбор pd-schema.ts), отказ
- * ограничения базы (SQLSTATE классов 22 и 23) или триггера о данных записи
- * (RECORD_TRIGGER_CODES). Её код — для итога; текста ошибки в итоге нет: в DETAIL базы бывают
- * значения записи.
- */
-export function recordErrorCode(error: unknown): string | null {
-  const code = sqlState(error)
-  if (typeof code === 'string' && /^(22|23)[0-9A-Z]{3}$/.test(code)) return code
-  if (typeof code === 'string' && RECORD_TRIGGER_CODES.has(code)) return code
-  if (
-    error instanceof Error &&
-    /^Pipedrive .*(запись не той формы|нет update_time)/.test(error.message)
-  ) {
-    return 'FORMAT'
-  }
-  return null
 }
 
 /** Пишет одну запись `fn`; исходы — в `result`, ошибка одной записи — в `failed`. */
@@ -944,6 +916,7 @@ export const ENTITIES: readonly EntityDef[] = [
           add(result, 'retyped', report.retyped.length)
           add(result, 'unmapped', report.unmapped.length)
           add(result, 'group_restricted', report.groupRestricted.length)
+          result.failed.push(...report.failed.map(({ key, code }) => ({ id: key, code })))
         }
       }
       // Справочник меток — в проекты маршрутов среди проектов записи.
