@@ -68,25 +68,6 @@ export function textMatch(q: string, pattern: string, matches: TextMatches) {
   return matches === 'similar' ? sql`${q} <% text` : sql`(text ilike ${pattern} or ${q} <% text)`
 }
 
-/** Кириллица: у каждой буквы ровно одна строчная и одна заглавная, других пар база не знает. */
-const CYRILLIC = /^[А-Яа-яЁёІіЇїЄєҐґ]$/
-
-/**
- * Подстрока `q` из одного-двух знаков без учёта регистра. ILIKE переводит в строчные каждую строку
- * таблицы, и на 220 тысячах сделок это сотни миллисекунд; LIKE по всем написаниям (их не больше
- * четырёх) находит то же. Другие буквы — по-прежнему ILIKE: у «k» есть и третье написание, знак
- * кельвина.
- */
-function shortSubstring(q: string): RawBuilder<unknown> {
-  let spellings = ['']
-  for (const ch of q) {
-    const cases = [...new Set([ch.toLowerCase(), ch.toUpperCase()])]
-    if (cases.length > 1 && !CYRILLIC.test(ch)) return sql`text ilike ${likePattern(q)}`
-    spellings = spellings.flatMap((start) => cases.map((end) => start + end))
-  }
-  return sql`text like any(${spellings.map(likePattern)}::text[])`
-}
-
 /**
  * Кандидаты из представления `view` под текст `q` (textMatch). Подстроку короче трёх знаков
  * триграммный индекс не ищет, и в одном условии с ней база считала похожесть у каждой строки.
@@ -95,7 +76,7 @@ function shortSubstring(q: string): RawBuilder<unknown> {
  */
 export function textCandidates(view: string, q: string, pattern: string, matches: TextMatches) {
   if (matches === 'similar' || q.length > 2) return candidates(view, textMatch(q, pattern, matches))
-  return sql<string>`(${candidates(view, shortSubstring(q))}
+  return sql<string>`(${candidates(view, sql`text ilike ${pattern}`)}
     union ${candidates(view, textMatch(q, pattern, 'similar'))})`
 }
 

@@ -3,13 +3,13 @@ import type { ContactView } from '../contacts/contacts.ts'
 import { type ApiHarness, type SignedInUser, startApiHarness } from '../testing/api-harness.ts'
 import type { SearchResponse } from './search.ts'
 
-// Поиск по двум знакам не различает регистр — ни у кириллицы, ни у латиницы (тикет crm-build/26):
-// такую подстроку ищут всеми написаниями вместо ILIKE (match.ts, shortSubstring). Запросы — из
-// середины слова: начало слова нашли бы и похожие слова, и потерянный регистр остался бы незамечен.
+// Поиск по двум знакам не различает регистр — ни у кириллицы, ни у латиницы. Подстрока и похожие
+// слова ищутся у него порознь (match.ts, textCandidates; тикет crm-build/26), поэтому запросы — из
+// середины слова: начало слова нашли бы и похожие слова, и потеря подстроки осталась бы незамечена.
 // Имена вымышленные.
 
-/** K — знак кельвина: строчная у него тоже «k». */
-const KELVIN = 'EriKa'
+/** \u212A — знак кельвина: строчная у него тоже «k». */
+const KELVIN = 'Eri\u212Aa'
 const NAMES = [
   ...['Соломія', 'СОЛОМІЯ', 'сОлОмІя'],
   ...['Заїзд', 'ЗАЇЗД', 'зАїЗд'],
@@ -87,7 +87,7 @@ describe('поиск по двум знакам', () => {
     // Пустой ответ и отрезанный десятью строками ничего не проверили бы.
     expect(wanted.length).toBeGreaterThan(1)
     expect(wanted.length).toBeLessThanOrEqual(10)
-    for (const q of [...spellings(part), ...(part === 'ik' ? ['iK'] : [])]) {
+    for (const q of [...spellings(part), ...(part === 'ik' ? ['i\u212A'] : [])]) {
       const asked = encodeURIComponent(q)
       const header = await read<SearchResponse>(`/v1/search?q=${asked}`)
       const window = await read<SearchResponse>(`/v1/search?deals_by_contact=true&q=${asked}`)
