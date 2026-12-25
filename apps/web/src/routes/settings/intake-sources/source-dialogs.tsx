@@ -1,15 +1,22 @@
 import {
   can,
+  FIELD_MONEY_CURRENCIES,
+  type FieldMoneyCurrency,
   fieldGroupAccess,
   INTAKE_DEAL_MODES,
+  INTAKE_DEAL_TARGETS,
   INTAKE_FIELD_KEYS,
   type IntakeDealMode,
+  type IntakeDealTarget,
   type IntakeSourceField,
+  type IntakeSourceFieldInput,
   type IntakeSourceSummary,
   type IntakeSourceUpdateInput,
+  isIntakeDealTarget,
   MAX_INTAKE_FIELD_KEY_LENGTH,
   MAX_INTAKE_SOURCE_FIELDS,
   MAX_INTAKE_SOURCE_NAME_LENGTH,
+  mapsIntakeTarget,
   type RolePermissions,
 } from '@alpi/shared'
 import { useQuery } from '@tanstack/react-query'
@@ -260,12 +267,26 @@ interface Row {
   uid: number
   saved: IntakeSourceField | null
   key: string
-  fieldId: string
+  /** Куда писать: поле самой сделки (`amount`), id пользовательского поля или '' — не выбрано. */
+  to: string
+  /** Валюта суммы, в значении которой она не названа; уходит только у суммы. */
+  currency: FieldMoneyCurrency
+}
+
+const targetOf = (to: string): IntakeDealTarget | null => (isIntakeDealTarget(to) ? to : null)
+
+const mappingInput = ({ saved, key, to, currency }: Row): IntakeSourceFieldInput => {
+  if (saved) return { id: saved.id }
+  const target = targetOf(to)
+  if (target === null) return { key, fieldId: to }
+  return target === 'amount' ? { key, target, currency } : { key, target }
 }
 
 /**
  * Соответствия «ключ заявки → поле сделки». Нетронутая строка уходит в API по id: так сохраняются и
  * соответствие с полем, которого роль не видит, и неработающее. Неработающему поле выбирают заново.
+ * Поля самой сделки — сумма, дата закрытия, метки, организация (тикет crm-intake/18) — в том же
+ * выборе, первыми.
  */
 export function FieldsDialog({
   api,
@@ -303,10 +324,13 @@ export function FieldsDialog({
       uid,
       saved,
       key: saved.key,
-      fieldId: saved.problem === null ? (saved.field?.id ?? '') : '',
+      to: saved.problem === null ? (saved.target ?? saved.field?.id ?? '') : '',
+      currency: saved.currency ?? FIELD_MONEY_CURRENCIES[0],
     })),
   )
   const [missing, setMissing] = useState(false)
+  // Туда, куда роль сама не пишет, API направить значение тоже не даст.
+  const targets = INTAKE_DEAL_TARGETS.filter((target) => mapsIntakeTarget(permissions, target))
   const choices = (fields.data ?? [])
     // Поле, которое роль сама менять не может, API не примет.
     .filter(
@@ -319,10 +343,10 @@ export function FieldsDialog({
   // Ключи этого источника — первыми, дальше постоянные поля заявки.
   const hints = [...new Set([...(keys.data ?? []), ...INTAKE_FIELD_KEYS])]
 
-  const edit = (uid: number, change: Partial<Pick<Row, 'key' | 'fieldId'>>) =>
+  const edit = (uid: number, change: Partial<Pick<Row, 'key' | 'to' | 'currency'>>) =>
     setRows(rows.map((row) => (row.uid === uid ? { ...row, saved: null, ...change } : row)))
   const input = (): IntakeSourceUpdateInput | null => {
-    if (rows.some((row) => !row.saved && (row.key.trim() === '' || row.fieldId === ''))) {
+    if (rows.some((row) => !row.saved && (row.key.trim() === '' || row.to === ''))) {
       setMissing(true)
       return null
     }
@@ -332,7 +356,7 @@ export function FieldsDialog({
     if (same) return {}
     return {
       fieldsBefore: source.fields.map((field) => field.id),
-      fields: rows.map(({ saved, key, fieldId }) => (saved ? { id: saved.id } : { key, fieldId })),
+      fields: rows.map(mappingInput),
     }
   }
 
@@ -360,11 +384,14 @@ export function FieldsDialog({
         <ul className="intake-sources__mappings">
           {rows.map((row, i) => {
             const { saved } = row
-            const chosen = choices.find(({ field }) => field.id === row.fieldId)?.field
+            const target = targetOf(row.to)
+            const chosen = choices.find(({ field }) => field.id === row.to)?.field
             const elsewhere =
               chosen && chosen.pipelines !== 'all' && !chosen.pipelines.includes(source.pipeline.id)
             // Поле соответствия роль сама не меняет: ключ к нему API тоже не примет.
-            const locked = saved?.problem === null && fields.isSuccess && !chosen
+            const locked =
+              saved?.problem === null &&
+              (target ? !targets.includes(target) : fields.isSuccess && !chosen)
             const broken = saved?.problem
               ? t(`fields.problem.${saved.problem}`, {
                   name: saved.field ? fieldName(saved.field) : '',
@@ -390,30 +417,71 @@ export function FieldsDialog({
                 {saved?.hidden ? (
                   <p className="intake-sources__mapping-hidden">{t('fields.hidden')}</p>
                 ) : (
-                  <Field
-                    label={t('fields.field')}
-                    hint={elsewhere ? t('fields.otherPipeline') : undefined}
-                    error={
-                      broken ??
-                      (missing && !saved && row.fieldId === '' ? t('form.required') : undefined)
-                    }
-                  >
-                    <Select
-                      value={row.fieldId}
-                      onChange={(event) => edit(row.uid, { fieldId: event.target.value })}
+                  <div className="intake-sources__mapping-target">
+                    <Field
+                      label={t('fields.field')}
+                      hint={
+                        target
+                          ? t(`fields.targetHint.${target}`)
+                          : elsewhere
+                            ? t('fields.otherPipeline')
+                            : undefined
+                      }
+                      error={
+                        broken ??
+                        (missing && !saved && row.to === '' ? t('form.required') : undefined)
+                      }
                     >
-                      <option value="">{t('fields.choose')}</option>
-                      {/* Поле есть в соответствии, но списка ещё нет или роль его не меняет. */}
-                      {!chosen && saved?.field && saved.problem === null && (
-                        <option value={saved.field.id}>{fieldName(saved.field)}</option>
-                      )}
-                      {choices.map(({ field, name }) => (
-                        <option key={field.id} value={field.id}>
-                          {name}
-                        </option>
-                      ))}
-                    </Select>
-                  </Field>
+                      <Select
+                        value={row.to}
+                        onChange={(event) => edit(row.uid, { to: event.target.value })}
+                      >
+                        <option value="">{t('fields.choose')}</option>
+                        {/* Поле есть в соответствии, но списка ещё нет или роль его не меняет. */}
+                        {!chosen && saved?.field && saved.problem === null && (
+                          <option value={saved.field.id}>{fieldName(saved.field)}</option>
+                        )}
+                        {target && !targets.includes(target) && (
+                          <option value={target}>{t(`fields.target.${target}`)}</option>
+                        )}
+                        {targets.length > 0 && (
+                          <optgroup label={t('fields.dealGroup')}>
+                            {targets.map((item) => (
+                              <option key={item} value={item}>
+                                {t(`fields.target.${item}`)}
+                              </option>
+                            ))}
+                          </optgroup>
+                        )}
+                        {choices.length > 0 && (
+                          <optgroup label={t('fields.customGroup')}>
+                            {choices.map(({ field, name }) => (
+                              <option key={field.id} value={field.id}>
+                                {name}
+                              </option>
+                            ))}
+                          </optgroup>
+                        )}
+                      </Select>
+                    </Field>
+                    {target === 'amount' && (
+                      <Field label={t('fields.currency')} hint={t('fields.currencyHint')}>
+                        <Select
+                          value={row.currency}
+                          disabled={locked}
+                          onChange={(event) =>
+                            edit(row.uid, { currency: event.target.value as FieldMoneyCurrency })
+                          }
+                        >
+                          {FIELD_MONEY_CURRENCIES.map((currency) => (
+                            <option key={currency} value={currency}>
+                              {currency}
+                            </option>
+                          ))}
+                        </Select>
+                      </Field>
+                    )}
+                  </div>
                 )}
                 <Button
                   variant="quiet"
@@ -432,7 +500,8 @@ export function FieldsDialog({
           disabled={rows.length >= MAX_INTAKE_SOURCE_FIELDS}
           onClick={() => {
             const uid = nextUid.current++
-            setRows([...rows, { uid, saved: null, key: '', fieldId: '' }])
+            const currency = FIELD_MONEY_CURRENCIES[0]
+            setRows([...rows, { uid, saved: null, key: '', to: '', currency }])
           }}
         >
           {t('fields.add')}

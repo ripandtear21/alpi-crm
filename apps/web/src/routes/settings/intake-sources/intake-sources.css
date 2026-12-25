@@ -87,6 +87,14 @@
   margin-top: 2rem;
 }
 
+/* Поле сделки и под ним валюта суммы. */
+.intake-sources__mapping-target {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-2);
+  min-width: 0;
+}
+
 .intake-sources__mapping-hidden {
   margin: 1.75rem 0 0;
   color: var(--ink-2);

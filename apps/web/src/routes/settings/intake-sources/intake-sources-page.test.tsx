@@ -610,6 +610,127 @@ describe('экран источников: настройка (тикет crm-in
     expect(within(field).getAllByRole('option')).toHaveLength(2)
   })
 
+  it('поля самой сделки (тикет crm-intake/18): сумма с валютой, дата, метки, организация — уходят своими именами', async () => {
+    const api = await renderAt('/settings/intake-sources')
+    const { dialog } = await openDialog('Поля угоди')
+    const add = (n: number, key: string, target: string) => {
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Додати поле' }))
+      const row = within(dialog).getByRole('listitem', { name: `Відповідність ${n}` })
+      fireEvent.change(within(row).getByRole('combobox', { name: /Ключ у реєстрації/ }), {
+        target: { value: key },
+      })
+      pick(within(row).getByRole('combobox', { name: 'Поле угоди' }), target)
+      return row
+    }
+    const sum = add(1, 'budget', 'Сума')
+    const currency = within(sum).getByRole('combobox', { name: 'Валюта' }) as HTMLSelectElement
+    expect(currency.value).toBe('EUR')
+    expect(sum.textContent).toContain('Якщо в угоді вже є сума або товари, вона не зміниться.')
+    pick(currency, 'UAH')
+    const day = add(2, 'start', 'Очікувана дата закриття')
+    // Валюта — только у суммы.
+    expect(within(day).queryByRole('combobox', { name: 'Валюта' })).toBeNull()
+    expect(add(3, 'tags', 'Мітки').textContent).toContain('Нових міток CRM не створює')
+    expect(add(4, 'company', 'Організація').textContent).toContain('CRM її створить')
+    save(dialog)
+    const card = await screen.findByRole('article', { name: 'Лендинг вебінару' })
+    await waitFor(() => expect(card.textContent).toContain('budget → Сума (UAH)'))
+    expect(card.textContent).toContain('start → Очікувана дата закриття')
+    expect(card.textContent).toContain('tags → Мітки')
+    expect(card.textContent).toContain('company → Організація')
+    expect(updates(api)).toEqual([
+      {
+        fieldsBefore: [],
+        fields: [
+          { key: 'budget', target: 'amount', currency: 'UAH' },
+          { key: 'start', target: 'expectedCloseDate' },
+          { key: 'tags', target: 'labelIds' },
+          { key: 'company', target: 'organizationId' },
+        ],
+      },
+    ])
+  })
+
+  it('сохранённая сумма: без правки уходит по id, со сменой валюты — новым соответствием', async () => {
+    const api = fakeIntakeSourcesApi()
+    const [source] = api.sources
+    if (!source) throw new Error('нет источника')
+    const kept = { field: null, hidden: false, problem: null }
+    source.fields = [
+      { id: 'map-1', key: 'budget', target: 'amount', currency: 'USD', ...kept },
+      { id: 'map-2', key: 'tags', target: 'labelIds', ...kept },
+    ]
+    await renderAt('/settings/intake-sources', { api })
+    const { dialog } = await openDialog('Поля угоди')
+    const boxes = within(dialog).getAllByRole('combobox', { name: 'Поле угоди' })
+    expect(boxes.map((box) => (box as HTMLSelectElement).value)).toEqual(['amount', 'labelIds'])
+    const currency = within(dialog).getByRole('combobox', { name: 'Валюта' }) as HTMLSelectElement
+    expect(currency.value).toBe('USD')
+    pick(currency, 'EUR')
+    save(dialog)
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(updates(api)).toEqual([
+      {
+        fieldsBefore: ['map-1', 'map-2'],
+        fields: [{ key: 'budget', target: 'amount', currency: 'EUR' }, { id: 'map-2' }],
+      },
+    ])
+  })
+
+  it('роль без «організації: створювати» организацию не направляет, прежнее соответствие видит, но не правит', async () => {
+    const permissions = fullPermissions()
+    permissions.actions.organizations = ['view', 'edit']
+    const api = fakeIntakeSourcesApi({ permissions })
+    const [source] = api.sources
+    if (!source) throw new Error('нет источника')
+    source.fields = [
+      {
+        id: 'map-1',
+        key: 'company',
+        field: null,
+        target: 'organizationId',
+        hidden: false,
+        problem: null,
+      },
+    ]
+    await renderAt('/settings/intake-sources', { permissions, api })
+    const { dialog } = await openDialog('Поля угоди')
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Додати поле' }))
+    const [first, added] = within(dialog).getAllByRole('combobox', { name: 'Поле угоди' })
+    if (!first || !added) throw new Error('нет строк')
+    expect((first as HTMLSelectElement).selectedOptions[0]?.textContent).toBe('Організація')
+    expect(within(added).getByRole('option', { name: 'Мітки' })).toBeTruthy()
+    expect(within(added).queryByRole('option', { name: 'Організація' })).toBeNull()
+    const keys = within(dialog).getAllByRole('combobox', { name: /Ключ у реєстрації/ })
+    expect(keys.map((key) => (key as HTMLInputElement).readOnly)).toEqual([true, false])
+  })
+
+  it('журнал: поле самой сделки — своим названием и причиной', async () => {
+    const api = fakeIntakeSourcesApi()
+    const row = api.journal.get(api.sources[0]?.id ?? '')?.[1]
+    if (!row) throw new Error('нет строки')
+    row.warnings = ['DEAL_FIELDS_SKIPPED']
+    row.fieldIssues = [
+      { key: 'budget', field: null, target: 'amount', reason: 'type' },
+      { key: 'tags', field: null, target: 'labelIds', reason: 'unknown_label' },
+      { key: 'tags', field: null, target: 'labelIds', reason: 'label_limit' },
+      { key: 'company', field: null, target: 'organizationId', reason: 'several_organizations' },
+    ]
+    await renderAt('/settings/intake-sources', { api })
+    const log = await openJournal()
+    const list = await within(log).findByRole('list', { name: 'Не записано в поля угоди' })
+    expect(
+      within(list)
+        .getAllByRole('listitem')
+        .map((item) => item.textContent),
+    ).toEqual([
+      'budget → Сума: значення не того типу',
+      'tags → Мітки: такої мітки немає в проєкті',
+      'tags → Мітки: в угоді вже найбільша кількість міток',
+      'company → Організація: кілька організацій із такою назвою',
+    ])
+  })
+
   it('журнал: каждое незаполненное поле — с причиной, скрытое — без названия', async () => {
     const api = fakeIntakeSourcesApi()
     const row = api.journal.get(api.sources[0]?.id ?? '')?.[1]

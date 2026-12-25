@@ -271,6 +271,9 @@ export function fakeIntakeSourcesApi({
       if (input.fields !== undefined) {
         target.fields = input.fields.flatMap((item): IntakeSourceField[] => {
           if ('id' in item) return target.fields.filter((saved) => saved.id === item.id)
+          if ('target' in item) {
+            return [{ ...item, id: fakeUuid('9703'), field: null, hidden: false, problem: null }]
+          }
           const field = fields.find((candidate) => candidate.id === item.fieldId)
           return field
             ? [{ id: fakeUuid('9703'), key: item.key, field, hidden: false, problem: null }]
