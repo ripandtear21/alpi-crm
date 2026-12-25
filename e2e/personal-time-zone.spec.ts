@@ -122,7 +122,10 @@ test('Часовой пояс человека: предложение, врем
   })
   await page.reload()
   await expect(row(page, given)).toContainText('15.01.2031 10:00 GMT-5')
+  // Снять перехват раньше, чем запрос продолжен, — ошибка «Route is already handled».
+  const answered = page.waitForResponse(PREFERENCES)
   release()
+  await answered
   await page.unroute(PREFERENCES)
 
   // Пояс сменили в другой вкладке: список перечитался, открытая форма — с прежним поясом.
