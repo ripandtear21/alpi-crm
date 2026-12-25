@@ -25,7 +25,7 @@ import {
 import { type Ctx, type Outcome, ok, readLimit, refuse, UUID } from '../contacts/http.ts'
 import { type ContactKeyRows, keysOfContacts } from '../contacts/keys.ts'
 import { bothFilters, readFilterId, savedListFilter, withUnavailable } from '../contacts/list.ts'
-import { contactScopePredicate } from '../contacts/scope.ts'
+import { contactScopePredicate, contactSetPredicate } from '../contacts/scope.ts'
 import { shownName } from '../contacts/shown-name.ts'
 import { unknownColumnText } from '../export/csv.ts'
 import { type CustomValues, visibleCustom } from '../fields/values.ts'
@@ -576,7 +576,7 @@ const sortContact = (ctx: DealContext) =>
         sql`concat_ws(' ', contact.first_name, nullif(contact.last_name, ''))`,
       ).as('name'),
     ])
-    .where((eb) => contactScopePredicate(eb, ctx.permissions.scopes.contacts.read, ctx.viewer))
+    .where(contactSetPredicate(ctx.permissions.scopes.contacts.read, ctx.viewer))
     .as('sort_contact')
 
 /**

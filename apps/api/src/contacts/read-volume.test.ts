@@ -441,12 +441,16 @@ describe('запросы менеджера не растут как «конт�
     `.execute(h.owner)
     const tables = sizes[0]?.pages as number
     const over: string[] = []
-    const check = async (path: string, plain: string) => {
-      const limit = (await heaviest(plain, mixed)).pages + 3 * tables
-      const { pages } = await heaviest(path, mixed)
-      if (pages > limit) over.push(`${path} — ${pages} страниц, предел ${limit}`)
+    const check = async (path: string, plain: string, person = mixed, who = 'все сделки') => {
+      const limit = (await heaviest(plain, person)).pages + 3 * tables
+      const { pages } = await heaviest(path, person)
+      if (pages > limit) over.push(`${who}: ${path} — ${pages} страниц, предел ${limit}`)
     }
-    await check(`${deals}&sort=contact:asc`, deals)
+    // Сортировка берёт контакты всех сделок и у тех, кто видит не все сделки.
+    const byContact = `${deals}&sort=contact:asc`
+    await check(byContact, deals)
+    await check(byContact, deals, manager, 'менеджер')
+    await check(byContact, deals, lead, 'тимлид')
     for (const path of ['/v1/deals/count', '/v1/deals/totals']) {
       const plain = `${path}?status=any&archived=any`
       for (const tree of [
