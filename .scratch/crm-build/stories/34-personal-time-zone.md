@@ -72,18 +72,18 @@ export function zonesOf(project: string, personal: string | null | undefined): T
 
 ## 5. Пояс, которого база не знает
 
-Code: `apps/api/src/time-zone/zones.ts:116-118` · key lines: 117
+Code: `apps/api/src/time-zone/zones.ts:117-119` · key lines: 118, 119
 ```ts
 export const storedZoneSql = (name: RawBuilder<unknown>) =>
-  sql<string | null>`(case when pg_input_is_valid('2000-01-01 00:00 ' || ${name}, 'timestamptz')
-    then ${name} end)`
+  sql<string | null>`(case when ${name} ~ '^(UTC|[A-Za-z0-9_+-]+(/[A-Za-z0-9_+-]+)+)$'
+    and pg_input_is_valid('2000-01-01 00:00 ' || ${name}, 'timestamptz') then ${name} end)`
 ```
 
 - Что делает: отдаёт сохранённое имя, если PostgreSQL его понимает, иначе null — действует пояс проекта.
 - Почему здесь: напоминания пишутся одной командой на весь проект, и `at time zone` с незнакомым именем роняет её целиком. Этим выражением имя читают все четыре места: напоминания, запрос человека, личные настройки, операция.
 - Без него: сменили образ базы — и один человек со старым именем лишил бы утренних напоминаний весь проект.
 - Требование: [Что сделать, п. 1 и 5](../issues/34-personal-time-zone.md#что-сделать)
-- Риски и пробелы test-ов: имя разбирается само, без чтения списка поясов; `postgres.test.ts` сверяет выражение со всеми именами базы.
+- Риски и пробелы test-ов: вид имени проверяется отдельно, потому что разбор даты прощает лишние знаки, а `at time zone` — нет. Имя разбирается само, без чтения списка поясов; `postgres.test.ts` сверяет выражение со всеми именами базы.
 
 ## 6. Дни смотрящего в списке задач
 

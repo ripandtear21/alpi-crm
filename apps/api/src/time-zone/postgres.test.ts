@@ -143,8 +143,9 @@ describe('часы пояса: модуль и PostgreSQL — одно и то �
       (row) => row.stored !== row.zone,
     )
     expect(wrong).toEqual([])
-    for (const { stored: value } of await stored([null, 'Mars/Olympus', "Europe/Kyiv'"])) {
-      expect(value).toBeNull()
+    // Последние три разбор даты принял бы, а `at time zone` — нет.
+    for (const name of [null, 'Mars/Olympus', '', "Europe/Kyiv'", 'BC', '10:00']) {
+      expect(await stored([name]), String(name)).toEqual([{ zone: name, stored: null }])
     }
   })
 
