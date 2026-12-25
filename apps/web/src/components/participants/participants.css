@@ -38,6 +38,11 @@
   width: 140px;
 }
 
+/* Отказ по участнику новой сделки — под его строкой (new-deal-participants.tsx). */
+.participants__error {
+  flex-basis: 100%;
+}
+
 .participants__role-text {
   color: var(--ink-3);
   font-size: 12px;

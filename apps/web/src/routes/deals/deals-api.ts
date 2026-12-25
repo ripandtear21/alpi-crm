@@ -168,6 +168,10 @@ export interface NewContactInput {
   phones: string[]
   /** Нет поля — без email (тикет crm-deals/31). */
   emails?: string[]
+  /** Должность, день рождения ГГГГ-ММ-ДД и код языка (тикет crm-deals/34); нет поля — не указано. */
+  jobTitle?: string
+  birthday?: string
+  language?: string
   /** Значения пользовательских полей нового контакта; его поля «всегда» обязательны (тикет crm-fields/04). */
   custom?: Record<string, unknown>
 }
@@ -187,6 +191,8 @@ export interface NewDealInput {
   custom?: Record<string, unknown>
   /** Строки товаров по порядку, до MAX_NEW_DEAL_LINES (тикет crm-deals/31); нет поля — без товаров. */
   products?: NewLineInput[]
+  /** Участники по порядку, до MAX_NEW_DEAL_PARTICIPANTS (тикет crm-deals/34); нет поля — без них. */
+  participants?: { contactId: string; role?: string }[]
   /** Организация сделки (тикет crm-pipedrive-look/22); нет поля — без организации. */
   organizationId?: string | null
   /** Ожидаемая дата закрытия, ГГГГ-ММ-ДД; нет поля — без даты. */
