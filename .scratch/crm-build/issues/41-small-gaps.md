@@ -1,7 +1,8 @@
 # Мелочи после сверки 36 пунктов: деньги своих полей, валюты заявок, файл сделок, повторная заявка
 
 Type: task
-Status: open 2026-12-25T16:11Z
+Status: done 2026-12-25T21:46Z
+PR: #555
 Blocked by: 38, 39, 40
 Risk: high
 Source: решение управляющей сессии 2026-12-25 после сверки 36 пунктов, не слова владельца
@@ -30,23 +31,31 @@ Source: решение управляющей сессии 2026-12-25 после
 - [ ] Тест на поддельном Pipedrive: валюту добавили — сверка дописала сделку, лид, контакт и организацию, проблема закрыта; повтор ничего не меняет, запросов к Pipedrive столько же, другой проект не затронут.
   - evidence: test-run pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51812831272, поломки 1–4 success, исходные тесты зелёные: apps/api/src/pipedrive-sync/late-fields.test.ts · linux - · 5064f053f5e3ae68bad8a44eb2b4bc064e26887c
   - evidence: test-run pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51814553399, тесты 1–6 и поломки 1–4 success: apps/api/src/pipedrive-sync/late-fields.test.ts · linux - · 48dff13016bc2c7247a5bb5bf34fa2284f97e1b1
+  - evidence: review pass · PR #555 · - - · 853cd49fb0ec801115457ca35def3380a563e9d6
 - [ ] Тест: правка и очистка человеком остаются, старая версия новую не побеждает; список валют прежний — ждущие записи не просматриваются.
   - evidence: test-run pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51812831272, поломки 1–4 success, исходные тесты зелёные: apps/api/src/pipedrive-sync/late-fields.test.ts · linux - · 5064f053f5e3ae68bad8a44eb2b4bc064e26887c
   - evidence: test-run pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51814553399, тесты 1–6 и поломки 1–4 success: apps/api/src/pipedrive-sync/late-fields.test.ts · linux - · 48dff13016bc2c7247a5bb5bf34fa2284f97e1b1
+  - evidence: review pass · PR #555 · - - · 853cd49fb0ec801115457ca35def3380a563e9d6
 - [ ] Тест: сделка и контакт, слитые в CRM, не дописываются, значение и проблема остаются; слияние отменили — дописываются. Сбой в одном проекте остальных не держит.
   - evidence: test-run pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51814553399, тесты 1–6 и поломки 1–4 success: apps/api/src/pipedrive-sync/late-fields.test.ts · linux - · 48dff13016bc2c7247a5bb5bf34fa2284f97e1b1
+  - evidence: review pass · PR #555 · - - · 853cd49fb0ec801115457ca35def3380a563e9d6
 - [ ] Тест: знак валюты списка узнаётся, прежние знаки и коды работают, знак двух валют списка и знак, неоднозначный в обиходе, — отказ с причиной в журнале.
   - evidence: test-run pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51815330153, тесты intake и поломки 1–2 success: apps/api/src/intake/deal-fields.test.ts, deal-targets.test.ts · linux - · 223b5d4f392ab5363e837f4a22abfb1973ec67f4
+  - evidence: review pass · PR #555 · - - · 853cd49fb0ec801115457ca35def3380a563e9d6
 - [ ] Тест: международный номер с точками — без апострофа только в колонках телефонов; даты, числа и формулы — с апострофом.
   - evidence: test-run pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51812831272, поломки 1–4 success, исходные тесты зелёные: apps/api/src/export/csv.test.ts · linux - · 5064f053f5e3ae68bad8a44eb2b4bc064e26887c
   - evidence: test-run pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51814553399, тесты 1–6 и поломки 1–4 success: apps/api/src/export/csv.test.ts · linux - · 48dff13016bc2c7247a5bb5bf34fa2284f97e1b1
+  - evidence: review pass · PR #555 · - - · 853cd49fb0ec801115457ca35def3380a563e9d6
 - [ ] Тест: каждому ответственному одно уведомление со ссылкой на его сделку; отключённому и тому, кто своей не видит, — ничего; повтор заявки второго не даёт; число запросов одинаково.
   - evidence: test-run pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51812831272, поломки 1–4 success, исходные тесты зелёные: apps/api/src/intake/repeat-registration.test.ts · linux - · 5064f053f5e3ae68bad8a44eb2b4bc064e26887c
   - evidence: test-run pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51814553399, тесты 1–6 и поломки 1–4 success: apps/api/src/intake/repeat-registration.test.ts · linux - · 48dff13016bc2c7247a5bb5bf34fa2284f97e1b1
+  - evidence: review pass · PR #555 · - - · 853cd49fb0ec801115457ca35def3380a563e9d6
 - [ ] Каждое правило проверено намеренной поломкой, исходные тесты перед ней зелёные.
   - evidence: test-run pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51814553399, тесты 1–6 и поломки 1–4 success: 55 из 55, исходные тесты зелёные · linux - · 48dff13016bc2c7247a5bb5bf34fa2284f97e1b1
   - evidence: test-run pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51815330153, поломки 1–2 success: разбор денег после последних правок · linux - · 223b5d4f392ab5363e837f4a22abfb1973ec67f4
+  - evidence: review pass · PR #555 · - - · 853cd49fb0ec801115457ca35def3380a563e9d6
 - [ ] `pnpm verify` зелёный (CI).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51815828971 · ci - · 853cd49fb0ec801115457ca35def3380a563e9d6
 
 ## Результат
 
