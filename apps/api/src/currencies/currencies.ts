@@ -72,18 +72,31 @@ const invalid = (path: string): Refusal<CurrenciesErrorCode> =>
   refuse(400, 'INVALID_INPUT', path === '' ? undefined : { path })
 
 /**
- * Весь список проекта, заблокированный до конца транзакции: валюта по умолчанию одна на список, и две
- * правки сразу её не раздвоят. FOR UPDATE ждёт и запись, которая прямо сейчас ставит валюту
- * (checkCurrency), и читает отметку уже после неё.
+ * Весь список проекта для правки: до конца транзакции другие правки списка ждут — валюта по
+ * умолчанию одна, и две правки сразу её не раздвоят. Строка меняемой валюты `code` берётся под FOR
+ * UPDATE: он ждёт запись, которая прямо сейчас ставит эту валюту (checkCurrency), и читает отметку
+ * уже после неё.
+ *
+ * Остальные строки не блокируются (тикет crm-build/43). Сделка берёт валюты по одной, в своём
+ * порядке: сначала валюту суммы, потом список для денег своих полей. Правка, взявшая весь список по
+ * коду, держала бы EUR и ждала UAH, а сделка с UAH ждала бы EUR — взаимная блокировка (40P01).
  */
-const lockCurrencies = (db: Kysely<Database>, projectId: string): Promise<CurrencyRow[]> =>
-  db
+async function lockCurrencies(
+  db: Kysely<Database>,
+  projectId: string,
+  code?: string,
+): Promise<CurrencyRow[]> {
+  await sql`select pg_advisory_xact_lock(hashtextextended(${`project_currency:${projectId}`}, 0))`.execute(
+    db,
+  )
+  const list = db
     .selectFrom('project_currency')
     .select(COLUMNS)
     .where('project_id', '=', projectId)
     .orderBy('code')
-    .forUpdate()
-    .execute()
+  if (code !== undefined) await list.where('code', '=', code).forUpdate().execute()
+  return list.execute()
+}
 
 function note(
   c: Ctx,
@@ -170,8 +183,9 @@ async function updateCurrency(c: Ctx) {
   if (isDefault !== undefined && isDefault !== true) return fail(c, invalid('isDefault'))
   const db = c.get('db')
   const projectId = c.get('projectId')
-  const rows = await lockCurrencies(db, projectId)
-  const row = rows.find((item) => item.code === c.req.param('code'))
+  const code = c.req.param('code')
+  const rows = await lockCurrencies(db, projectId, code)
+  const row = rows.find((item) => item.code === code)
   if (!row) return fail(c, refuse(404, 'NOT_FOUND'))
   const wasArchived = row.archived_at !== null
   const nowArchived = archived ?? wasArchived
@@ -237,7 +251,7 @@ async function deleteCurrency(c: Ctx) {
   const db = c.get('db')
   const projectId = c.get('projectId')
   const code = c.req.param('code')
-  const row = (await lockCurrencies(db, projectId)).find((item) => item.code === code)
+  const row = (await lockCurrencies(db, projectId, code)).find((item) => item.code === code)
   if (!row) return fail(c, refuse(404, 'NOT_FOUND'))
   if (row.is_default) return fail(c, refuse(409, 'CURRENCY_DEFAULT'))
   if (row.first_used_at !== null) return fail(c, refuse(409, 'CURRENCY_IN_USE'))

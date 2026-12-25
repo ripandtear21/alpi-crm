@@ -1,13 +1,14 @@
 import { setImmediate } from 'node:timers/promises'
 import { setFlagsFromString } from 'node:v8'
 import { runInNewContext } from 'node:vm'
+import { sql } from 'kysely'
 import { expect, it, vi } from 'vitest'
 import { createPipedriveClient } from '../pipedrive-filters/client.ts'
 import { DEAL_PRODUCTS_BATCH } from './deal-products.ts'
 import { LONG_LISTS } from './entities.ts'
 import { failedRecords } from './load.ts'
 import { load, loadBench, NOW, openBase } from './testing/load-bench.ts'
-import { VOLUME_TOKEN, type Volume, volumeFake } from './testing/volume-fake.ts'
+import { REJECTED_NAME, VOLUME_TOKEN, type Volume, volumeFake } from './testing/volume-fake.ts'
 
 // Память первичной загрузки (тикет crm-pipedrive-sync/31): сколько записей длинных списков загрузка
 // держит сразу. Считаются сами записи — каждая, что прошла через архив, помечена WeakRef, а перед
@@ -93,6 +94,9 @@ async function mostHeld(times: number) {
   held.refs = []
   held.most = new Map()
   const base = await openBase(`memory_${times}`, () => {})
+  await sql`
+    alter table contact add constraint test_name check (first_name <> ${sql.lit(REJECTED_NAME)})
+  `.execute(base.owner)
   const result = await load(base, {
     secret: VOLUME_TOKEN,
     placeStep: PART,
@@ -105,7 +109,7 @@ async function mostHeld(times: number) {
   })
   if (!result) throw new Error('загрузка не закончилась')
   // Выгрузка с изъянами: ошибки и дочитанные записи есть, досвязывание шло.
-  expect(failedRecords(result).map((f) => f.code)).toContain('22021')
+  expect(failedRecords(result).map((f) => f.code)).toContain('23514')
   expect(result.relink.fetched).toBeGreaterThan(times)
   expect(result.archived.find((a) => a.list === 'activities')?.count).toBe(60 * times)
   return held.most

@@ -70,6 +70,23 @@ describe('archive', () => {
     expect(readdirSync(join(dir, run))).toEqual(['notes.jsonl'])
   })
 
+  it('архив, выгруженный с символом 0, читается без него: подряд, целиком и по ключу', async () => {
+    const dir = root()
+    const run = await createRun(dir, NOW)
+    const items = [{ id: 1, content: 'пер\u0000ша' }, { id: 2, content: 'дру\u0000га' }]
+    await writeList(dir, run, 'notes', items, SECRET)
+    const clean = [
+      { id: 1, content: 'перша' },
+      { id: 2, content: 'друга' },
+    ]
+    const passed: unknown[] = []
+    for await (const item of listItems(dir, run, 'notes')) passed.push(item)
+    expect(passed).toEqual(clean)
+    expect(await readList(dir, run, 'notes')).toEqual(clean)
+    const find = await lookupList(dir, run, 'notes', (item) => (item as { id: number }).id)
+    expect(await find(new Set([2]))).toEqual([clean[1]])
+  })
+
   it('нет файла — null; оборванная выгрузка (.tmp) списком не считается', async () => {
     const dir = root()
     const run = await createRun(dir, NOW)

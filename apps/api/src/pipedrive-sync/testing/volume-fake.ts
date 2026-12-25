@@ -551,9 +551,12 @@ function driveFile(id: number, volume: Volume) {
   }
 }
 
+/** Имя персоны с изъяном: тест запрещает его в своей базе, и запись даёт ошибку. */
+export const REJECTED_NAME = 'Особа, якої база не приймає'
+
 /**
  * Выгрузка с изъянами: у каждой `every`-й записи списка — связь, которой нет в списках (по id есть
- * или нет нигде), или данные, которых база не примет.
+ * или нет нигде), или имя REJECTED_NAME.
  */
 function flawed(all: ReturnType<typeof records>, volume: Volume, every: number) {
   type Source<T> = { count: number; make: (n: number) => T }
@@ -574,7 +577,7 @@ function flawed(all: ReturnType<typeof records>, volume: Volume, every: number) 
   return {
     ...all,
     deals: change(deals, 2, () => ({ currency: 'XXX' })),
-    persons: change(all.persons, 3, (id) => ({ first_name: `Особа\u0000${id}` })),
+    persons: change(all.persons, 3, () => ({ first_name: REJECTED_NAME })),
     activities: change(activities, 2, (id) => ({ deal_id: NOWHERE + id })),
     notes: change(all.notes, 3, loose),
   }

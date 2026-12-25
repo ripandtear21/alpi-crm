@@ -232,6 +232,26 @@ describe('просмотры вебинара', () => {
       ])
     })
 
+    it('символ с кодом 0 убирается из значений и ключей, просмотр записан', async () => {
+      const email = fakeEmail()
+      const webinar = webinarName()
+      const reg = await register({ email, webinar })
+      const answer = await viewed(
+        await view({
+          event_id: `${eventId()}\u0000`,
+          email: `\u0000${email}`,
+          webinar: `${webinar}\u0000`,
+          minutes: 7,
+          'кно\u0000пка': ['ку\u0000пити'],
+        }),
+      )
+      expect(answer).toEqual({ registration_id: reg.registration_id, matched: true })
+      expect(await viewOf(reg.registration_id ?? '')).toMatchObject({
+        view_minutes: 7,
+        view_extra: { кнопка: ['купити'] },
+      })
+    })
+
     it('по email находит контакт без телефона', async () => {
       const email = fakeEmail()
       const webinar = webinarName()
