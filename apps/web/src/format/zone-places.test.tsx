@@ -1,7 +1,7 @@
 import type { FilterCondition } from '@alpi/shared'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import type { ReactNode } from 'react'
+import { type ReactNode, useState } from 'react'
 import { I18nextProvider } from 'react-i18next'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { typePart, typeWhole } from '../components/date-input/type-date.ts'
@@ -137,7 +137,6 @@ describe('форма задачи', () => {
   })
 
   it.each([
-    ['дату стёрли', 'Дата початку', ''],
     ['в дате набрали первую цифру', 'Дата початку', null],
     ['31 февраля', 'Дата початку', '2026-02-31'],
     ['год из пяти цифр', 'Дата початку', '20265-07-15'],
@@ -158,6 +157,22 @@ describe('форма задачи', () => {
       expect(field('Тема').value).toBe('Подзвонити Олені')
       expect(marks()).toEqual(july)
     }
+  })
+
+  it('дату убрали — задача «без дати»: времени не видно, подписи нет; вернули — на месте и то и другое', async () => {
+    await openForm(NEW_YORK, fakeTasksApi())
+    setValue('Тема', 'Подзвонити Олені')
+    setValue('Дата початку', '2026-07-15')
+    setValue('Час початку', '10:00')
+    expect(marks()).toEqual(['GMT-4'])
+    typeWhole(field('Дата початку'), '')
+    expect(field('Час початку').value).toBe('')
+    expect(field('Час початку').disabled).toBe(true)
+    expect(marks()).toEqual([])
+    typeWhole(field('Дата початку'), '2026-12-15')
+    expect(field('Час початку').value).toBe('10:00')
+    expect(marks()).toEqual(['GMT-5'])
+    expect(field('Тема').value).toBe('Подзвонити Олені')
   })
 
   it('задача на день и без даты — одна дата у всех', async () => {
@@ -504,19 +519,36 @@ describe('день проекта: даты выигрыша, проигрыша
 describe('даты в фильтре', () => {
   const VIEWER_DAY = 'Рахуємо за часовим поясом того, хто дивиться'
 
+  /** Условие, как в окне фильтра: введённое сразу в нём. */
+  function Row({
+    condition,
+    onChange,
+  }: {
+    condition: FilterCondition
+    onChange: (next: ConditionDraft) => void
+  }) {
+    const [current, setCurrent] = useState<ConditionDraft>({ value: undefined, ...condition })
+    return (
+      <ConditionRow
+        entity="deals"
+        options={{}}
+        customFields={[]}
+        condition={current}
+        onChange={(next) => {
+          onChange(next)
+          setCurrent(next)
+        }}
+        onRemove={() => {}}
+      />
+    )
+  }
+
   function openRow(personal: string | null, condition: FilterCondition) {
     cleanup()
     const onChange = vi.fn<(next: ConditionDraft) => void>()
     render(
       <InZones personal={personal}>
-        <ConditionRow
-          entity="deals"
-          options={{}}
-          customFields={[]}
-          condition={{ value: undefined, ...condition }}
-          onChange={onChange}
-          onRemove={() => {}}
-        />
+        <Row condition={condition} onChange={onChange} />
       </InZones>,
     )
     const row = document.querySelector<HTMLElement>('fieldset.filter-condition') as HTMLElement
@@ -530,9 +562,12 @@ describe('даты в фильтре', () => {
       const { row, onChange } = openRow(personal, exact)
       const date = within(row).getByLabelText<HTMLInputElement>('Значення')
       expect(date.value).toBe('2026-12-10')
+      expect(row.textContent?.includes('Часовий пояс проєкту: Europe/Kyiv (GMT+2)')).toBe(
+        personal !== null,
+      )
       fireEvent.change(date, { target: { value: '2026-07-01' } })
       expect(onChange.mock.calls.at(-1)?.[0].value).toBe('2026-06-30T21:00:00.000Z')
-      expect(row.textContent?.includes('Часовий пояс проєкту: Europe/Kyiv (GMT+2)')).toBe(
+      expect(row.textContent?.includes('Часовий пояс проєкту: Europe/Kyiv (GMT+3)')).toBe(
         personal !== null,
       )
       expect(row.textContent).not.toContain(VIEWER_DAY)
@@ -547,8 +582,23 @@ describe('даты в фильтре', () => {
     expect(openRow(JOHANNESBURG, day('2026-07-09T21:00:00.000Z')).row.textContent).toContain(
       'Часовий пояс проєкту: Europe/Kyiv (GMT+3)',
     )
-    // Недописанный день: подсказка не мешает его дописать.
-    expect(openRow(NEW_YORK, day('unfinished')).row.textContent).toContain('Europe/Kyiv (GMT+2)')
+  })
+
+  it('день дописывают — подсказка по сегодняшнему дню; ушли из поля — на её месте ошибка', () => {
+    const july: FilterCondition = { field: 'wonAt', op: 'gt', value: '2026-07-09T21:00:00.000Z' }
+    const { row, onChange } = openRow(NEW_YORK, july)
+    const date = within(row).getByLabelText<HTMLInputElement>('Значення')
+    expect(row.textContent).toContain('Europe/Kyiv (GMT+3)')
+    typePart(date)
+    expect(onChange.mock.calls.at(-1)?.[0].value).toBe('unfinished')
+    expect(row.textContent).toContain('Часовий пояс проєкту: Europe/Kyiv (GMT+2)')
+    fireEvent.blur(date)
+    expect(within(row).getByRole('alert').textContent).toBe(
+      'Введіть дату повністю або очистьте поле.',
+    )
+    typeWhole(date, '2026-07-10')
+    expect(row.textContent).toContain('Europe/Kyiv (GMT+3)')
+    expect(within(row).queryByRole('alert')).toBeNull()
   })
 
   it('«сьогодні» — день того, кто смотрит: об этом сказано тому, чьи часы не как у проекта', () => {
