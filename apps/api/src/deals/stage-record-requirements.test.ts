@@ -1960,17 +1960,37 @@ describe('требования этапа к меткам, участникам,
       })
 
       it('правка другого поля отмене не мешает: возвращается и этап, и пустота', async () => {
-        const at = await place('ownerId', 'labels')
+        const at = await place('labels')
         const id = await deal(at)
         const before = await all(id)
         const job = await ops.bulk(admin, 'deals.stage', [id], {
           stageId: at.stages[1],
-          fill: { ownerId: admin.id, labels: [label] },
+          fill: { labels: [label] },
         })
         await json(call('PATCH', `/deals/${id}`, { title: 'Перейменована' }))
         const undone = await ops.undo(admin, job.id)
         expect(undone.counts.records).toEqual({ reverted: 1, skipped: 0 })
         expect(await all(id)).toEqual(before)
+      })
+
+      it('статус записала синхронизация, строки истории нет: выигрыш не возвращается, заполненное остаётся', async () => {
+        const at = await place('ownerId', 'labels')
+        const id = await deal(at)
+        const fill = { ownerId: admin.id, labels: [label] }
+        const job = await ops.bulk(admin, 'deals.win', [id], { fill })
+        expect(job.errors).toEqual([])
+        await h.owner
+          .updateTable('deal')
+          .set({ status: 'lost', won_at: null, lost_at: new Date() })
+          .where('id', '=', id)
+          .execute()
+        const undone = await ops.undo(admin, job.id)
+        expect(undone.counts.records).toEqual({ reverted: 0, skipped: 1 })
+        expect(await all(id)).toMatchObject({
+          status: 'lost',
+          owner_id: admin.id,
+          labels: [label],
+        })
       })
 
       it('операции, которая ничего не заполняла, это не касается: сумма возвращается и после смены этапа, и после отмены выигрыша', async () => {

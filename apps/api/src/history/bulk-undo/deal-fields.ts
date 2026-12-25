@@ -309,8 +309,8 @@ async function isFilling(
 
 /**
  * Сделки из `ids`, у которых после операций `operationIds` сменили этап, воронку или статус, — с
- * последней такой строкой истории. «После» — как у движка отката: не раньше последней строки операций
- * у этой сделки, по времени вставки.
+ * последней такой строкой истории. Воронка без этапа не меняется, поэтому отдельно её не ищем. «После» —
+ * как у движка отката: не раньше последней строки операций у этой сделки, по времени вставки.
  */
 async function movedAfter(
   trx: Transaction<Database>,
@@ -331,7 +331,7 @@ async function movedAfter(
     from change_log c
     join own on own.entity_id = c.entity_id
     where c.entity_type = 'deal' and ${anyOf('c.entity_id', ids)} and c.source is null
-      and c.field in ('stageId', 'pipelineId', 'status')
+      and c.field in ('stageId', 'status')
       and coalesce(c.recorded_at, c.occurred_at) >= own.last_at
       and (c.operation_id is null or not ${anyOf('c.operation_id', operationIds)})
     order by c.entity_id, coalesce(c.recorded_at, c.occurred_at) desc, c.id desc
@@ -340,19 +340,18 @@ async function movedAfter(
 }
 
 /**
- * Заполненное переносом, сменой этапа или выигрышем остаётся, если место или итог сделки не
- * возвращаются или их меняли после операции (`moved`), — даже когда сама операция этого поля не писала:
- * иначе сделка стояла бы на этапе или выигранной с пустым обязательным полем. Этап и статус самой
- * операции отмена при этом возвращает, если их никто не менял.
+ * Заполненное переносом, сменой этапа или выигрышем остаётся, если место или итог сделки меняли после
+ * операции (`moved`) — даже когда сама операция этого поля не писала — или итог не возвращается по другой
+ * причине: статус записала синхронизация, причины проигрыша больше нет. Иначе сделка стояла бы на этапе или
+ * выигранной с пустым обязательным полем. Этап и статус самой операции отмена при этом возвращает, если их
+ * никто не менял.
  */
 function keepFilled(plan: RecordPlan, moved: LaterRow | undefined): RecordPlan {
   const { action } = plan
   if (action.kind !== 'revert') return plan
   const stays =
     moved === undefined
-      ? plan.items.find(
-          (i) => (i.field === 'stageId' || i.field === 'status') && i.outcome === 'skipped',
-        )
+      ? plan.items.find((i) => i.field === 'status' && i.outcome === 'skipped')
       : { reason: 'CHANGED_AFTER' as const, laterEdit: laterEdit(moved), laterChangeId: moved.id }
   if (!stays) return plan
   const values = action.values.filter(({ field }) => !isFilled(field))
