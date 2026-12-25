@@ -151,6 +151,7 @@ function PipelinesEditor({ api, projectId }: { api: PipelinesApi; projectId: str
               projectId={projectId}
               pipeline={pipeline}
               editable={allowed.edit}
+              permissions={rights.permissions}
             />
           }
         />

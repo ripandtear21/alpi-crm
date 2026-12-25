@@ -316,6 +316,7 @@ describe('списки и фильтры', () => {
           case 'user':
             return `${injected} u${n}`
           case 'enum':
+            if (spec.list === 'currencies') return 'EUR'
             return (spec.list ? STARTER_VALUES[spec.list].at(-1)?.code : spec.values?.at(-1)) ?? ''
           case 'number':
             return 4242.5 + n

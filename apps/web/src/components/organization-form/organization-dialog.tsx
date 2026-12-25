@@ -23,6 +23,7 @@ import {
   problemKey,
 } from '../custom-fields/field-values.ts'
 import { useProjectMembers } from '../custom-fields/project-members.ts'
+import { RequiredFieldInputs } from '../custom-fields/required-field-inputs.tsx'
 import {
   collectRequired,
   type RequiredFieldProblem,
@@ -31,10 +32,7 @@ import {
   requiredDrafts,
   splitByAccess,
 } from '../custom-fields/required-fields.ts'
-import {
-  RequiredFieldInputs,
-  useMissingFieldsText,
-} from '../custom-fields/required-fields-form.tsx'
+import { useMissingFieldsText } from '../custom-fields/required-fields-form.tsx'
 import '../contact-form/record-card.css'
 
 // Окно новой организации (тикет crm-pipedrive-look/20; Pipedrive «+ Организация»): название
@@ -216,6 +214,7 @@ export function OrganizationDialog({
           <Input value={website} onChange={(e) => setWebsite(e.target.value)} maxLength={500} />
         </Field>
         <RequiredFieldInputs
+          projectId={projectId}
           fields={required}
           drafts={drafts}
           onDraft={onDraft}
@@ -236,6 +235,7 @@ export function OrganizationDialog({
               }
             >
               <FieldEditor
+                projectId={projectId}
                 field={field}
                 label={label}
                 draft={drafts[field.code] ?? ''}

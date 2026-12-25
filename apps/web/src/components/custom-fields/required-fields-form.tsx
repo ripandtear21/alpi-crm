@@ -8,11 +8,11 @@ import { type FormEvent, useId, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Button } from '../../ui/button.tsx'
 import { Dialog } from '../../ui/dialog.tsx'
-import { Field } from '../../ui/field.tsx'
 import type { CustomValues } from './custom-fields-api.tsx'
-import { FieldEditor, type FieldMember, useFieldLocale } from './field-editor.tsx'
-import { type FieldDraft, problemKey } from './field-values.ts'
+import { type FieldMember, useFieldLocale } from './field-editor.tsx'
+import type { FieldDraft } from './field-values.ts'
 import { type FillAttempt, type FilledValues, useFillAttempt } from './fill-attempt.ts'
+import { RequiredFieldInputs } from './required-field-inputs.tsx'
 import {
   collectRequired,
   mergeMissing,
@@ -27,8 +27,9 @@ import './custom-fields.css'
 // карточка сделки открывают её на ответ 422 о незаполненных полях, «Зберегти» повторяет то же
 // действие (смену этапа, выигрыш) вместе со значениями, отмена ничего не меняет. Поля ввода —
 // общие редакторы тикета 06 (field-editor.tsx). Те же поля ввода показывают формы создания
-// записей (RequiredFieldInputs). Системные поля сделки (тикет crm-fields/11, system-fields-form.tsx) — в
-// той же форме, первыми. Форма остаётся открытой с введённым, пока действие не удалось.
+// записей (required-field-inputs.tsx). Системные поля сделки, метки, участники, поля контакта и
+// организации (тикеты crm-fields/11 и 12, system-fields-form.tsx) — в той же форме, первыми. Форма
+// остаётся открытой с введённым, пока действие не удалось.
 
 /**
  * Список незаполненных полей для сообщения об отказе: названия на языке интерфейса и «ще N
@@ -41,80 +42,12 @@ export function useMissingFieldsText(): (missing: RequiredFieldsMissing) => stri
   return (missing) =>
     [
       ...(missing.system ?? []).map((field) => systemName(field.code)),
+      ...(missing.records ?? []).map((field) =>
+        t(`fill.record.${field.entity}`, { field: fieldName(field, locale) }),
+      ),
       ...missing.names.map((name) => fieldName(name, locale)),
       ...(missing.hiddenCount > 0 ? [t('fill.more', { count: missing.hiddenCount })] : []),
     ].join(', ')
-}
-
-/**
- * Поля ввода обязательных полей с подписью и текстом ошибки у каждого. Поля групп «только
- * чтение» (`readOnly`) — без правки, строкой с их названиями: заполнить их может тот, у кого
- * есть право их менять.
- */
-export function RequiredFieldInputs({
-  fields,
-  readOnly = [],
-  drafts,
-  onDraft,
-  problems,
-  members,
-  values = {},
-  autoFocus = false,
-  optional = false,
-}: {
-  fields: readonly FieldDefinitionSummary[]
-  readOnly?: readonly FieldDefinitionSummary[]
-  drafts: Readonly<Record<string, FieldDraft>>
-  onDraft: (code: string, draft: FieldDraft) => void
-  problems: Readonly<Record<string, RequiredFieldProblem>>
-  members: readonly FieldMember[]
-  values?: CustomValues
-  /** Фокус на первое поле (форма заполнения); в форме создания — нет. */
-  autoFocus?: boolean
-  /** Поля можно оставить пустыми: подпись без «*» (окно «Нова угода», тикет crm-deals/31). */
-  optional?: boolean
-}) {
-  const { t } = useTranslation('custom-fields')
-  const locale = useFieldLocale()
-  return (
-    <>
-      {fields.map((field, index) => {
-        const label = fieldName(field, locale)
-        const problem = problems[field.code]
-        return (
-          <Field
-            key={field.id}
-            label={optional ? label : t('fill.label', { field: label })}
-            error={
-              problem === undefined
-                ? undefined
-                : problem === 'required'
-                  ? t('fill.required')
-                  : t(`problems.${problemKey(field.type, problem)}`)
-            }
-          >
-            <FieldEditor
-              field={field}
-              label={label}
-              draft={drafts[field.code] ?? ''}
-              onDraft={(draft) => onDraft(field.code, draft)}
-              value={values[field.code]}
-              members={members}
-              invalid={problem !== undefined}
-              autoFocus={autoFocus && index === 0}
-            />
-          </Field>
-        )
-      })}
-      {readOnly.length > 0 && (
-        <p className="ui-notice">
-          {t('fill.readOnly', {
-            fields: readOnly.map((field) => fieldName(field, locale)).join(', '),
-          })}
-        </p>
-      )}
-    </>
-  )
 }
 
 /**
@@ -185,6 +118,7 @@ export function RequiredFieldsDialog({
   const system = useSystemFieldsForm({
     projectId,
     missing: missing.system ?? [],
+    records: missing.records ?? [],
     deal,
     permissions,
     members,
@@ -224,6 +158,7 @@ export function RequiredFieldsDialog({
         <p>{t('fill.intro')}</p>
         {system.inputs}
         <RequiredFieldInputs
+          projectId={projectId}
           fields={shown}
           readOnly={readOnly}
           drafts={drafts}

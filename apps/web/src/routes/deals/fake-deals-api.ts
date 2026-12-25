@@ -19,7 +19,6 @@ import {
   type BoardDeal,
   type BoardScope,
   type ContactOption,
-  type DealCurrency,
   type DealOwner,
   type DealsApi,
   DealsApiError,
@@ -115,6 +114,7 @@ export function fakeDeal(fields: Partial<BoardDeal> = {}): BoardDeal {
     primaryContactId: '00000000-0000-4000-9400-000000000001',
     contactName: 'Ірина Вигадана',
     stageChangedAt: '2026-11-20T10:00:00.000000Z',
+    organizationId: null,
     organizationName: null,
     createdAt: '2026-11-20T10:00:00.000Z',
     nextTask: { state: 'none' },
@@ -347,7 +347,7 @@ export function fakeDealsApi(deals: BoardDeal[] = []): FakeDealsApi {
           result.stages.push(stage)
         }
         stage.count += 1
-        const currency: DealCurrency = deal.currency
+        const { currency } = deal
         stage.sums[currency] = (stage.sums[currency] ?? 0) + deal.amount
       }
       if (rates) {
@@ -415,7 +415,7 @@ export function fakeDealsApi(deals: BoardDeal[] = []): FakeDealsApi {
           pipelineId: input.pipelineId,
           stageId: input.stageId,
           amount: input.amount ?? 0,
-          currency: input.currency,
+          currency: input.currency ?? 'EUR',
           ownerId: input.ownerId,
           ownerName: input.ownerId === FAKE_ME.id ? FAKE_ME.name : FAKE_COLLEAGUE.name,
           // Ни выбранного, ни нового контакта — сделка без него.

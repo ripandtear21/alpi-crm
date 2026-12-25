@@ -32,6 +32,7 @@ function renderCard(
 ) {
   const deal = fakeDeal({
     title: 'Курс англійської для команди',
+    organizationId: null,
     organizationName: 'ТОВ Альпі',
     contactName: 'Ірина Вигадана',
     ownerId: 'user-7',

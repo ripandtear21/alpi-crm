@@ -40,6 +40,7 @@ export const NOW_COLUMNS: Readonly<Record<string, readonly string[]>> = {
   pipeline: ['created_at', 'updated_at'],
   product: ['created_at', 'updated_at'],
   project: ['created_at', 'updated_at'],
+  project_currency: ['created_at', 'updated_at', 'first_used_at', 'archived_at'],
   project_member: ['created_at', 'updated_at', 'disabled_at'],
   role: ['created_at', 'updated_at'],
   saved_filter: ['created_at', 'updated_at'],

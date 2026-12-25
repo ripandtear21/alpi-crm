@@ -114,6 +114,8 @@ const migrationNames = [
   '0092_personal_time_zone',
   '0093_intake_deal_targets',
   '0094_file_task',
+  '0095_more_required_fields',
+  '0096_project_currencies',
 ]
 
 /**
@@ -286,6 +288,8 @@ const tablesOfMigration = [
   // 0088_value_lists
   'task_result',
   'contact_language',
+  // 0096_project_currencies
+  'project_currency',
 ]
 
 describe('схема и изоляция проектов', () => {
@@ -508,6 +512,8 @@ describe('схема и изоляция проектов', () => {
         const down = await createMigrator(scratch).migrateTo('0021_webhook_events')
         expect(down.error).toBeUndefined()
         expect(down.results?.map((r) => [r.migrationName, r.direction, r.status])).toEqual([
+          ['0096_project_currencies', 'Down', 'Success'],
+          ['0095_more_required_fields', 'Down', 'Success'],
           ['0094_file_task', 'Down', 'Success'],
           ['0093_intake_deal_targets', 'Down', 'Success'],
           ['0092_personal_time_zone', 'Down', 'Success'],
@@ -662,6 +668,8 @@ describe('схема и изоляция проектов', () => {
           ['0092_personal_time_zone', 'Success'],
           ['0093_intake_deal_targets', 'Success'],
           ['0094_file_task', 'Success'],
+          ['0095_more_required_fields', 'Success'],
+          ['0096_project_currencies', 'Success'],
         ])
       } finally {
         await scratch.destroy()
@@ -828,6 +836,7 @@ describe('схема и изоляция проектов', () => {
         { table: 'pipeline', rls: true, policies: 1 },
         { table: 'pipeline_card_field', rls: true, policies: 1 },
         { table: 'product', rls: true, policies: 1 },
+        { table: 'project_currency', rls: true, policies: 1 },
         { table: 'project_member', rls: true, policies: 1 },
         { table: 'project_setting', rls: true, policies: 1 },
         { table: 'registration', rls: true, policies: 1 },
@@ -3583,6 +3592,8 @@ describe('схема и изоляция проектов', () => {
           ['0092_personal_time_zone', 'Success'],
           ['0093_intake_deal_targets', 'Success'],
           ['0094_file_task', 'Success'],
+          ['0095_more_required_fields', 'Success'],
+          ['0096_project_currencies', 'Success'],
         ])
         const { rows } = await sql<{
           pipedrive_mirror: boolean

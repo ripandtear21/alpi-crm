@@ -4,7 +4,6 @@ import {
   can,
   type FilterGroup,
   hasStandalone,
-  parseFilter,
   parseFilterColumns,
   type SavedFilterResponse,
   type SavedFiltersErrorCode,
@@ -16,6 +15,7 @@ import { sql } from 'kysely'
 import { recordInRequest } from '../audit/record.ts'
 import { type Ctx, type Outcome, ok, refuse } from '../contacts/http.ts'
 import { closedRefs } from '../filters/closed-refs.ts'
+import { parseNewFilter } from '../filters/compile.ts'
 import { type CatalogField, loadConditionCatalog } from '../filters/custom.ts'
 import { requestAccess } from '../middleware/permissions.ts'
 import type { MemberAccess } from '../roles/access.ts'
@@ -113,7 +113,7 @@ async function parseConditions(
   input: unknown,
 ): Promise<Result<FilterGroup>> {
   const custom = await catalogOf(req, entity)
-  const parsed = parseFilter(entity, input, custom)
+  const parsed = await parseNewFilter(req.c.get('db'), entity, input, custom)
   if (!parsed.ok) {
     const unknown = parsed.error.unknownCustomField
     return unknown === undefined

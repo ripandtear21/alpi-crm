@@ -1,7 +1,6 @@
 import type { Database } from '@alpi/db'
 import {
   can,
-  FIELD_MONEY_CURRENCIES,
   fieldGroupAccess,
   INTAKE_FIELD_KEYS,
   type IntakeSourceField,
@@ -11,6 +10,7 @@ import {
   type IntakeSourcesErrorCode,
   type IntakeSourceUpdateInput,
   type IntakeSourceWithKey,
+  isCurrencyCode,
   isIntakeDealMode,
   isIntakeDealTarget,
   MAX_INTAKE_FIELD_KEY_LENGTH,
@@ -34,6 +34,7 @@ import {
   requiredText,
   UUID,
 } from '../contacts/http.ts'
+import { checkCurrency } from '../currencies/store.ts'
 import { pipelineInAccess } from '../deals/scope.ts'
 import { groupVisible } from '../fields/access.ts'
 import { omitFromIdempotentReplay } from '../http/idempotency.ts'
@@ -300,11 +301,10 @@ function readFields(value: unknown): IntakeSourceFieldInput[] | null {
     if (typeof key !== 'string' || key.trim() === '') return null
     if (key.length > MAX_INTAKE_FIELD_KEY_LENGTH) return null
     if (target !== undefined) {
-      const known = FIELD_MONEY_CURRENCIES.find((code) => code === currency)
       if (!isIntakeDealTarget(target)) return null
       if (target === 'amount') {
-        if (known === undefined || Object.keys(item).length !== 3) return null
-        fields.push({ key, target, currency: known })
+        if (!isCurrencyCode(currency) || Object.keys(item).length !== 3) return null
+        fields.push({ key, target, currency })
       } else {
         if (Object.keys(item).length !== 2) return null
         fields.push({ key, target })
@@ -400,6 +400,19 @@ async function checkFields(
   }
   if (input.some((item) => 'target' in item && !mapsIntakeTarget(permissions, item.target))) {
     return refuse(403, 'PERMISSION_DENIED')
+  }
+  // Правка строки приходит новой строкой вместо прежней: её валюта — не выбор, годится и архивная.
+  const replaced = before.filter((f) => !kept.includes(f.id)).map((f) => f.currency)
+  for (const item of input) {
+    if (!('currency' in item)) continue
+    const same = replaced.indexOf(item.currency)
+    if (same !== -1) {
+      replaced.splice(same, 1)
+      continue
+    }
+    const problem = await checkCurrency(db, item.currency)
+    if (problem === 'unknown') return invalid('fields')
+    if (problem === 'archived') return refuse(422, 'CURRENCY_ARCHIVED')
   }
   const fieldIds = input.flatMap((item) => ('fieldId' in item ? [item.fieldId] : []))
   const fields =

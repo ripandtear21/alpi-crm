@@ -1,10 +1,14 @@
 import {
   type AuditEntry,
+  can,
+  closedWithout,
   isProjectAuditAction,
   isRequirableSystemField,
   MERGE_UNDO_DAYS,
   PROJECT_AUDIT_ACTIONS,
   type ProjectAuditAction,
+  type RequirableSystemField,
+  type RolePermissions,
 } from '@alpi/shared'
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
 import { useState } from 'react'
@@ -21,6 +25,7 @@ import './settings.css'
 import { Button } from '../../ui/button.tsx'
 import { UndoMergeDialog } from '../contacts/merge/undo-merge.tsx'
 import { UndoDealMergeDialog } from '../deals/$dealId/merge/undo-deal-merge.tsx'
+import { useSectionRights } from './section-rights.tsx'
 
 // Настройки → журнал: опасные действия в текущем проекте, новые сверху, с фильтром по
 // действию и пользователю; следующая страница — кнопкой «Показати ще». Право — «доступ до
@@ -93,8 +98,8 @@ function part(details: Record<string, unknown>, key: 'before' | 'after') {
   return typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : {}
 }
 
-/** Что именно изменилось — одной строкой. */
-function useSummary() {
+/** Что именно изменилось — одной строкой. `permissions` — права читающего; null — ещё не пришли. */
+function useSummary(permissions: RolePermissions | null) {
   const { t } = useTranslation('audit')
   // Имена массовых операций — те же, что на экране «Історія змін».
   const { t: tHistory } = useTranslation('history')
@@ -106,6 +111,11 @@ function useSummary() {
     return Number.isNaN(since) ? text(value) : format.formatDateTime(since)
   }
   const count = (value: unknown) => (typeof value === 'number' ? value : '')
+  /** Называть ли обязательное поле: закрытое для роли — нет, как в настройке воронки. */
+  const named = (field: RequirableSystemField): boolean => {
+    const resource = closedWithout(field)
+    return resource === null || (permissions !== null && can(permissions, resource, 'view'))
+  }
   /** Имя записи в кавычках; читающему она не видна или удалена — id. */
   const nameOf = (entry: AuditEntry<ProjectAuditAction>, id: string): string => {
     const title = entry.titles?.[id]
@@ -234,7 +244,21 @@ function useSummary() {
       case 'task_result.deleted':
       case 'contact_language.created':
       case 'contact_language.deleted':
+      // Тикет crm-build/38: валюты проекта — кодом.
+      case 'currency.deleted':
         return text(entry.details.name)
+      case 'currency.updated': {
+        const changes: string[] = []
+        if ('default' in after) {
+          const [from, to] = [text(before.default), text(after.default)]
+          changes.push(t('summary.currencyDefault', { before: from, after: to }))
+        }
+        if ('archived' in after) {
+          const state = after.archived === true ? t('summary.archived') : t('summary.restored')
+          changes.push(`${text(entry.details.name)}: ${state}`)
+        }
+        return changes.join('; ')
+      }
       case 'task_result.updated':
       case 'contact_language.updated': {
         const names = (side: Record<string, unknown>) =>
@@ -294,10 +318,17 @@ function useSummary() {
         }
         // Обязательные системные поля сделки в воронке (тикет crm-fields/11).
         if (Array.isArray(after.requiredFields)) {
-          const fields = after.requiredFields
+          const system = after.requiredFields
             .map((rule: { field?: unknown } | null) => rule?.field)
             .filter(isRequirableSystemField)
-            .map(systemFieldName)
+          const fields = system.filter(named).map(systemFieldName)
+          const closed = system.length - fields.length
+          if (closed > 0) fields.push(t('summary.requiredClosedFields', { count: closed }))
+          // Свои поля контакта и организации (тикет crm-fields/12) в журнале — без названий.
+          const own = after.requiredFields.filter(
+            (rule: { fieldId?: unknown } | null) => typeof rule?.fieldId === 'string',
+          ).length
+          if (own > 0) fields.push(t('summary.requiredOwnFields', { count: own }))
           changes.push(
             fields.length > 0
               ? t('summary.requiredFields', { fields: fields.join(', ') })
@@ -315,6 +346,7 @@ function useSummary() {
       case 'deal_label.reordered':
       case 'task_result.reordered':
       case 'contact_language.reordered':
+      case 'currency.reordered':
         return t('summary.reordered')
       // Тикет crm-pipedrive-look/02: закрепление заметки — чья заметка.
       case 'note.pinned':
@@ -433,7 +465,7 @@ function useSummary() {
 
 function AuditLog({ api, projectId }: { api: AuditApi; projectId: string }) {
   const { t } = useTranslation('audit')
-  const summary = useSummary()
+  const summary = useSummary(useSectionRights(projectId, api.access).permissions)
   const [action, setAction] = useState<ProjectAuditAction | ''>('')
   const [actor, setActor] = useState('')
   const [undoing, setUndoing] = useState<UndoableMerge | null>(null)

@@ -1,10 +1,9 @@
 import type { Database } from '@alpi/db'
-import { can, isCalendarDay, isListValueCode } from '@alpi/shared'
+import { can, isCalendarDay, isCurrencyCode, isListValueCode } from '@alpi/shared'
 import { type RawBuilder, sql, type Transaction } from 'kysely'
 import { type FieldChange, recordChanges } from '../../change-log/record.ts'
 import { LOSS_KEYS, lostReasonUsable } from '../../deals/deals.ts'
 import {
-  DEAL_CURRENCIES,
   DEAL_STATUSES,
   MAX_AMOUNT,
   MAX_LOST_COMMENT_LENGTH,
@@ -441,7 +440,9 @@ export const DEAL_FIELDS_UNDO_PART = columnFieldsPart({
     },
     currency: {
       column: 'currency',
-      valid: (value) => DEAL_CURRENCIES.some((currency) => currency === value),
+      // Валюта из истории есть в списке проекта всегда: использованную не удаляют (миграция 0096).
+      // В архиве — тоже годится: сделке возвращается её прежняя валюта, а не выбирается новая.
+      valid: isCurrencyCode,
     },
     expectedCloseDate: {
       column: 'expected_close_date',

@@ -15,7 +15,6 @@ import {
   customValue,
   finishCustom,
   loadCustomRules,
-  prepareCustom,
 } from '../../fields/values.ts'
 import { refused } from '../undo/records.ts'
 import {
@@ -34,7 +33,7 @@ import {
 //   CUSTOM_FIELD_UNKNOWN — поле удалено, в архиве или скрыто ролью (один код на все случаи: отказ не
 //   говорит, что скрытое поле есть); CUSTOM_FIELD_READ_ONLY — роль его только читает;
 //   CUSTOM_FIELD_INVALID — значение больше не подходит (варианта списка нет, тип другой, участник
-//   отключён); CUSTOM_FIELD_CONVERTING — идёт смена типа; REQUIRED_FIELDS_MISSING — поле стало
+//   отключён; деньги в архивной валюте возвращаются); CUSTOM_FIELD_CONVERTING — идёт смена типа; REQUIRED_FIELDS_MISSING — поле стало
 //   обязательным, а до ключа было пустым.
 // - Код и значения скрытого поля не отдаются ни предпросмотром, ни отчётом (history/hidden-fields.ts).
 
@@ -93,7 +92,7 @@ function customFieldsPart(entity: FieldEntity): UndoHandlerPart {
         viewer,
         entity,
         records.map((r) => inputOf(r.values)),
-        { lock },
+        { lock, archivedCurrencies: true },
       )
       const states = new Map<string, Map<string, UndoFieldState>>()
       /** Воронка → поля, которые откат очистит. */
@@ -135,7 +134,9 @@ function customFieldsPart(entity: FieldEntity): UndoHandlerPart {
       const viewer = { db: trx, permissions: ctx.access.permissions }
       const row = (await customRows(trx, entity, [id])).get(id)
       if (!row) throw new UndoRefusal('RECORD_NOT_FOUND')
-      const prepared = await prepareCustom(viewer, entity, row.custom, inputOf(values))
+      const input = inputOf(values)
+      const rules = await loadCustomRules(viewer, entity, [input], { archivedCurrencies: true })
+      const prepared = checkCustom(rules, row.custom, input)
       if (!prepared.ok) return refused(prepared)
       const write = prepared.value
       refused(requiredFieldsOutcome(await clearedRequired(viewer, entity, row.pipelineId, write)))

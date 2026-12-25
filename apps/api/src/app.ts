@@ -19,6 +19,7 @@ import {
 import { contactsRoutes } from './contacts/contacts.ts'
 import type { ContactDependents } from './contacts/dependents.ts'
 import { contactListRoutes } from './contacts/list.ts'
+import { currenciesRoutes } from './currencies/currencies.ts'
 import { dealLabelsRoutes } from './deal-labels/deal-labels.ts'
 import { dealsRoutes, pipelineAggregatesRoutes } from './deals/deals.ts'
 import { DEAL_CONTACT_DEPENDENTS } from './deals/dependents.ts'
@@ -225,6 +226,8 @@ function v1Routes({
       // ключом API; порядок и удаление — только сессией.
       .route(`/${VALUE_LIST_PATHS.taskResults}`, valueListRoutes('taskResults'))
       .route(`/${VALUE_LIST_PATHS.contactLanguages}`, valueListRoutes('contactLanguages'))
+      // Валюты проекта (тикет crm-build/38): список — сессией и ключом API; изменение — только сессией.
+      .route('/currencies', currenciesRoutes())
       // Задачи (тикет crm-tasks/04): и сессией, и ключом API; восстановление и окончательное
       // удаление из корзины — только сессией.
       .route('/tasks', tasksRoutes())

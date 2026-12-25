@@ -338,7 +338,9 @@ export async function readContactListQuery(c: Ctx): Promise<Result<ContactListQu
   )
   // У ключа API «я» нет — ни в filter=, ни в сохранённом фильтре.
   const me = c.get('actor').type === 'user'
-  const filter = readFilterParam('contacts', c.req.query('filter'), custom, { me })
+  const filter = await readFilterParam(c.get('db'), 'contacts', c.req.query('filter'), custom, {
+    me,
+  })
   if (!filter.ok) {
     if (filter.unknownCustomField !== undefined) return unknownField(filter.unknownCustomField)
     return invalid(filter.path, filter.message)

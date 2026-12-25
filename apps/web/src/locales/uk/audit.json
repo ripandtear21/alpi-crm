@@ -96,6 +96,11 @@
       "reordered": "Змінено порядок мов контакту",
       "deleted": "Видалено мову контакту"
     },
+    "currency": {
+      "updated": "Змінено валюту проєкту",
+      "reordered": "Змінено порядок валют",
+      "deleted": "Видалено валюту проєкту"
+    },
     "note": {
       "pinned": "Закріплено нотатку",
       "unpinned": "Відкріплено нотатку"
@@ -213,6 +218,7 @@
     "upsellOff": "знято позначку воронки допродажу",
     "archived": "в архіві",
     "restored": "повернуто з архіву",
+    "currencyDefault": "за замовчуванням: {{before}} → {{after}}",
     "requiredFields": "обов’язкові поля угоди: {{fields}}",
     "requiredFieldsNone": "обов’язкових полів угоди немає",
     "reordered": "новий порядок",
@@ -232,7 +238,15 @@
     "dealMerged": "Угоду {{merged}} об'єднано з {{survivor}}",
     "dealUnmerged": "Угода {{merged}} знову окремо від {{survivor}}",
     "merged": "Контакт {{merged}} об'єднано з {{survivor}}",
-    "unmerged": "Контакт {{merged}} знову окремо від {{survivor}}"
+    "unmerged": "Контакт {{merged}} знову окремо від {{survivor}}",
+    "requiredClosedFields_one": "{{count}} поле, недоступне вашій ролі",
+    "requiredClosedFields_few": "{{count}} поля, недоступні вашій ролі",
+    "requiredClosedFields_many": "{{count}} полів, недоступних вашій ролі",
+    "requiredClosedFields_other": "{{count}} поля, недоступного вашій ролі",
+    "requiredOwnFields_one": "{{count}} власне поле контакту чи організації",
+    "requiredOwnFields_few": "{{count}} власні поля контакту чи організації",
+    "requiredOwnFields_many": "{{count}} власних полів контакту чи організації",
+    "requiredOwnFields_other": "{{count}} власного поля контакту чи організації"
   },
   "undoMerge": "Скасувати об'єднання"
 }

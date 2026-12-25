@@ -220,6 +220,7 @@ function sample(spec: FilterFieldSpec, op: FilterOperator): unknown {
       case 'user':
         return 'user-1'
       case 'enum':
+        if (spec.list === 'currencies') return 'EUR'
         return (spec.list ? STARTER_VALUES[spec.list][0]?.code : spec.values?.[0]) ?? ''
       case 'number':
         return 10
@@ -356,6 +357,19 @@ describe('операторы системных полей (таблица spec.
       ['owner', `user${nul}`],
     ]) {
       expect(parseFilter('deals', { and: [{ field, op: 'eq', value }] }), field).toMatchObject({
+        ok: false,
+        error: { path: '.and.0.value' },
+      })
+    }
+  })
+
+  // Список валют знает только API: на экране разбор — единственная проверка (тикет crm-build/38).
+  it('валюта — три заглавные латинские буквы; иной вид — ошибка значения', () => {
+    const read = (value: unknown) =>
+      parseFilter('deals', { and: [{ field: 'currency', op: 'eq', value }] })
+    expect(read('PLN').ok).toBe(true)
+    for (const value of ['pln', 'PL', 'PLNN', 'ГРН', ' PLN', 'PLN\n', '', 5, null]) {
+      expect(read(value), JSON.stringify(value)).toMatchObject({
         ok: false,
         error: { path: '.and.0.value' },
       })

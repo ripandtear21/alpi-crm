@@ -10,6 +10,7 @@ import {
 import { type ChangeAuthor, type FieldChange, recordChanges } from '../change-log/record.ts'
 import { emitDealChanges } from '../events/deal-events.ts'
 import { anyMissing, missingDetails } from '../fields/requirements.ts'
+import { parseNewFilter } from '../filters/compile.ts'
 import { catalogFor, loadFilterCatalog } from '../filters/custom.ts'
 import { roomForSets } from '../http/query-limit.ts'
 import { isUserId, lockActiveMember } from '../members/active-member.ts'
@@ -127,7 +128,7 @@ export async function validateFilter(
 ): Promise<string | null> {
   if (input.filter === undefined) return null
   const custom = await catalogFor(input.db, input.permissions, 'deal', JSON.stringify(input.filter))
-  const parsed = parseFilter('deals', input.filter, custom)
+  const parsed = await parseNewFilter(input.db, 'deals', input.filter, custom)
   return parsed.ok ? null : filterProblem(parsed.error)
 }
 
@@ -235,8 +236,17 @@ export const unarchiveDeals: BulkAction = {
  */
 export function requirementsText(code: string, details: unknown): string | undefined {
   if (code !== 'STAGE_REQUIREMENTS_MISSING' && code !== 'REQUIRED_FIELDS_MISSING') return undefined
-  const { fields: custom, hiddenCount, system = [] } = details as RequiredFieldsMissing
-  const fields = [...system.map((field) => field.code), ...custom]
+  const {
+    fields: custom,
+    hiddenCount,
+    system = [],
+    records = [],
+  } = details as RequiredFieldsMissing
+  const fields = [
+    ...system.map((field) => field.code),
+    ...records.map((field) => `${field.entity}Custom.${field.code}`),
+    ...custom,
+  ]
   const hidden = hiddenCount > 0 ? `скрытых полей: ${hiddenCount}` : ''
   return `не заполнены обязательные поля этапа: ${[fields.join(', '), hidden].filter(Boolean).join('; ')}`
 }

@@ -6,6 +6,7 @@ import {
   fieldGroupAccess,
   hasOptions,
   normalizeFieldValue,
+  type ProjectCurrencies,
   type RolePermissions,
 } from '@alpi/shared'
 import { type RawBuilder, sql } from 'kysely'
@@ -16,6 +17,7 @@ import {
   recordChanges,
 } from '../change-log/record.ts'
 import { type Outcome, ok, refuse } from '../contacts/http.ts'
+import { projectCurrencies } from '../currencies/store.ts'
 import type { FieldViewer } from './access.ts'
 
 // Значения пользовательских полей в записях (тикет crm-fields/02; spec.md MVP, раздел 3.3):
@@ -99,6 +101,8 @@ export interface CustomRules {
   }[]
   options: { id: string; field_id: string; archived_at: Date | string | null }[]
   users: Map<string, { disabled: boolean }>
+  /** Валюты проекта; без денежных полей среди `fields` не читаются. */
+  currencies: ProjectCurrencies
 }
 
 /**
@@ -118,17 +122,23 @@ export async function prepareCustom(
 /**
  * Правила для значений `inputs` (по одному на запись) — одним набором запросов на все записи.
  * `lock: false` — без блокировки описаний: в транзакции только на чтение (предпросмотр отката,
- * history/key-undo/custom.ts) она запрещена.
+ * history/key-undo/custom.ts) она запрещена. `archivedCurrencies` — архивная валюта годится, как
+ * действующая: отмена изменений возвращает записи её прежнее значение, а не выбирает новое.
  */
 export async function loadCustomRules(
   viewer: FieldViewer,
   entity: FieldEntity,
   inputs: readonly CustomValues[],
-  { lock = true }: { lock?: boolean } = {},
+  {
+    lock = true,
+    archivedCurrencies = false,
+  }: { lock?: boolean; archivedCurrencies?: boolean } = {},
 ): Promise<CustomRules> {
   const { db, permissions } = viewer
   const codes = [...new Set(inputs.flatMap((input) => Object.keys(input)))]
-  if (codes.length === 0) return { entity, permissions, fields: [], options: [], users: new Map() }
+  if (codes.length === 0) {
+    return { entity, permissions, fields: [], options: [], users: new Map(), currencies: new Map() }
+  }
   const query = db
     .selectFrom('field_definition')
     .select(['id', 'code', 'type', 'first_value_at', 'archived_at', 'purge_requested_at'])
@@ -168,7 +178,10 @@ export async function loadCustomRules(
           .where('user_id', 'in', userIds)
           .execute()
   const users = new Map(members.map((m) => [m.user_id, { disabled: m.disabled_at !== null }]))
-  return { entity, permissions, fields, options, users }
+  const currencies: ProjectCurrencies = fields.some((f) => f.type === 'money')
+    ? await projectCurrencies(db, { lock, archivedUsable: archivedCurrencies })
+    : new Map()
+  return { entity, permissions, fields, options, users, currencies }
 }
 
 /** Проверка `input` записи с текущими значениями `current` по уже прочитанным правилам `rules`. */
@@ -178,7 +191,7 @@ export function checkCustom(
   input: CustomValues,
 ): Outcome<CustomWrite, CustomFieldErrorCode> {
   const codes = Object.keys(input)
-  const { entity, permissions, options, users } = rules
+  const { entity, permissions, options, users, currencies } = rules
   const fields = rules.fields.filter((field) => codes.includes(field.code))
   const byCode = new Map(fields.map((f) => [f.code, f]))
   const accessOf = (field: { group_id: string }) =>
@@ -222,7 +235,7 @@ export function checkCustom(
           .map((o) => ({ id: o.id, archivedAt: o.archived_at === null ? null : 'archived' })),
       },
       input[code],
-      { users, previous },
+      { users, currencies, previous },
     )
     if (!result.ok) {
       return refuse(422, 'CUSTOM_FIELD_INVALID', { field: code, reason: result.problem })
@@ -268,9 +281,9 @@ function usableValue(
 /**
  * Значения `source` записи для новой записи той же сущности (копия сделки, тикет crm-deals/32).
  * Нет полей, которые автор запроса не вправе менять, архивных вариантов и отключённых участников.
- * Остальное — как записано: правила ввода могли стать строже (год даты), и старое значение копии не
- * мешает, как и правке записи (checkCustom). Поэтому `write` готов к записи, prepareCustom ему не
- * нужен. Что именно не вошло, ответ не называет: поле могло быть скрыто от роли.
+ * Остальное, и деньги в архивной валюте тоже, — как записано: правила ввода могли стать строже (год
+ * даты), и старое значение копии не мешает, как и правке записи (checkCustom). Поэтому `write` готов к
+ * записи, prepareCustom ему не нужен. Что именно не вошло, ответ не называет: поле могло быть скрыто от роли.
  */
 export async function copyableCustom(
   viewer: FieldViewer,

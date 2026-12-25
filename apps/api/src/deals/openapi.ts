@@ -14,13 +14,13 @@ import {
   PipedriveIdQuery,
   UnavailableConditionsSchema,
 } from '../contacts/openapi.ts'
+import { currencyCode } from '../currencies/openapi.ts'
 import { requirePermission } from '../middleware/permissions.ts'
 import { keyRoute, PageQuerySchema, pageSchema, pathParams } from '../openapi/openapi.ts'
 import { ARCHIVED_FILTERS, DEAL_INCLUDES, STATUS_FILTERS } from './board.ts'
 import { DiscountTypeSchema, NewLineSchema, TaxMethodSchema } from './line-schema.ts'
 import {
   DATE,
-  DEAL_CURRENCIES,
   DEAL_STATUSES,
   MAX_AMOUNT,
   MAX_LOST_COMMENT_LENGTH,
@@ -162,7 +162,9 @@ const BOARD_DEAL_EXAMPLE = {
 
 const Id = z.guid().openapi({ format: 'uuid' })
 const IsoTime = z.string().openapi({ format: 'date-time' })
-const Currency = z.enum(DEAL_CURRENCIES)
+const Currency = currencyCode('Валюта сделки')
+const CURRENCY_RULES =
+  'Валюты нет в списке проекта — 400 INVALID_DEAL, она в архиве — 422 CURRENCY_ARCHIVED'
 const Title = z.string().trim().min(1).max(MAX_TITLE_LENGTH)
 const AMOUNT_NUMBER =
   'Сумма сделки числом JSON (например `1500.5`), не больше двух знаков после запятой. Строка, даже `"1500.00"`, не принимается — 400.'
@@ -516,7 +518,17 @@ const LOSS_FIELDS = {
 const FILL_BUSY =
   'Сделку или её контакт из `fill` всё время меняет кто-то ещё — 503 RECORDS_BUSY: не изменилось ничего, повторите запрос с тем же Idempotency-Key.'
 
-/** Системные поля сделки, которые бывают обязательными (тикет crm-fields/11), вместе с действием. */
+const Role = z.string().max(MAX_ROLE_LENGTH).nullable().openapi({
+  description: 'Кем приходится сделке; null — не указано',
+})
+
+/** Участник в запросе: добавление к сделке и создание сделки с участниками. */
+const ParticipantSchema = z.strictObject({ contactId: Id, role: Role.optional() })
+
+/** Поле основного контакта или организации в `fill`. */
+const recordField = (description: string) => z.string().optional().openapi({ description })
+
+/** Поля, которые бывают обязательными на этапе (тикеты crm-fields/11 и 12), вместе с действием. */
 const Fill = z
   .strictObject({
     amount: Amount.nullable()
@@ -541,18 +553,35 @@ const Fill = z
     contactEmail: z.string().optional().openapi({
       description: 'Email основному контакту сделки, к имеющимся; то же право',
     }),
+    labels: z.array(Id).optional().openapi({
+      description: 'id меток, которые добавляются к имеющимся',
+    }),
+    participants: z.array(ParticipantSchema).max(MAX_NEW_DEAL_PARTICIPANTS).optional().openapi({
+      description:
+        'Участники, которые добавляются к имеющимся; права — как у `POST …/participants`',
+    }),
+    contactLastName: recordField('Фамилия основного контакта; право «контакты: изменять»'),
+    contactJobTitle: recordField('Должность основного контакта'),
+    contactBirthday: recordField('День рождения основного контакта, `ГГГГ-ММ-ДД`'),
+    contactLanguage: recordField('Язык основного контакта — код из `GET /v1/contact-languages`'),
+    contactOrganizationId: Id.optional().openapi({
+      description: 'Организация основного контакта (не сделки)',
+    }),
+    contactOwnerId: recordField('Владелец основного контакта — участник проекта'),
+    contactCustom: Custom.optional().openapi({
+      description: 'Свои поля основного контакта: «код → значение»',
+    }),
+    organizationAddress: recordField('Адрес организации сделки; право «организации: изменять»'),
+    organizationWebsite: recordField('Сайт организации сделки'),
+    organizationOwnerId: recordField('Владелец организации сделки — участник проекта'),
+    organizationCustom: Custom.optional().openapi({
+      description: 'Свои поля организации сделки: «код → значение»',
+    }),
   })
   .openapi({
     description:
-      'Системные поля сделки, которых требует этап, — под теми же именами, что в `errors[].field`. Пишутся вместе с действием: отказ любой части не меняет ничего. Снять ими значение нельзя: null — 400, у `amount` — как не переданное поле',
+      'Поля, которых требует этап, кроме своих полей сделки, — под теми же именами, что в `errors[].field`: поля сделки, её метки и участники, поля основного контакта и организации. Пишутся вместе с действием: отказ любой части не меняет ничего. Снять ими значение нельзя: null или пустое — 400, у `amount` null — как не переданное поле',
   })
-
-const Role = z.string().max(MAX_ROLE_LENGTH).nullable().openapi({
-  description: 'Кем приходится сделке; null — не указано',
-})
-
-/** Участник в запросе: добавление к сделке и создание сделки с участниками. */
-const ParticipantSchema = z.strictObject({ contactId: Id, role: Role.optional() })
 
 const CreateBodySchema = z.strictObject({
   title: Title,
@@ -569,7 +598,9 @@ const CreateBodySchema = z.strictObject({
     .openapi({
       description: `${AMOUNT_NUMBER} Не передана или null — не указана: в ответе 0, но обязательную на этапе сумму она не заполняет; 0 — заполняет`,
     }),
-  currency: Currency.optional().openapi({ description: 'По умолчанию EUR' }),
+  currency: currencyCode(
+    `Валюта сделки; без неё — валюта проекта по умолчанию. ${CURRENCY_RULES}`,
+  ).optional(),
   ownerId: OwnerId.optional().openapi({
     description:
       'Ответственный; по умолчанию у ключа — общая очередь. Назначить кого-то — право «передача сделок». Участник отключён — сделка создаётся в общей очереди, в ответе `warnings: ["OWNER_DISABLED"]`; роли участника закрыта эта воронка — он назначен, в ответе `warnings: ["OWNER_PIPELINE_HIDDEN"]`; не участник проекта — 422 OWNER_NOT_MEMBER',
@@ -613,7 +644,9 @@ const PatchBodySchema = z.strictObject({
     .openapi({
       description: `${AMOUNT_NUMBER} null — стереть: в ответе 0, и обязательная на этапе сумма снова не заполнена; 0 — указанный ноль, он её заполняет`,
     }),
-  currency: Currency.optional(),
+  currency: currencyCode(
+    `Валюта сделки. ${CURRENCY_RULES}; нынешнюю валюту сделки, даже архивную, прислать можно`,
+  ).optional(),
   expectedCloseDate: CloseDate.optional(),
   organizationId: Id.nullable().optional(),
   primaryContactId: Id.nullable().optional().openapi({
@@ -805,7 +838,7 @@ export const deleteDealLabelRoute = keyRoute({
 export const stageRoute = action(
   'stage',
   'Сменить этап',
-  `Этап своей воронки. Статус не меняется, сумма — только из \`fill\`. Этап с обязательными полями — 422 STAGE_REQUIREMENTS_MISSING со списком в \`errors\`, сделка остаётся на месте. Недостающее передаётся тем же запросом: свои поля — в \`custom\` (\`errors[].field\` — \`custom.<код>\`), системные — в \`fill\` (\`errors[].field\` — имя поля, например \`amount\`). ${FILL_BUSY}`,
+  `Этап своей воронки. Статус не меняется, сумма — только из \`fill\`. Этап с обязательными полями — 422 STAGE_REQUIREMENTS_MISSING со списком в \`errors\`, сделка остаётся на месте. Недостающее передаётся тем же запросом: свои поля — в \`custom\` (\`errors[].field\` — \`custom.<код>\`), остальные — в \`fill\` (\`errors[].field\` — имя поля, например \`amount\`; своё поле контакта — \`contactCustom.<код>\`). ${FILL_BUSY}`,
   z.strictObject({ stageId: Id, custom: Custom.optional(), fill: Fill.optional() }),
   { stageId: EXAMPLE_IDS.nextStage, custom: { byudzhet: '15 000' } },
   true,

@@ -12,10 +12,16 @@ import { type FormEvent, type ReactNode, useEffect, useId, useRef, useState } fr
 import { useTranslation } from 'react-i18next'
 import { contactName, KeyList, type Row } from '../../components/contact-form/contact-form.tsx'
 import {
+  CurrencySelect,
+  currenciesQueryKey,
+  useCurrencyChoice,
+} from '../../components/currencies/currencies-api.tsx'
+import {
   checkDraft,
   type FieldDraft,
   isEmptyFieldValue,
 } from '../../components/custom-fields/field-values.ts'
+import { RequiredFieldInputs } from '../../components/custom-fields/required-field-inputs.tsx'
 import {
   type CollectedValues,
   collectOptional,
@@ -28,10 +34,7 @@ import {
   requiredFor,
   splitByAccess,
 } from '../../components/custom-fields/required-fields.ts'
-import {
-  RequiredFieldInputs,
-  useMissingFieldsText,
-} from '../../components/custom-fields/required-fields-form.tsx'
+import { useMissingFieldsText } from '../../components/custom-fields/required-fields-form.tsx'
 import { DateInput, useDateProblem } from '../../components/date-input/date-input.tsx'
 import { LABEL_LIMITS } from '../../components/deal-labels/deal-label-errors.ts'
 import { dealLabelsQueryKey, useDealLabels } from '../../components/deal-labels/deal-labels-api.tsx'
@@ -64,8 +67,6 @@ import { DealAlreadyCreated, DealAlreadyCreatedError, useDealAttempt } from './c
 import {
   type ContactOption,
   DEAL_AMOUNT_INPUT,
-  DEAL_CURRENCIES,
-  type DealCurrency,
   type DealOwner,
   type DealsApi,
   DealsApiError,
@@ -227,7 +228,7 @@ export function NewDealDialog({
   const [stageId, setStageId] = useState(pipeline?.stages[0]?.id ?? '')
   const [title, setTitle] = useState<string | null>(null)
   const [amount, setAmount] = useState('')
-  const [currency, setCurrency] = useState<DealCurrency>('EUR')
+  const [currency, setCurrency] = useCurrencyChoice(projectId)
   const [ownerId, setOwnerId] = useState(userId)
   const warnOwner = useOwnerWarning()
   // null — организацию пользователь убрал; undefined — не трогал, действует организация контакта.
@@ -614,7 +615,8 @@ export function NewDealDialog({
       pipelineId: pipeline.id,
       stageId,
       ...(sum === '' ? {} : { amount: Number(sum.replace(',', '.')) }),
-      currency,
+      // Список валют не загрузился — валюту проекта по умолчанию поставит сервер.
+      ...(currency === '' ? {} : { currency }),
       ownerId,
       ...(createsContact
         ? {
@@ -675,6 +677,11 @@ export function NewDealDialog({
           queryKey: valueListQueryKey(projectId, 'contactLanguages'),
         })
       }
+      // Валюту убрали в архив: выбор возвращается к валюте по умолчанию.
+      if (failure instanceof DealsApiError && failure.code === 'CURRENCY_ARCHIVED') {
+        setCurrency('')
+        void queryClient.invalidateQueries({ queryKey: currenciesQueryKey(projectId) })
+      }
     } finally {
       setSending(false)
     }
@@ -730,6 +737,7 @@ export function NewDealDialog({
           <fieldset className="kanban-form__required">
             <legend>{t('fill.contact')}</legend>
             <RequiredFieldInputs
+              projectId={projectId}
               fields={contactRequired}
               readOnly={contactReadOnly}
               drafts={contactDrafts}
@@ -860,13 +868,11 @@ export function NewDealDialog({
             <Input inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)} />
           </Field>
           <Field label={t('newDeal.currency')}>
-            <Select value={currency} onChange={(e) => setCurrency(e.target.value as DealCurrency)}>
-              {DEAL_CURRENCIES.map((code) => (
-                <option key={code} value={code}>
-                  {code}
-                </option>
-              ))}
-            </Select>
+            <CurrencySelect
+              projectId={projectId}
+              value={currency}
+              onChange={(e) => setCurrency(e.target.value)}
+            />
           </Field>
         </div>
         <Field label={t('newDeal.pipeline')}>
@@ -898,6 +904,7 @@ export function NewDealDialog({
           <fieldset className="kanban-form__required">
             <legend>{t('fill.create')}</legend>
             <RequiredFieldInputs
+              projectId={projectId}
               fields={required}
               readOnly={readOnly}
               drafts={drafts}
@@ -1030,6 +1037,7 @@ export function NewDealDialog({
               </Field>
             </div>
             <RequiredFieldInputs
+              projectId={projectId}
               optional
               fields={contactOptional}
               drafts={contactDrafts}
@@ -1101,6 +1109,7 @@ export function NewDealDialog({
           <fieldset className="kanban-form__required">
             <legend>{t('newDeal.ownFields')}</legend>
             <RequiredFieldInputs
+              projectId={projectId}
               optional
               fields={optional}
               drafts={drafts}

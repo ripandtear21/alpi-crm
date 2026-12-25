@@ -1,13 +1,21 @@
-import { hasPhoneOrEmail, type MissingSystemField, NAMELESS } from '@alpi/shared'
+import {
+  hasPhoneOrEmail,
+  type MissingRecordField,
+  type MissingSystemField,
+  NAMELESS,
+} from '@alpi/shared'
 import { useQuery } from '@tanstack/react-query'
 import { useNavigate } from '@tanstack/react-router'
 import { type FormEvent, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { useDefaultCurrency } from '../../../components/currencies/currencies-api.tsx'
 import { fieldsQueryKey } from '../../../components/custom-fields/custom-field-groups.tsx'
 import { useCustomFieldsApi } from '../../../components/custom-fields/custom-fields-api.tsx'
 import type { FieldDraft } from '../../../components/custom-fields/field-values.ts'
+import { RequiredFieldInputs } from '../../../components/custom-fields/required-field-inputs.tsx'
 import {
   collectRequired,
+  mergeRecordsMissing,
   mergeSystemMissing,
   type RequiredFieldProblem,
   readRequiredFieldsMissing,
@@ -15,7 +23,6 @@ import {
   requiredFor,
   splitByAccess,
 } from '../../../components/custom-fields/required-fields.ts'
-import { RequiredFieldInputs } from '../../../components/custom-fields/required-fields-form.tsx'
 import { useSystemFieldsForm } from '../../../components/custom-fields/system-fields-form.tsx'
 import {
   projectQueryKey,
@@ -259,17 +266,22 @@ export function UpsellDialog({ card, onClose }: { card: DealCardModel; onClose: 
   // Обязательные системные поля этапа (тикет crm-fields/11) — из отказа сервера; отвеченные раньше
   // остаются: их значения уходят и со следующей попыткой.
   const [missing, setMissing] = useState<readonly MissingSystemField[]>([])
+  const [missingRecords, setMissingRecords] = useState<readonly MissingRecordField[]>([])
   // «Перенести товари» сам заполняет обязательные товары. Отказали и с ним — в новую сделку не
   // перешло ни строки (все товары в архиве): тогда строки нужны из формы.
   const [nothingCopied, setNothingCopied] = useState(false)
   const asked =
     withProducts && !nothingCopied ? missing.filter((field) => field.code !== 'products') : missing
+  // Без товаров сделка создаётся в валюте проекта по умолчанию — её ставит сервер.
+  const projectCurrency = useDefaultCurrency(card.projectId)
   const system = useSystemFieldsForm({
     projectId: card.projectId,
     missing: asked,
+    records: missingRecords,
     deal: {
-      currency: withProducts ? card.deal.currency : 'EUR',
+      currency: withProducts ? card.deal.currency : projectCurrency,
       primaryContactId: card.deal.primaryContactId,
+      organizationId: card.deal.organizationId,
     },
     permissions: card.permissions,
     members: card.members ?? [],
@@ -326,11 +338,13 @@ export function UpsellDialog({ card, onClose }: { card: DealCardModel; onClose: 
       setError(failure)
       const refused =
         failure instanceof DealCardApiError
-          ? readRequiredFieldsMissing(failure.code, failure.details)?.system
-          : undefined
+          ? readRequiredFieldsMissing(failure.code, failure.details)
+          : null
       if (refused) {
-        setMissing((current) => mergeSystemMissing(current, refused))
-        if (withProducts && refused.some((field) => field.code === 'products')) {
+        const again = refused.system ?? []
+        setMissing((current) => mergeSystemMissing(current, again))
+        setMissingRecords((current) => mergeRecordsMissing(current, refused.records ?? []))
+        if (withProducts && again.some((field) => field.code === 'products')) {
           setNothingCopied(true)
         }
       }
@@ -362,6 +376,7 @@ export function UpsellDialog({ card, onClose }: { card: DealCardModel; onClose: 
             onChange={(event) => {
               setPipelineId(event.target.value)
               setMissing([])
+              setMissingRecords([])
               setNothingCopied(false)
             }}
           >
@@ -395,11 +410,12 @@ export function UpsellDialog({ card, onClose }: { card: DealCardModel; onClose: 
             onChange={(event) => setWithProducts(event.target.checked)}
           />
         )}
-        {required.length + readOnly.length + asked.length > 0 && (
+        {required.length + readOnly.length + asked.length + missingRecords.length > 0 && (
           <fieldset className="deal-card__required">
             <legend>{t('upsell.required')}</legend>
             {system.inputs}
             <RequiredFieldInputs
+              projectId={card.projectId}
               fields={required}
               readOnly={readOnly}
               drafts={drafts}

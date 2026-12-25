@@ -69,6 +69,11 @@ const MIRROR_WRITABLE = new Set([
   'PUT /v1/contact-languages/:id',
   'PUT /v1/contact-languages/order',
   'DELETE /v1/contact-languages/:id',
+  // Валюты проекта (тикет crm-build/38): список — свой у CRM, как и результаты задач.
+  'POST /v1/currencies',
+  'PUT /v1/currencies/order',
+  'PUT /v1/currencies/:code',
+  'DELETE /v1/currencies/:code',
   // Сохранённые фильтры, «Обране», закреплённые.
   'POST /v1/filters',
   'PATCH /v1/filters/:id',
@@ -505,6 +510,7 @@ describe('режим зеркала Pipedrive', () => {
         '/v1/task-types',
         '/v1/task-results',
         '/v1/contact-languages',
+        '/v1/currencies',
         '/v1/fields?entity=deal',
         '/v1/field-groups?entity=deal',
         '/v1/trash?type=deal',

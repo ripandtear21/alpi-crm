@@ -1,9 +1,5 @@
-import type {
-  FieldMoneyCurrency,
-  FieldNames,
-  FieldType,
-  FieldValueProblem,
-} from '../fields/index.ts'
+import type { CurrencyCode } from '../currencies.ts'
+import type { FieldNames, FieldType, FieldValueProblem } from '../fields/index.ts'
 import { can, type RolePermissions } from '../permissions.ts'
 import { REGISTRATION_BODY_FIELDS } from './registration.ts'
 
@@ -85,7 +81,7 @@ export interface IntakeSourceField {
   /** Поле самой сделки; у соответствия с пользовательским полем и у скрытого его нет. */
   target?: IntakeDealTarget
   /** Валюта суммы, в значении которой валюта не названа; только у `target: 'amount'`. */
-  currency?: FieldMoneyCurrency
+  currency?: CurrencyCode
   hidden: boolean
   /** null — работает; у скрытого поля — всегда null. */
   problem: IntakeFieldProblem | null
@@ -99,7 +95,7 @@ export interface IntakeSourceField {
 export type IntakeSourceFieldInput =
   | { id: string }
   | { key: string; fieldId: string }
-  | { key: string; target: 'amount'; currency: FieldMoneyCurrency }
+  | { key: string; target: 'amount'; currency: CurrencyCode }
   | { key: string; target: Exclude<IntakeDealTarget, 'amount'> }
 
 /**

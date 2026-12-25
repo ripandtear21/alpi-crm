@@ -1,8 +1,10 @@
 import {
   type FieldDefinitionSummary,
   fullPermissions,
+  type PipelineRequiredFields,
   type PipelineSummary,
   type RolePermissions,
+  type SystemFieldRule,
 } from '@alpi/shared'
 import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query'
 import {
@@ -15,6 +17,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { useState } from 'react'
 import { I18nextProvider } from 'react-i18next'
 import { afterEach, describe, expect, it } from 'vitest'
+import { fakeContactsApi } from '../../../components/contact-form/fake-contacts-api.ts'
 import { fieldDef, fieldGroup } from '../../../components/custom-fields/fake-custom-fields-api.ts'
 import { typePart, typeWhole } from '../../../components/date-input/type-date.ts'
 import {
@@ -22,6 +25,7 @@ import {
   DealLabelsApiProvider,
 } from '../../../components/deal-labels/deal-labels-api.tsx'
 import { fakeDealLabelsApi } from '../../../components/deal-labels/fake-deal-labels-api.ts'
+import { ContactsApiProvider } from '../../../components/organization-form/contacts-api-context.tsx'
 import { CurrentProjectProvider } from '../../../components/project-switcher/current-project.tsx'
 import { PROJECT_ALPI } from '../../../components/project-switcher/fake-projects-api.ts'
 import { FAKE_TASK_IDS, fakeTasksApi } from '../../../components/task-form/fake-tasks-api.ts'
@@ -56,6 +60,7 @@ const RETENTION = '00000000-0000-4000-9400-000000000101'
 const RETENTION_NEW = '00000000-0000-4000-9400-000000000111'
 const RETENTION_DEAL = '00000000-0000-4000-9400-000000000112'
 const LABEL = '00000000-0000-4000-9400-000000000201'
+const FIRM = '00000000-0000-4000-9400-000000000301'
 
 const PIPELINES: PipelineSummary[] = [
   {
@@ -116,6 +121,7 @@ interface Options {
   reasonRequired?: boolean
   /** Справочник, первое чтение которого не удалось. */
   broken?: Directory
+  permissions?: RolePermissions
   /** Личный пояс; без него — часы компьютера. */
   personal?: string
 }
@@ -137,7 +143,9 @@ function useDirectory<T>(name: Directory, value: T, broken: Directory | undefine
 function Dialog({ api, ids, options }: { api: FakeListsApi; ids: string[]; options: Options }) {
   const sources: BulkSources = {
     projectId: PROJECT,
-    permissions: permissions(),
+    userId: LIST_ME.id,
+    permissions: options.permissions ?? permissions(),
+    requiredFields: api.requiredFields,
     pipelines: PIPELINES,
     owners: [LIST_ME, LIST_COLLEAGUE],
     lostReasons: useDirectory('lostReasons', [], options.broken),
@@ -179,6 +187,10 @@ async function open(action: BulkActionCode, options: Options = {}) {
   const labelsApi = fakeDealLabelsApi({
     labels: [{ id: LABEL, name: 'Гаряча', color: 'red', position: 1 }],
   })
+  const contactsApi = fakeContactsApi()
+  contactsApi.organizations = contactsApi.organizations
+    .slice(0, 1)
+    .map((firm) => ({ ...firm, id: FIRM, name: 'ТОВ «Вигадана школа»' }))
   if (options.broken === 'labels') labelsApi.failNext = new DealLabelsApiError(500, '')
   const router = createRouter({
     routeTree: rootRoute,
@@ -189,7 +201,9 @@ async function open(action: BulkActionCode, options: Options = {}) {
       <QueryClientProvider client={queryClient}>
         <DealLabelsApiProvider api={labelsApi}>
           <TasksApiProvider api={fakeTasksApi()}>
-            <RouterProvider router={router} />
+            <ContactsApiProvider api={contactsApi}>
+              <RouterProvider router={router} />
+            </ContactsApiProvider>
           </TasksApiProvider>
         </DealLabelsApiProvider>
       </QueryClientProvider>
@@ -207,7 +221,11 @@ type Opened = Awaited<ReturnType<typeof open>>
 const enter = (field: HTMLElement, value: string) => fireEvent.change(field, { target: { value } })
 const startButton = ({ dialog }: Opened) =>
   dialog.findByRole('button', { name: 'Запустити' }) as Promise<HTMLButtonElement>
-const run = async (opened: Opened) => fireEvent.click(await startButton(opened))
+const run = async (opened: Opened) => {
+  const button = await startButton(opened)
+  await waitFor(() => expect(button.disabled).toBe(false))
+  fireEvent.click(button)
+}
 const sent = ({ api }: Opened) =>
   api.calls.filter((call) => call.method === 'startBulk').map((call) => call.value)
 
@@ -425,6 +443,148 @@ describe('перенос в другую воронку', () => {
     enter(opened.dialog.getByLabelText('Етап'), RETENTION_DEAL)
     await run(opened)
     await expectSent(opened, 'deals.move', { pipelineId: RETENTION, stageId: RETENTION_DEAL })
+  })
+
+  // Тикет crm-fields/12: системные поля этапа, метки и поля записей сделки.
+  const GROUP = { name: 'Обов’язкові поля етапу' }
+  const custom = {
+    fieldId: '00000000-0000-4000-9400-000000000401',
+    entity: 'contact',
+    code: 'club',
+    nameUk: 'Клуб',
+    nameRu: null,
+    stageId: RETENTION_NEW,
+  } as const
+  const rule = (field: SystemFieldRule['field'], stageId: string | null = RETENTION_NEW) => ({
+    field,
+    stageId,
+  })
+
+  async function openMove(required: Partial<PipelineRequiredFields>, options: Options = {}) {
+    const api = fakeListsApi({ deals: [fakeDealRow({ title: 'Альфа' })] })
+    api.requiredByPipeline[RETENTION] = { rules: [], custom: [], hiddenStages: [], ...required }
+    const opened = await open('deals.move', { ...options, api })
+    enter(opened.dialog.getByLabelText('Воронка'), RETENTION)
+    return { ...opened, group: within(await opened.dialog.findByRole('group', GROUP)) }
+  }
+
+  it('сумма с валютой, дата, организация, ответственный и метки — одним значением на все', async () => {
+    const opened = await openMove({
+      rules: [
+        rule('amount'),
+        rule('expectedCloseDate'),
+        rule('organizationId'),
+        rule('ownerId'),
+        rule('labels'),
+      ],
+    })
+    const { group } = opened
+    expect(group.getByText(/Угодам із товарами суму не запишемо/)).toBeTruthy()
+    enter(group.getByLabelText('Сума'), '700,5')
+    enter(group.getByLabelText('Валюта'), 'UAH')
+    typeWhole(group.getByLabelText('Очікувана дата закриття'), '2027-01-15')
+    enter(group.getByRole('combobox', { name: 'Організація' }), 'Вигадана')
+    fireEvent.mouseDown(await opened.dialog.findByRole('option', { name: /Вигадана школа/ }))
+    enter(group.getByLabelText('Відповідальний'), LIST_COLLEAGUE.id)
+    fireEvent.click(await group.findByRole('button', { name: /^Мітки/ }))
+    fireEvent.click(group.getByRole('checkbox', { name: 'Гаряча' }))
+    await run(opened)
+    await expectSent(opened, 'deals.move', {
+      pipelineId: RETENTION,
+      stageId: RETENTION_NEW,
+      fill: {
+        amount: 700.5,
+        currency: 'UAH',
+        expectedCloseDate: '2027-01-15',
+        organizationId: FIRM,
+        ownerId: LIST_COLLEAGUE.id,
+        labels: [LABEL],
+      },
+    })
+  })
+
+  it('можно не заполнять; неверная сумма и невыбранная организация — ошибка, запуска нет', async () => {
+    const opened = await openMove({ rules: [rule('amount'), rule('organizationId')] })
+    const { group } = opened
+    enter(group.getByLabelText('Сума'), 'сто')
+    await run(opened)
+    expect(await group.findByRole('alert')).toBeTruthy()
+    expect(sent(opened)).toEqual([])
+    enter(group.getByRole('combobox', { name: 'Організація' }), 'Вигад')
+    await run(opened)
+    expect(await group.findByText('Виберіть зі списку.')).toBeTruthy()
+    expect(sent(opened)).toEqual([])
+    enter(group.getByLabelText('Сума'), '')
+    enter(group.getByRole('combobox', { name: 'Організація' }), '')
+    await run(opened)
+    await expectSent(opened, 'deals.move', { pipelineId: RETENTION, stageId: RETENTION_NEW })
+  })
+
+  it('у каждой сделки своё — названо, без ввода; закрытое для роли — числом', async () => {
+    const { group } = await openMove({
+      rules: [
+        rule('primaryContactId'),
+        rule('participants'),
+        rule('products'),
+        rule('contactPhone'),
+      ],
+      custom: [custom],
+      hiddenStages: [RETENTION_NEW, RETENTION_DEAL, null],
+    })
+    expect(
+      group.getByText(/Контакт, Учасники, Товари, Телефон контакту, Клуб \(контакт\)/).textContent,
+    ).toContain('залишаться на місці')
+    // Требование второго этапа и «при выигрыше» на первом этапе не считаются.
+    expect(group.getByText(/Етап вимагає ще 1 поле, недоступне вашій ролі/)).toBeTruthy()
+    expect(group.queryAllByRole('textbox')).toEqual([])
+  })
+
+  it('только требования выбранного этапа; «при виграші» не спрашивает', async () => {
+    const opened = await openMove({
+      rules: [rule('amount'), rule('labels', RETENTION_DEAL), rule('ownerId', null)],
+    })
+    expect(opened.group.queryByText('Мітки')).toBeNull()
+    enter(opened.dialog.getByLabelText('Етап'), RETENTION_DEAL)
+    expect(await opened.dialog.findByText('Мітки')).toBeTruthy()
+    expect(opened.dialog.queryByLabelText('Відповідальний')).toBeNull()
+  })
+
+  it('без «передачи сделок» ответственный — только сам; без права на организации она среди «своих»', async () => {
+    const all = permissions()
+    const { group } = await openMove(
+      { rules: [rule('organizationId'), rule('ownerId')] },
+      {
+        permissions: {
+          ...all,
+          standalone: all.standalone.filter((item) => item !== 'transfer_deals'),
+          actions: { ...all.actions, organizations: [] },
+        },
+      },
+    )
+    const options = within(group.getByLabelText('Відповідальний')).getAllByRole('option')
+    expect(options.map((option) => (option as HTMLOptionElement).value)).toEqual(['', LIST_ME.id])
+    // Суммы этап не требует — о товарах говорить не о чем.
+    expect(group.queryByText(/Угодам із товарами/)).toBeNull()
+    expect(group.queryByRole('combobox', { name: 'Організація' })).toBeNull()
+    expect(group.getByText(/У кожної угоди своє: Організація\./)).toBeTruthy()
+  })
+
+  it('правила не прочитаны — сообщение и «повторить», перенос можно запустить', async () => {
+    const api = fakeListsApi({ deals: [fakeDealRow({ title: 'Альфа' })] })
+    let broken = true
+    api.requiredFields = async () => {
+      if (broken) throw new ListsApiError(500, '')
+      return { rules: [rule('amount')], custom: [], hiddenStages: [] }
+    }
+    const opened = await open('deals.move', { api })
+    enter(opened.dialog.getByLabelText('Воронка'), RETENTION)
+    expect((await opened.dialog.findByRole('alert')).textContent).toContain(
+      'Не вдалося дізнатися обов’язкові поля етапу',
+    )
+    expect((await startButton(opened)).disabled).toBe(false)
+    broken = false
+    fireEvent.click(opened.dialog.getByRole('button', { name: 'Спробувати ще раз' }))
+    expect(await opened.dialog.findByLabelText('Сума')).toBeTruthy()
   })
 })
 

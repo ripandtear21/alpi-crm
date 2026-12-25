@@ -3,6 +3,7 @@ import {
   fieldName,
   type LostReasonGroupSummary,
   MAX_TASK_SUBJECT_LENGTH,
+  type PipelineRequiredFields,
   type PipelineSummary,
   type RolePermissions,
   todayIn,
@@ -10,6 +11,10 @@ import {
 import { useQuery } from '@tanstack/react-query'
 import { type FormEvent, type ReactNode, useId, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import {
+  CurrencySelect,
+  useCurrencyChoice,
+} from '../../../components/currencies/currencies-api.tsx'
 import {
   FieldEditor,
   type FieldMember,
@@ -22,13 +27,13 @@ import {
   isEmptyFieldValue,
   problemKey,
 } from '../../../components/custom-fields/field-values.ts'
+import { RequiredFieldInputs } from '../../../components/custom-fields/required-field-inputs.tsx'
 import {
   type RequiredFieldProblem,
   requiredDrafts,
   requiredFor,
   splitByAccess,
 } from '../../../components/custom-fields/required-fields.ts'
-import { RequiredFieldInputs } from '../../../components/custom-fields/required-fields-form.tsx'
 import { DateInput, useDateProblem } from '../../../components/date-input/date-input.tsx'
 import { useDealLabels } from '../../../components/deal-labels/deal-labels-api.tsx'
 import { newDraft, toInput } from '../../../components/task-form/task-draft.ts'
@@ -43,12 +48,13 @@ import { Checkbox } from '../../../ui/checkbox.tsx'
 import { DialogActions } from '../../../ui/dialog.tsx'
 import { Notice, Progress } from '../../../ui/feedback.tsx'
 import { Field, Input, Select, Textarea } from '../../../ui/field.tsx'
-import { DEAL_AMOUNT_INPUT, DEAL_CURRENCIES } from '../deals-api.ts'
+import { DEAL_AMOUNT_INPUT } from '../deals-api.ts'
 import { LossFields, useLossForm } from '../lost-dialog.tsx'
 import { useLostReasonRequired } from '../lost-reason-required.ts'
 import { MomentInput, useMomentField } from '../moment-field.tsx'
 import { liveFields } from './custom-values.ts'
 import type { ListOwner } from './lists-api.ts'
+import { useMoveFill } from './move-fill.tsx'
 
 // Данные массового действия (тикет crm-deals/29): у каждого действия своя форма, поля — те же, что
 // в карточке сделки. Форма отдаёт параметры операции (`params` запроса `POST /v1/bulk-jobs`),
@@ -68,7 +74,11 @@ export interface Directory<T> {
 /** Что формам нужно от экрана списка. */
 export interface BulkSources {
   projectId: string
+  /** Кто запускает: без права «передача сделок» ответственным ставится только он сам. */
+  userId: string
   permissions: RolePermissions
+  /** Обязательные поля воронки, кроме своих полей сделки, — форме переноса. */
+  requiredFields: (projectId: string, pipelineId: string) => Promise<PipelineRequiredFields>
   /** Действующие воронки. */
   pipelines: PipelineSummary[]
   /** Кому можно передать сделку. */
@@ -333,6 +343,7 @@ function FieldInputs({ sources, fields, ...form }: WithFields) {
           }
         >
           <FieldEditor
+            projectId={sources.projectId}
             field={field}
             label={name}
             draft={draft}
@@ -357,11 +368,11 @@ function FieldInputs({ sources, fields, ...form }: WithFields) {
   )
 }
 
-export function AmountForm({ sources: _, ...form }: BulkFormProps) {
+export function AmountForm({ sources: { projectId }, ...form }: BulkFormProps) {
   const { t } = useTranslation('lists')
   const { t: tDeals } = useTranslation('deals')
   const [amount, setAmount] = useState('')
-  const [currency, setCurrency] = useState<string>(DEAL_CURRENCIES[0])
+  const [currency, setCurrency] = useCurrencyChoice(projectId)
   const [invalid, setInvalid] = useState(false)
   const read = () => {
     const sum = amount.trim()
@@ -370,7 +381,7 @@ export function AmountForm({ sources: _, ...form }: BulkFormProps) {
     return valid ? { amount: Number(sum.replace(',', '.')), currency } : null
   }
   return (
-    <BulkForm {...form} blocked={amount.trim() === ''} read={read}>
+    <BulkForm {...form} blocked={amount.trim() === '' || currency === ''} read={read}>
       <Field
         label={tDeals('newDeal.amount')}
         hint={t('bulk.amountHint')}
@@ -386,13 +397,11 @@ export function AmountForm({ sources: _, ...form }: BulkFormProps) {
         />
       </Field>
       <Field label={tDeals('newDeal.currency')}>
-        <Select value={currency} onChange={(event) => setCurrency(event.target.value)}>
-          {DEAL_CURRENCIES.map((code) => (
-            <option key={code} value={code}>
-              {code}
-            </option>
-          ))}
-        </Select>
+        <CurrencySelect
+          projectId={projectId}
+          value={currency}
+          onChange={(event) => setCurrency(event.target.value)}
+        />
       </Field>
     </BulkForm>
   )
@@ -578,8 +587,9 @@ function TaskTemplateInputs({
 }
 
 /**
- * Перенос в воронку. Обязательные поля нового этапа — в форме: значение получат сделки, у которых
- * поле пустое; оставили пустым — такие сделки попадут в журнал ошибок, остальные перенесутся.
+ * Перенос в воронку. Обязательные поля нового этапа — в форме (системные — move-fill.tsx): значение
+ * получат сделки, у которых поле пустое; оставили пустым — такие сделки останутся на месте и попадут в
+ * журнал ошибок, остальные перенесутся.
  */
 export function MoveForm(props: BulkFormProps) {
   const { t } = useTranslation('lists')
@@ -604,6 +614,7 @@ function MoveInputs({ sources, fields, ...form }: WithFields) {
     permissions,
   )
   const drafts = { ...requiredDrafts(editable), ...edited }
+  const fill = useMoveFill({ sources, pipeline, stageId })
 
   const read = () => {
     const custom: Record<string, unknown> = {}
@@ -614,11 +625,17 @@ function MoveInputs({ sources, fields, ...form }: WithFields) {
       else if (!isEmptyFieldValue(checked.value)) custom[field.code] = checked.value
     }
     setProblems(wrong)
-    if (Object.keys(wrong).length > 0) return null
-    return { pipelineId, stageId, ...(Object.keys(custom).length > 0 ? { custom } : {}) }
+    const filled = fill.collect()
+    if (Object.keys(wrong).length > 0 || filled === null) return null
+    return {
+      pipelineId,
+      stageId,
+      ...(Object.keys(custom).length > 0 ? { custom } : {}),
+      ...(Object.keys(filled).length > 0 ? { fill: filled } : {}),
+    }
   }
   return (
-    <BulkForm {...form} blocked={stageId === ''} read={read}>
+    <BulkForm {...form} blocked={stageId === '' || fill.pending} read={read}>
       <Field label={tCard('move.pipeline')}>
         <Select
           value={pipelineId}
@@ -654,11 +671,16 @@ function MoveInputs({ sources, fields, ...form }: WithFields) {
           </Select>
         </Field>
       )}
-      {editable.length + readOnly.length > 0 && (
+      {fill.pending && <Progress label={t('bulk.requiredLoading')} />}
+      {(editable.length + readOnly.length > 0 || fill.inputs || fill.rest) && (
         <fieldset className="bulk-form__required">
           <legend className="ui-field__label">{t('bulk.required')}</legend>
-          <p className="ui-field__hint">{t('bulk.requiredHint')}</p>
+          {(editable.length > 0 || fill.inputs) && (
+            <p className="ui-field__hint">{t('bulk.requiredHint')}</p>
+          )}
+          {fill.inputs}
           <RequiredFieldInputs
+            projectId={sources.projectId}
             fields={editable}
             readOnly={readOnly}
             drafts={drafts}
@@ -669,6 +691,7 @@ function MoveInputs({ sources, fields, ...form }: WithFields) {
             problems={problems}
             members={membersOf(sources.owners)}
           />
+          {fill.rest}
         </fieldset>
       )}
     </BulkForm>

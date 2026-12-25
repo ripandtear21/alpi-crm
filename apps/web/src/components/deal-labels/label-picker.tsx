@@ -36,6 +36,12 @@ import './deal-labels.css'
 const NO_LABELS: readonly DealLabelSummary[] = []
 const labelName = (label: DealLabelSummary) => label.name
 
+/**
+ * По чему решать, можно ли выбирать метки: права роли или `allowed` — можно и без них: метки уйдут с
+ * действием над готовой сделкой, и право на него проверит сервер (тикет crm-fields/12).
+ */
+type LabelRights = RolePermissions | 'allowed'
+
 export function LabelPicker({
   projectId,
   permissions,
@@ -44,7 +50,8 @@ export function LabelPicker({
   onChange,
 }: {
   projectId: string
-  permissions: RolePermissions
+  /** null — права ещё не прочитаны: только чтение. */
+  permissions: LabelRights | null
   /** Сделка, чьи метки меняются; null — сделки ещё нет, выбор без запросов. */
   dealId: string | null
   /** id меток сделки (или выбранных до создания). */
@@ -60,7 +67,9 @@ export function LabelPicker({
   // Флажки, запрос которых ещё идёт: id метки → состояние, которое запрошено.
   const [pending, setPending] = useState<ReadonlyMap<string, boolean>>(new Map())
   const [error, setError] = useState<string | null>(null)
-  const canChange = can(permissions, 'deals', dealId === null ? 'create' : 'edit')
+  const canChange =
+    permissions === 'allowed' ||
+    (permissions !== null && can(permissions, 'deals', dealId === null ? 'create' : 'edit'))
 
   if (labels.isPending) return <Skeleton lines={3} label={t('picker.loading')} />
   if (labels.isError) return <Notice kind="alert">{t('picker.failed')}</Notice>
@@ -169,7 +178,7 @@ export function LabelSelect({
   onChange,
 }: {
   projectId: string
-  permissions: RolePermissions
+  permissions: LabelRights
   /** id видимой подписи поля: она начинает доступное имя кнопки. */
   labelledBy: string
   /** id ошибки поля. */
@@ -219,7 +228,8 @@ export function LabelSelect({
       onChange={onChange}
     />
   )
-  if (!can(permissions, 'deals', 'create') || !labels.data) return picker
+  const canChoose = permissions === 'allowed' || can(permissions, 'deals', 'create')
+  if (!canChoose || !labels.data) return picker
   const chosen = labelsOf(value, labels.data)
 
   const close = () => {

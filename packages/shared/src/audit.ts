@@ -77,6 +77,12 @@ export const PROJECT_AUDIT_ACTIONS = [
   'contact_language.updated',
   'contact_language.reordered',
   'contact_language.deleted',
+  // Тикет crm-build/38: валюты проекта (entity — currency, id — код; details — код, было/стало).
+  /** Архив, возврат из архива или «по умолчанию». */
+  'currency.updated',
+  'currency.reordered',
+  /** Удалена валюта, которую ни разу не использовали. */
+  'currency.deleted',
   // Тикет crm-pipedrive-look/41: метки сделок (entity — deal_label; details — название и цвет,
   // было/стало; у удаления — со скольких сделок метка снята; у порядка — новый порядок id).
   'deal_label.created',

@@ -1,4 +1,5 @@
 import type {
+  CurrencyCode,
   DealProductSummary,
   DealRegistrationField,
   FieldDefinitionSummary,
@@ -8,6 +9,7 @@ import type {
   ListCount,
   LostReasonGroupSummary,
   Page,
+  PipelineRequiredFields,
   PipelineSummary,
   ProjectAccess,
 } from '@alpi/shared'
@@ -24,7 +26,6 @@ import {
 import type { NextTaskLabel } from '../../../components/next-task/next-task-badge.tsx'
 import { projectHeaders } from '../../../components/project-switcher/projects-api.ts'
 import type { DealChange } from '../$dealId/deal-card-api.ts'
-import type { DealCurrency } from '../deals-api.ts'
 import type { DealWarnings } from '../owner-warning.ts'
 import type { CustomValues } from './custom-values.ts'
 
@@ -286,7 +287,7 @@ export class ListsApiError extends Error {
 export interface DealTotals {
   /** Все сделки фильтра, не только загруженная страница. */
   count: number
-  sums: Partial<Record<DealCurrency, number>>
+  sums: Partial<Record<CurrencyCode, number>>
   /** Итог в гривнах по курсу НБУ на `rateDate`; нет — курсов нет. */
   totalUah?: number
   /** Дата курса НБУ (ГГГГ-ММ-ДД); null — курсов нет. */
@@ -296,6 +297,8 @@ export interface DealTotals {
 export interface ListsApi {
   access(projectId: string): Promise<ProjectAccess>
   pipelines(projectId: string): Promise<PipelineSummary[]>
+  /** Обязательные поля воронки, кроме своих полей сделки, — форме массового переноса. */
+  requiredFields(projectId: string, pipelineId: string): Promise<PipelineRequiredFields>
   /** Кому ответственный может передать свою сделку: все действующие участники. */
   transferOwners(projectId: string): Promise<ListOwner[]>
   lostReasons(projectId: string): Promise<LostReasonGroupSummary[]>
@@ -514,6 +517,8 @@ export function createListsApi(fetchImpl: typeof fetch = (...args) => fetch(...a
   return {
     access: (projectId) => json(projectId, 'GET', '/project/access', undefined, '/api'),
     pipelines: (projectId) => json(projectId, 'GET', '/pipelines'),
+    requiredFields: (projectId, pipelineId) =>
+      json(projectId, 'GET', `/pipelines/${encodeURIComponent(pipelineId)}/required-fields`),
     transferOwners: (projectId) => json(projectId, 'GET', '/deals/owners?for=write'),
     lostReasons: (projectId) => json(projectId, 'GET', '/lost-reasons'),
     fields: (projectId, entity) => json(projectId, 'GET', `/fields?${search({ entity })}`),

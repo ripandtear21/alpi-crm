@@ -45,6 +45,8 @@ export interface TargetCatalog {
   lostReasons: Array<{ id: string; name: string }>
   products: Array<{ id: string; name: string }>
   taskTypes: Array<{ id: string; name: string }>
+  /** Коды валют проекта, вместе с архивными: по ним ищут старые сделки (тикет crm-build/38). */
+  currencies: string[]
   /** Метки сделок (тикет crm-pipedrive-look/44). */
   labels: Array<{ id: string; name: string }>
   /** Поля без архивных и без запрошенного удаления. */
@@ -112,6 +114,11 @@ export async function loadTarget(
     .where('project_id', '=', project.id)
     .where('archived_at', 'is', null)
     .execute()
+  const currencies = await trx
+    .selectFrom('project_currency')
+    .select('code')
+    .where('project_id', '=', project.id)
+    .execute()
   const labels = await trx
     .selectFrom('deal_label')
     .select(['id', 'name'])
@@ -160,6 +167,7 @@ export async function loadTarget(
     lostReasons,
     products,
     taskTypes,
+    currencies: currencies.map((currency) => currency.code),
     labels,
     customFields: fields.map((f) => ({
       id: f.id,

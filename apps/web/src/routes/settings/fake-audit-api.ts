@@ -1,9 +1,10 @@
-import type { AuditActor, AuditEntry, ProjectAuditAction } from '@alpi/shared'
+import type { AuditActor, AuditEntry, ProjectAccess, ProjectAuditAction } from '@alpi/shared'
 import { type AuditApi, AuditApiError, type AuditFilter } from './audit-api.ts'
+import { accessOf } from './fake-access.ts'
 
 // Подставной клиент журнала для тестов: записи в памяти (новые первыми), страницы по
 // `pageSize`; `deny` — ответ 403, как без права «настройки проекта»; `first` — записи перед
-// остальными (например, автор — ключ API).
+// остальными (например, автор — ключ API); `access` — права пользователя, по умолчанию все.
 
 export interface FakeAuditApi extends AuditApi {
   /** Запрошенные страницы — с какими фильтрами. */
@@ -64,10 +65,12 @@ export function fakeAuditApi({
   deny = false,
   pageSize = 50,
   first = [],
+  access = accessOf('admin'),
 }: {
   deny?: boolean
   pageSize?: number
   first?: AuditEntry<ProjectAuditAction>[]
+  access?: ProjectAccess
 } = {}): FakeAuditApi {
   const entries = [...first, ...fakeAuditEntries()]
 
@@ -90,6 +93,7 @@ export function fakeAuditApi({
       if (deny) throw new AuditApiError(403, 'PERMISSION_DENIED')
       return FAKE_ACTORS
     },
+    access: async () => structuredClone(access),
   }
   return api
 }

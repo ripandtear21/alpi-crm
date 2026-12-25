@@ -214,9 +214,9 @@ export function createFormat(settings: FormatSettings): Format {
           currency,
           // «€», «₴», «$», а не «EUR»: так короче и привычнее.
           currencyDisplay: 'narrowSymbol',
+          // Знаков после запятой — сколько у самой валюты: у иены ни одного, у кувейтского динара три.
           // Целые суммы — без «,00».
-          minimumFractionDigits: Number.isInteger(amount) ? 0 : 2,
-          maximumFractionDigits: 2,
+          ...(Number.isInteger(amount) ? { minimumFractionDigits: 0 } : {}),
         }).format(amount),
       )
     },

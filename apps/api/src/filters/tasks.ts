@@ -57,7 +57,7 @@ export async function readTaskListFilter(
     : []
   // У ключа API «я» нет — ни в filter=, ни в сохранённом фильтре.
   const me = requestAuthor(c.get('actor')).actorId !== null
-  const param = readFilterParam('tasks', raw, custom, { me })
+  const param = await readFilterParam(db, 'tasks', raw, custom, { me })
   if (!param.ok) {
     return param.unknownCustomField === undefined
       ? invalid(param.path, param.message)

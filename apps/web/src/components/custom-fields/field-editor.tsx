@@ -1,5 +1,4 @@
 import {
-  FIELD_MONEY_CURRENCIES,
   type FieldDefinitionSummary,
   type FieldOptionSummary,
   type FieldType,
@@ -7,11 +6,13 @@ import {
   formatPhone,
   type MemberSummary,
 } from '@alpi/shared'
+import { type ComponentProps, useEffect } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useFormat } from '../../format/format-provider.tsx'
 import { Badge } from '../../ui/badge.tsx'
 import { Checkbox } from '../../ui/checkbox.tsx'
 import { Input, Select, Textarea } from '../../ui/field.tsx'
+import { CurrencySelect, useDefaultCurrency } from '../currencies/currencies-api.tsx'
 import { DateInput } from '../date-input/date-input.tsx'
 import { PhoneIncompleteHint } from '../phone-field/phone-field.tsx'
 import {
@@ -188,12 +189,58 @@ function choosableOptions(field: Pick<FieldDefinitionSummary, 'options'>, value:
   return field.options.filter((option) => option.archivedAt === null || chosen.includes(option.id))
 }
 
+/** Сумма и валюта. Валюту не выбирали — к набранной сумме встаёт валюта проекта по умолчанию. */
+function MoneyInput({
+  projectId,
+  label,
+  draft,
+  onDraft,
+  current,
+  ...common
+}: {
+  projectId: string
+  label: string
+  draft: MoneyDraft
+  onDraft: (draft: MoneyDraft) => void
+  /** Валюта значения записи: остаётся в выборе, даже архивная. */
+  current: string | undefined
+} & Pick<ComponentProps<typeof Input>, 'aria-invalid' | 'autoFocus'>) {
+  const { t } = useTranslation('custom-fields')
+  const byDefault = useDefaultCurrency(projectId)
+  const missing = Boolean(draft.amount) && !draft.currency && byDefault !== ''
+  // Не при вводе суммы: список валют мог прийти позже неё.
+  useEffect(() => {
+    if (missing) onDraft({ ...draft, currency: byDefault })
+  }, [missing, draft, onDraft, byDefault])
+  return (
+    <span className="custom-field__pair">
+      <Input
+        {...common}
+        aria-label={label}
+        size="sm"
+        inputMode="decimal"
+        value={draft.amount}
+        onChange={(event) => onDraft({ ...draft, amount: event.target.value })}
+      />
+      <CurrencySelect
+        projectId={projectId}
+        size="sm"
+        aria-label={`${label}: ${t('value.currency')}`}
+        current={current}
+        value={draft.currency || byDefault}
+        onChange={(event) => onDraft({ ...draft, currency: event.target.value })}
+      />
+    </span>
+  )
+}
+
 /**
  * Редактор значения по типу поля. Управляемый: черновик держит вызывающий (initialDraft,
  * checkDraft, draftToRaw — field-values.ts). `value` — значение записи: по нему остаются в
  * списке уже выбранные архивный вариант и отключённый участник.
  */
 export function FieldEditor({
+  projectId,
   field,
   label,
   draft,
@@ -203,6 +250,8 @@ export function FieldEditor({
   invalid,
   autoFocus,
 }: {
+  /** Проект записи: его валюты предлагает поле «деньги». */
+  projectId: string
   field: Pick<FieldDefinitionSummary, 'type' | 'options'>
   /** Подпись для чтения с экрана: название поля. */
   label: string
@@ -247,35 +296,18 @@ export function FieldEditor({
           onChange={(event) => onDraft(event.target.value)}
         />
       )
-    case 'money': {
-      const money = draft as MoneyDraft
+    case 'money':
       return (
-        <span className="custom-field__pair">
-          <Input
-            {...common}
-            size="sm"
-            inputMode="decimal"
-            value={money.amount}
-            onChange={(event) => onDraft({ ...money, amount: event.target.value })}
-          />
-          <Select
-            size="sm"
-            aria-label={`${label}: ${t('value.currency')}`}
-            value={money.currency}
-            onChange={(event) => {
-              const currency = FIELD_MONEY_CURRENCIES.find((c) => c === event.target.value)
-              if (currency) onDraft({ ...money, currency })
-            }}
-          >
-            {FIELD_MONEY_CURRENCIES.map((currency) => (
-              <option key={currency} value={currency}>
-                {currency}
-              </option>
-            ))}
-          </Select>
-        </span>
+        <MoneyInput
+          projectId={projectId}
+          label={label}
+          aria-invalid={common['aria-invalid']}
+          autoFocus={autoFocus}
+          draft={draft as MoneyDraft}
+          onDraft={onDraft}
+          current={isObject(value) ? String(value.currency) : undefined}
+        />
       )
-    }
     case 'date':
     case 'time':
       return <DateInput {...common} size="sm" type={field.type} value={text} onValue={onDraft} />
