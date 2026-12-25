@@ -217,7 +217,7 @@ export async function lockDealChains(db: Kysely<Database>, ids: readonly string[
 
 ## 11. Тело без размера
 
-Code: `apps/api/src/app.ts:328-333` · key lines: 331, 332
+Code: `apps/api/src/app.ts:329-334` · key lines: 332, 333
 ```ts
         // Увеличенный предел — только телу с объявленным размером: размер сверяется по заголовку, и
         // без входа такое тело не читается. Тело без размера предел читает целиком, до проверки
