@@ -146,6 +146,37 @@ describe('экран «Валюти»', () => {
       expect(api.currencies).toHaveLength(3)
     })
 
+    it('сообщение о добавлении прокручено на экран, фокус остаётся в поле; у остальных действий — нет', async () => {
+      const shown: { text: string | null; options: unknown }[] = []
+      const original = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollIntoView')
+      Element.prototype.scrollIntoView = function (this: Element, options?: unknown) {
+        shown.push({ text: this.textContent, options })
+      }
+      try {
+        const api = await open()
+        api.rate = 'unavailable'
+        const field = await codeField()
+        field.focus()
+        await add('PLN')
+        const warning = await status()
+        expect(warning).toMatch(/НБУ зараз не відповів/)
+        expect(shown).toEqual([{ text: warning, options: { block: 'center' } }])
+        expect(document.activeElement).toBe(field)
+
+        await waitFor(async () => expect(await rows()).toHaveLength(4))
+        await add('злотий')
+        const refusal = (await screen.findByRole('alert')).textContent
+        expect(shown.slice(1)).toEqual([{ text: refusal, options: { block: 'center' } }])
+
+        await click('USD', 'В архів')
+        await waitFor(async () => expect(await status()).toBe('Збережено.'))
+        expect(shown).toHaveLength(2)
+      } finally {
+        if (original) Object.defineProperty(Element.prototype, 'scrollIntoView', original)
+        else Reflect.deleteProperty(Element.prototype, 'scrollIntoView')
+      }
+    })
+
     it('по-русски', async () => {
       const api = await open({ language: 'ru' })
       api.rate = 'unavailable'

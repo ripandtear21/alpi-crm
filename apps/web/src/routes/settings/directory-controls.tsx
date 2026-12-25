@@ -1,4 +1,4 @@
-import { type FormEvent, useId, useState } from 'react'
+import { type FormEvent, useEffect, useId, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useOfflineText } from '../../offline.ts'
 import { RolesApiError } from './roles-api.ts'
@@ -12,13 +12,22 @@ import { Button } from '../../ui/button.tsx'
 /** Наибольшая длина названия — как в API (MAX_DIRECTORY_NAME_LENGTH). */
 const MAX_NAME_LENGTH = 80
 
-/** Сообщение экрана: успех — role="status", отказ — role="alert". */
-export type Notice = { kind: 'status' | 'alert'; text: string } | null
+/**
+ * Сообщение экрана: успех — role="status", отказ — role="alert". `reveal` — прокрутить к нему: действие
+ * начали в конце списка, а сообщение стоит над ним и на телефоне остаётся выше экрана.
+ */
+export type Notice = { kind: 'status' | 'alert'; text: string; reveal?: boolean } | null
 
 export function NoticeLine({ notice }: { notice: Notice }) {
+  const line = useRef<HTMLParagraphElement>(null)
+  useEffect(() => {
+    // В середину, а не к краю: сверху — закреплённая шапка, на телефоне в три строки. Фокус остаётся
+    // в поле. `?.` — в тестах scrollIntoView может не быть.
+    if (notice?.reveal) line.current?.scrollIntoView?.({ block: 'center' })
+  }, [notice])
   if (!notice) return null
   return (
-    <p className="ui-notice" role={notice.kind}>
+    <p ref={line} className="ui-notice" role={notice.kind}>
       {notice.text}
     </p>
   )

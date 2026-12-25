@@ -91,18 +91,21 @@ function CurrencyList({ projectId }: { projectId: string }) {
       ? t(`currencies.errors.${code}`)
       : (offlineText(error) ?? t('currencies.errors.unknown'))
   }
-  // Действие отдаёт текст об успехе.
+  // Действие отдаёт текст об успехе. `reveal` — у добавления: его поле под списком, а сообщение над ним.
   const save = useMutation({
-    mutationFn: (action: () => Promise<string>) => action(),
+    mutationFn: ({ action }: { action: () => Promise<string>; reveal: boolean }) => action(),
     onMutate: () => setNotice(null),
-    onSuccess: (text) => setNotice({ kind: 'status', text }),
-    onError: (error) => setNotice({ kind: 'alert', text: errorText(error) }),
+    onSuccess: (text, { reveal }) => setNotice({ kind: 'status', text, reveal }),
+    onError: (error, { reveal }) => setNotice({ kind: 'alert', text: errorText(error), reveal }),
     onSettled: () => queryClient.invalidateQueries({ queryKey }),
   })
   const change = (action: () => Promise<unknown>) =>
-    save.mutate(async () => {
-      await action()
-      return t('directory.saved')
+    save.mutate({
+      reveal: false,
+      action: async () => {
+        await action()
+        return t('directory.saved')
+      },
     })
   const add = async (input: string) => {
     const { currency, outcome, rate } = await api.add(projectId, input.toUpperCase())
@@ -152,12 +155,10 @@ function CurrencyList({ projectId }: { projectId: string }) {
           pending={save.isPending}
           suggestions={suggestions}
           onAdd={(input) =>
-            save
-              .mutateAsync(() => add(input))
-              .then(
-                () => true,
-                () => false,
-              )
+            save.mutateAsync({ reveal: true, action: () => add(input) }).then(
+              () => true,
+              () => false,
+            )
           }
         />
       )}
