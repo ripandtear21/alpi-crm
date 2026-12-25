@@ -87,6 +87,15 @@ describe('createPipedriveClient', () => {
     }
   })
 
+  it('символ с кодом 0 убирается из текста и ключей ответа, остальное — как пришло', async () => {
+    const data = [{ id: 1, name: 'Оле\u0000на', 'k\u0000': [{ note: '\u0000' }], text: '\\u0000' }]
+    const { fetch } = fakeFetch(() => json({ success: true, data }))
+    const client = createPipedriveClient({ token: TOKEN, fetch, ...fakeClock() })
+    expect(await client.get('/persons')).toEqual([
+      { id: 1, name: 'Олена', k: [{ note: '' }], text: '\\u0000' },
+    ])
+  })
+
   it('путь — только из букв, цифр и «/»: чужой хост, «..», запрос в пути не принимаются', async () => {
     const { fetch, calls } = fakeFetch(() => json({ success: true, data: [] }))
     const client = createPipedriveClient({ token: TOKEN, fetch, ...fakeClock() })

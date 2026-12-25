@@ -263,6 +263,25 @@ describe('pipedrive-filters import', () => {
     expect(await transferred()).toHaveLength(1)
   })
 
+  it('в названии из старой выгрузки символ с кодом 0 — фильтр записан без него', async () => {
+    await db.owner.deleteFrom('saved_filter').where('source_pipedrive_id', '=', F.rotting).execute()
+    const exported = pipedriveExport()
+    for (const filter of exported.filters as { id: number; name: string }[]) {
+      if (filter.id === F.rotting) filter.name = 'Засто\u0000яні'
+    }
+    writeFileSync(join(dir, 'nul.pipedrive-export.json'), JSON.stringify(exported))
+    const only = join(dir, 'nul-ids.txt')
+    writeFileSync(only, `${F.rotting}\n`)
+    const args = ['nul.pipedrive-export.json', '--project', 'alpi', '--only', only, '--apply']
+    expect(await runImport(args).exit).toBe(0)
+    const saved = await db.owner
+      .selectFrom('saved_filter')
+      .select('name')
+      .where('source_pipedrive_id', '=', F.rotting)
+      .execute()
+    expect(saved).toEqual([{ name: 'Застояні' }])
+  })
+
   it('под ролью, которая обходит row-level security, — код 1, ни записи, ни отчёта', async () => {
     writeFileSync(join(dir, 'role.pipedrive-export.json'), JSON.stringify(pipedriveExport()))
     const everything = () =>

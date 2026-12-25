@@ -119,16 +119,6 @@ const entrySchema = z.object({
   actor_user_id: z.unknown().optional(),
 })
 
-/** Без символа U+0000: в jsonb его нет (22P05), в старых значениях Pipedrive встречается. */
-function clean(value: unknown): unknown {
-  if (typeof value === 'string') return value.replaceAll('\u0000', '')
-  if (Array.isArray(value)) return value.map(clean)
-  if (value !== null && typeof value === 'object') {
-    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, clean(v)]))
-  }
-  return value
-}
-
 /** Положительный id Pipedrive или null. */
 function positiveId(raw: unknown): number | null {
   const id = pdInt(raw)
@@ -160,8 +150,8 @@ export async function fetchChangelog(
       }
       entries.push({
         key: parsed.data.field_key,
-        before: clean(parsed.data.old_value ?? null),
-        after: clean(parsed.data.new_value ?? null),
+        before: parsed.data.old_value ?? null,
+        after: parsed.data.new_value ?? null,
         at,
         actor: positiveId(parsed.data.actor_user_id),
       })

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { setPipedriveMirror } from '@alpi/db'
+import { setPipedriveMirror, withProject } from '@alpi/db'
 import {
   type FieldGroupSummary,
   fullPermissions,
@@ -25,6 +25,7 @@ import {
 import { createApiKey, createRole, type KeyClient } from '../testing/api-key.ts'
 import { bulkOperations } from '../testing/bulk.ts'
 import { pathError, problemOf } from '../testing/problem.ts'
+import { checkCurrency, projectCurrencies } from './store.ts'
 
 // Валюты проекта (тикет crm-build/38) на настоящем PostgreSQL, API ходит ролью приложения: список,
 // права, ключ API, зеркало; архивная, чужая и незнакомая валюта у сделки, своего поля, фильтра,
@@ -196,14 +197,14 @@ describe('валюты проекта', () => {
       .orderBy('occurred_at')
       .execute()
 
-  /** Ждёт, пока запрос API не встанет на блокировку: иначе порядок двух транзакций не доказан. */
-  async function waitForLock(): Promise<void> {
+  /** Ждёт, пока `count` запросов API не встанут на блокировку: иначе порядок их не доказан. */
+  async function waitForLock(count = 1): Promise<void> {
     for (let i = 0; i < 250; i++) {
       const { rows } = await sql<{ n: number }>`
         select count(*)::int as n from pg_stat_activity
         where wait_event_type = 'Lock' and datname = current_database()
       `.execute(h.owner)
-      if ((rows[0]?.n ?? 0) > 0) return
+      if ((rows[0]?.n ?? 0) >= count) return
       await new Promise((resolve) => setTimeout(resolve, 20))
     }
     throw new Error('запрос не встал на блокировку')
@@ -434,9 +435,10 @@ describe('валюты проекта', () => {
     it('две транзакции: валюту убирают в архив, пока её ставят сделке и своему полю, — запись отказана', async () => {
       const { id } = await newDeal({ amount: 1 })
       const archive = async (trx: ApiHarness['owner']) => {
-        // Как в API (lockCurrencies): сначала строки под FOR UPDATE, потом правка.
+        // Как в API (lockCurrencies): сначала строка под FOR UPDATE, потом правка.
         await sql`
-          select code from project_currency where project_id = ${project}::uuid for update
+          select code from project_currency
+          where project_id = ${project}::uuid and code = 'PLN' for update
         `.execute(trx)
         await sql`
           update project_currency set archived_at = now()
@@ -460,6 +462,43 @@ describe('валюты проекта', () => {
         details: moneyProblem('archived_currency'),
       })
       expect(await read(id)).toMatchObject({ currency: 'EUR', custom: {} })
+    })
+
+    it.each([
+      ['архив', { archived: true }],
+      ['по умолчанию', { isDefault: true }],
+    ])('правка (%s) ждёт валюту сделки, та берёт весь список: обе проходят', async (_, body) => {
+      // Порядок сделки: валюта суммы (currencyUsable), потом список для денег своего поля
+      // (fields/values.ts). Правка, взявшая EUR раньше UAH, дала бы взаимную блокировку.
+      const { answer, listed } = await withProject(h.appDb, project, async (trx) => {
+        expect(await checkCurrency(trx, 'UAH')).toBeNull()
+        const sent = { answer: call(admin, 'PUT', '/currencies/UAH', body) }
+        await waitForLock()
+        return { ...sent, listed: await projectCurrencies(trx, { lock: true }) }
+      })
+      expect(listed.get('UAH')).toEqual({ archived: false })
+      await json(await answer)
+      const saved = await find('UAH')
+      expect([saved?.archivedAt != null, saved?.isDefault]).toEqual([
+        'archived' in body,
+        'isDefault' in body,
+      ])
+    })
+
+    it('две смены валюты по умолчанию сразу: обе проходят по очереди, по умолчанию — одна', async () => {
+      const answers = await h.owner.transaction().execute(async (trx) => {
+        await sql`
+          select code from project_currency
+          where project_id = ${project}::uuid and code = 'EUR' for update
+        `.execute(trx)
+        const sent = ['UAH', 'PLN'].map((code) =>
+          call(admin, 'PUT', `/currencies/${code}`, { isDefault: true }),
+        )
+        await waitForLock(2)
+        return { sent }
+      })
+      for (const answer of answers.sent) await json(await answer)
+      expect((await all()).filter((currency) => currency.isDefault)).toHaveLength(1)
     })
   })
 

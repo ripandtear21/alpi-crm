@@ -13,6 +13,7 @@ import {
 import { join } from 'node:path'
 import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
+import { parseJsonWithoutNul } from '@alpi/shared'
 
 // Архив первичной загрузки (тикет crm-pipedrive-sync/15; spec.md, «Первичная загрузка»): шаг 1 —
 // списки Pipedrive как пришли из API, по файлу `<список>.jsonl` на список (одна запись — одна
@@ -372,7 +373,8 @@ async function* listLines(root: string, run: string, list: ArchiveList): AsyncGe
 
 function parseLine(run: string, list: ArchiveList, { n, text }: Line): unknown {
   try {
-    return JSON.parse(text)
+    // Архив, выгруженный до тикета crm-build/43, хранит и символ с кодом 0: база его не примет.
+    return parseJsonWithoutNul(text)
   } catch {
     throw new ArchiveError(`Архив ${run}/${list}.jsonl: строка ${n} — не JSON`)
   }

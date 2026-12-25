@@ -415,9 +415,8 @@ async function checkFields(
   const replaced = before
     .filter((f) => !kept.includes(f.id))
     .map((f) => `${f.target ?? f.field?.id} ${f.currency}`)
-  // Список блокируется целиком и по коду, как у архива и удаления (currencies.ts): по одной валюте в
-  // порядке строк запрос и архив ждали бы друг друга. Прежние валюты — тоже: при записи строки внешний
-  // ключ возьмёт и их.
+  // Список блокируется целиком и по коду, а не по одной валюте в порядке строк. Прежние валюты —
+  // тоже: при записи строки внешний ключ возьмёт и их.
   const currencies: ProjectCurrencies = input.some((item) => 'currency' in item && item.currency)
     ? await projectCurrencies(db, { lock: true })
     : new Map()
