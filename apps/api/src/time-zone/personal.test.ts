@@ -705,7 +705,10 @@ describe('день смотрящего', () => {
         await zone(NEW_YORK)
         const own = await commands(path, viewer)
         expect(own.length, path).toBeLessThanOrEqual(none.length)
-        expect(own.some((command) => PROJECT_ZONE.test(command.sql)), path).toBe(false)
+        expect(
+          own.some((command) => PROJECT_ZONE.test(command.sql)),
+          path,
+        ).toBe(false)
       }
     })
 
@@ -834,7 +837,7 @@ describe('день смотрящего', () => {
     )
     const job = h.owner.selectFrom('bulk_job').select('time_zone').where('id', '=', id)
     expect(await job.execute()).toEqual([{ time_zone: null }])
-    await h.owner.updateTable('bulk_job').set({ time_zone: LOST }).where('id', '=', id).execute()
+    await sql`update bulk_job set time_zone = ${LOST} where id = ${id}`.execute(h.owner)
     await at(() => ops.run(id))
     const details = await ops.details(viewer, id)
     expect([details.status, details.failed, details.processed]).toEqual(['done', 0, 4])
