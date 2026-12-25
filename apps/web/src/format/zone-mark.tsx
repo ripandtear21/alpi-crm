@@ -44,9 +44,11 @@ export function ZoneMark({
 
 /** Подпись у времени задачи, уже переведённого на часы смотрящего; у задачи на день её нет. */
 export function TaskZoneMark({ task }: { task: Pick<TaskTimes, 'startDate' | 'startTime'> }) {
-  const { viewer } = useZones()
+  const zones = useZones()
   if (task.startDate === null || task.startTime === null) return null
-  const at = instantOf({ date: task.startDate, time: task.startTime }, viewer)
+  const at = instantOf({ date: task.startDate, time: task.startTime }, zones.viewer)
+  // Пробел перед подписью — тоже отличие: без неё нет и его.
+  if (!clocksDiffer(zones, at)) return null
   return (
     <>
       {' '}

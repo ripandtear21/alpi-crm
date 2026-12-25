@@ -5,6 +5,7 @@ import {
   MAX_TASK_SUBJECT_LENGTH,
   type PipelineSummary,
   type RolePermissions,
+  todayIn,
 } from '@alpi/shared'
 import { useQuery } from '@tanstack/react-query'
 import { type FormEvent, type ReactNode, useId, useState } from 'react'
@@ -30,10 +31,13 @@ import {
 import { RequiredFieldInputs } from '../../../components/custom-fields/required-fields-form.tsx'
 import { DateInput, useDateProblem } from '../../../components/date-input/date-input.tsx'
 import { useDealLabels } from '../../../components/deal-labels/deal-labels-api.tsx'
-import { newDraft, todayIso, toInput } from '../../../components/task-form/task-draft.ts'
+import { newDraft, toInput } from '../../../components/task-form/task-draft.ts'
 import type { TaskOwner, TaskTypeSummary } from '../../../components/task-form/tasks-api.ts'
 import { tasksQueryKey, useTasksApi } from '../../../components/task-form/tasks-api-context.tsx'
 import { TaskTypeChips } from '../../../components/task-type-chips/task-type-chips.tsx'
+import { useZones } from '../../../format/format-provider.tsx'
+import { ZoneMark } from '../../../format/zone-mark.tsx'
+import { toProject } from '../../../format/zones.ts'
 import { Button } from '../../../ui/button.tsx'
 import { Checkbox } from '../../../ui/checkbox.tsx'
 import { DialogActions } from '../../../ui/dialog.tsx'
@@ -481,7 +485,9 @@ function TaskTemplateInputs({
   const dateProblem = useDateProblem()
   const [chosenType, setChosenType] = useState<string | null>(null)
   const [subject, setSubject] = useState('')
-  const [date, setDate] = useState(() => todayIso())
+  // Дата и время — часами смотрящего, с которыми окно открылось (тикет crm-build/35).
+  const [zones] = useState(useZones())
+  const [date, setDate] = useState(() => todayIn(zones.viewer))
   const [time, setTime] = useState('')
   const [note, setNote] = useState('')
   const [owner, setOwner] = useState('')
@@ -498,8 +504,9 @@ function TaskTemplateInputs({
     })
     if (wrongDate !== null || wrongTime !== null) return null
     // Конец задачи на время — через полчаса, как в форме задачи.
-    const input = toInput({
+    const typed = toInput({
       ...newDraft({
+        today: todayIn(zones.viewer),
         typeId,
         ownerId: owner,
         links: { deal: null, contacts: [], organization: null },
@@ -509,16 +516,16 @@ function TaskTemplateInputs({
       subject,
       note,
     })
-    const { startDate, startTime, endDate, endTime } = input
+    const { startDate, startTime, endDate, endTime } = toProject(typed, zones)
     return Object.fromEntries(
       Object.entries({
         typeId,
-        subject: input.subject,
+        subject: typed.subject,
         startDate,
         startTime,
         endDate,
         endTime,
-        note: input.note,
+        note: typed.note,
         ownerId: owner === '' ? null : owner,
       }).filter(([, value]) => value !== null),
     )

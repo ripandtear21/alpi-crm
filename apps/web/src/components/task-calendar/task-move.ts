@@ -1,11 +1,11 @@
+import type { TaskTimes } from '../../format/zones.ts'
 import { DEFAULT_DURATION_MINUTES } from '../task-form/task-draft.ts'
-import type { TaskChange } from '../task-form/tasks-api.ts'
 import type { DayColumnTask } from './day-column.tsx'
 
 // Даты календаря задач и перенос задачи перетаскиванием (тикет crm-tasks/10). Дата — YYYY-MM-DD,
-// время — HH:MM в часовом поясе проекта, как в API: считаем их «наивными» (через UTC), как
+// время — HH:MM часами смотрящего (тикет crm-build/35): считаем их «наивными» (через UTC), как
 // черновик формы (components/task-form/task-draft.ts), — иначе переход на летнее время сдвигал
-// бы конец задачи на час.
+// бы конец задачи на час. В часы проекта результат переводит календарь перед отправкой.
 
 /**
  * Куда бросили задачу: `time` — новое начало HH:MM (сетка часов); `null` — строка «без часу»
@@ -67,14 +67,14 @@ export function mondayOf(date: string): string {
 }
 
 /**
- * Изменение задачи для `PATCH /v1/tasks/:id` после переноса: всегда четыре поля периода.
+ * Период задачи после переноса: всегда четыре поля.
  * - на время: начало — там, конец — через ту же длительность (была без конца — без конца;
  *   была без времени — через DEFAULT_DURATION_MINUTES формы);
  * - в строку «без часу»: время снимается, число дней задачи то же;
  * - в клетку месяца: тот же час, обе даты сдвигаются на одно число дней.
  * Задача без даты получает день, куда её бросили, как задача на этот день.
  */
-export function taskMove(task: DayColumnTask, target: TaskDropTarget): TaskChange {
+export function taskMove(task: DayColumnTask, target: TaskDropTarget): TaskTimes {
   const from = task.startDate ?? target.date
   const to = task.endDate ?? from
   const span = Math.max(daysBetween(from, to), 0)

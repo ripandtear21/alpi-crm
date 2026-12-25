@@ -2,7 +2,9 @@ import type { NextTaskState } from '@alpi/shared'
 import { type QueryClient, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { useFormat } from '../../format/format-provider.tsx'
+import { useFormat, useZones } from '../../format/format-provider.tsx'
+import { TaskZoneMark } from '../../format/zone-mark.tsx'
+import { startForViewer } from '../../format/zones.ts'
 import { useOfflineText } from '../../offline.ts'
 import { TaskTypeIcon } from '../../routes/settings/task-types-page.tsx'
 import { Button } from '../../ui/button.tsx'
@@ -183,6 +185,7 @@ function NearestTask({
 }) {
   const { t } = useTranslation('deals')
   const format = useFormat()
+  const zones = useZones()
   const api = useTasksApi()
   const queryClient = useQueryClient()
   const offlineText = useOfflineText()
