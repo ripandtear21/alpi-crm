@@ -215,7 +215,9 @@ function RequiredFieldsForm({
   const groups = (['deal', 'contact', 'organization'] as const).map((entity) => ({
     entity,
     rows: [
-      ...fields.filter((field) => ownerOf(field) === entity).map((field) => row(field, name(field))),
+      ...fields
+        .filter((field) => ownerOf(field) === entity)
+        .map((field) => row(field, name(field))),
       ...(own ?? [])
         .filter((field) => field.entity === entity)
         .map((field) => row(field.fieldId, fieldName(field, locale))),

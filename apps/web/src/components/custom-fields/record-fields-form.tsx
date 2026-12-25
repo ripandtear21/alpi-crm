@@ -16,12 +16,13 @@ import { DateInput, useDateProblem } from '../date-input/date-input.tsx'
 import { useContactsApi } from '../organization-form/contacts-api-context.tsx'
 import { projectQueryKey } from '../project-switcher/current-project.tsx'
 import { ValueListSelect } from '../value-lists/value-lists-api.tsx'
-import { type CustomValues, fieldsQueryKey, useCustomFieldsApi } from './custom-fields-api.tsx'
+import { fieldsQueryKey } from './custom-field-groups.tsx'
+import { type CustomValues, useCustomFieldsApi } from './custom-fields-api.tsx'
 import type { FieldMember } from './field-editor.tsx'
 import { type FieldDraft, isEmptyFieldValue } from './field-values.ts'
 import { type Choice, OrganizationChoice } from './record-choice.tsx'
-import { collectRequired, type RequiredFieldProblem, requiredDrafts } from './required-fields.ts'
 import { RequiredFieldInputs } from './required-field-inputs.tsx'
+import { collectRequired, type RequiredFieldProblem, requiredDrafts } from './required-fields.ts'
 
 // Обязательные поля основного контакта и организации сделки в форме заполнения (тикет crm-fields/12):
 // системные и свои. Значения уходят в `fill` вместе с действием над сделкой, сервер пишет их самой

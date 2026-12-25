@@ -1624,12 +1624,23 @@ describe('запись', () => {
     expect(logged.map((row) => row.id).sort()).toEqual([...edits].sort())
   })
 
-  it('обязательные системные поля (тикет crm-fields/11) записи не мешают; отметки «сумму указали» синхронизация не ставит и не снимает', async () => {
+  it('обязательные поля этапа (тикеты crm-fields/11 и 12) записи не мешают; отметки «сумму указали» синхронизация не ставит и не снимает', async () => {
     const { pipeline_id, stage_id } = await dealIn(1110)
     await sync.owner
       .insertInto('system_field_required_stage')
       .values(
-        ['amount', 'organizationId', 'products', 'contactPhone', 'contactEmail'].map((field) => ({
+        [
+          'amount',
+          'organizationId',
+          'products',
+          'contactPhone',
+          'contactEmail',
+          'labels',
+          'participants',
+          'contactJobTitle',
+          'contactOwnerId',
+          'organizationAddress',
+        ].map((field) => ({
           project_id: alpi,
           pipeline_id,
           field,

@@ -20,6 +20,7 @@ import { fieldsQueryKey } from '../custom-fields/custom-field-groups.tsx'
 import { useCustomFieldsApi } from '../custom-fields/custom-fields-api.tsx'
 import type { FieldDraft } from '../custom-fields/field-values.ts'
 import { useProjectMembers } from '../custom-fields/project-members.ts'
+import { RequiredFieldInputs } from '../custom-fields/required-field-inputs.tsx'
 import {
   collectRequired,
   type RequiredFieldProblem,
@@ -27,10 +28,7 @@ import {
   requiredAlways,
   requiredDrafts,
 } from '../custom-fields/required-fields.ts'
-import { RequiredFieldInputs } from '../custom-fields/required-field-inputs.tsx'
-import {
-  useMissingFieldsText,
-} from '../custom-fields/required-fields-form.tsx'
+import { useMissingFieldsText } from '../custom-fields/required-fields-form.tsx'
 import { DateInput, useDateProblem } from '../date-input/date-input.tsx'
 import { PhoneField } from '../phone-field/phone-field.tsx'
 import { projectQueryKey, useProjectCode } from '../project-switcher/current-project.tsx'

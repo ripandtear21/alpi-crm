@@ -223,7 +223,10 @@ function requiredContact(ctx: DealContext, id: string): Promise<RequiredContact 
       'custom',
     ])
     .select((eb) => [
-      eb.and([contactScopePredicate(eb, read, ctx.viewer)]).$castTo<boolean>().as('readable'),
+      eb
+        .and([contactScopePredicate(eb, read, ctx.viewer)])
+        .$castTo<boolean>()
+        .as('readable'),
       eb
         .and([eb('deleted_at', 'is', null), contactScopePredicate(eb, write, ctx.viewer)])
         .$castTo<boolean>()

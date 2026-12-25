@@ -482,9 +482,7 @@ export function fakeListsApi(
     },
     requiredByPipeline: {},
     async requiredFields(_projectId, pipelineId) {
-      return (
-        api.requiredByPipeline[pipelineId] ?? { rules: [], custom: [], hiddenStages: [] }
-      )
+      return api.requiredByPipeline[pipelineId] ?? { rules: [], custom: [], hiddenStages: [] }
     },
     async transferOwners() {
       return [LIST_ME, LIST_COLLEAGUE]

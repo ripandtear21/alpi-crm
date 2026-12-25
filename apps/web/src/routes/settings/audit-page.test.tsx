@@ -78,7 +78,10 @@ async function rows(): Promise<string[]> {
 
 describe('экран журнала', () => {
   it('обязательные системные поля воронки (тикет crm-fields/11) — названиями', async () => {
-    const entry = (id: string, requiredFields: { field: string; stageId: string | null }[]) => ({
+    const entry = (
+      id: string,
+      requiredFields: ({ field: string } | { fieldId: string; stageId: null })[],
+    ) => ({
       id: `00000000-0000-4000-8000-0000000000${id}`,
       occurredAt: '2026-12-24T10:00:00.000Z',
       actor: { id: 'u-1', name: 'Олена', email: 'olena@example.test' },
@@ -97,13 +100,17 @@ describe('экран журнала', () => {
           entry('a1', [
             { field: 'amount', stageId: '00000000-0000-4000-8000-0000000000ab' },
             { field: 'contactEmail', stageId: null },
+            // Своё поле контакта (тикет crm-fields/12) — без названия.
+            { fieldId: '00000000-0000-4000-8000-0000000000ac', stageId: null },
           ]),
           entry('a2', []),
         ],
       }),
     )
     const texts = await rows()
-    expect(texts[0]).toContain('ALPI: обов’язкові поля угоди: Сума, Email контакту')
+    expect(texts[0]).toContain(
+      'ALPI: обов’язкові поля угоди: Сума, Email контакту, 1 власне поле контакту чи організації',
+    )
     expect(texts[1]).toContain('ALPI: обов’язкових полів угоди немає')
   })
 

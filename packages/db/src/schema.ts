@@ -1060,13 +1060,18 @@ export interface FieldRequiredStageTable {
   required: Generated<'stages'>
 }
 
-/** Системное поле сделки, обязательное с этапа: `stage_id` null — только при выигрыше. */
+/**
+ * Поле, обязательное с этапа, кроме своих полей сделки (тикеты crm-fields/11 и 12): `stage_id` null —
+ * только при выигрыше.
+ */
 export interface SystemFieldRequiredStageTable {
   project_id: string
   pipeline_id: string
-  /** Код из REQUIRABLE_SYSTEM_FIELDS (packages/shared/src/fields/system.ts). */
+  /** Код из REQUIRABLE_SYSTEM_FIELDS (packages/shared/src/fields/system.ts) или `custom:<field_id>`. */
   field: string
   stage_id: string | null
+  /** Своё поле контакта или организации; null — системное. */
+  field_id: string | null
 }
 
 /** Вариант списка: id стабилен, удаления нет — только архив. */

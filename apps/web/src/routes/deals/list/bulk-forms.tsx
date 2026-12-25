@@ -23,13 +23,13 @@ import {
   isEmptyFieldValue,
   problemKey,
 } from '../../../components/custom-fields/field-values.ts'
+import { RequiredFieldInputs } from '../../../components/custom-fields/required-field-inputs.tsx'
 import {
   type RequiredFieldProblem,
   requiredDrafts,
   requiredFor,
   splitByAccess,
 } from '../../../components/custom-fields/required-fields.ts'
-import { RequiredFieldInputs } from '../../../components/custom-fields/required-field-inputs.tsx'
 import { DateInput, useDateProblem } from '../../../components/date-input/date-input.tsx'
 import { useDealLabels } from '../../../components/deal-labels/deal-labels-api.tsx'
 import { newDraft, toInput } from '../../../components/task-form/task-draft.ts'
@@ -668,6 +668,7 @@ function MoveInputs({ sources, fields, ...form }: WithFields) {
           </Select>
         </Field>
       )}
+      {fill.pending && <Progress label={t('bulk.requiredLoading')} />}
       {(editable.length + readOnly.length > 0 || fill.inputs || fill.rest) && (
         <fieldset className="bulk-form__required">
           <legend className="ui-field__label">{t('bulk.required')}</legend>

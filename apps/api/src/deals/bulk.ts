@@ -235,7 +235,12 @@ export const unarchiveDeals: BulkAction = {
  */
 export function requirementsText(code: string, details: unknown): string | undefined {
   if (code !== 'STAGE_REQUIREMENTS_MISSING' && code !== 'REQUIRED_FIELDS_MISSING') return undefined
-  const { fields: custom, hiddenCount, system = [], records = [] } = details as RequiredFieldsMissing
+  const {
+    fields: custom,
+    hiddenCount,
+    system = [],
+    records = [],
+  } = details as RequiredFieldsMissing
   const fields = [
     ...system.map((field) => field.code),
     ...records.map((field) => `${field.entity}Custom.${field.code}`),

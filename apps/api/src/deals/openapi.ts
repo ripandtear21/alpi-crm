@@ -555,7 +555,8 @@ const Fill = z
       description: 'id меток, которые добавляются к имеющимся',
     }),
     participants: z.array(ParticipantSchema).max(MAX_NEW_DEAL_PARTICIPANTS).optional().openapi({
-      description: 'Участники, которые добавляются к имеющимся; права — как у `POST …/participants`',
+      description:
+        'Участники, которые добавляются к имеющимся; права — как у `POST …/participants`',
     }),
     contactLastName: recordField('Фамилия основного контакта; право «контакты: изменять»'),
     contactJobTitle: recordField('Должность основного контакта'),
@@ -568,9 +569,7 @@ const Fill = z
     contactCustom: Custom.optional().openapi({
       description: 'Свои поля основного контакта: «код → значение»',
     }),
-    organizationAddress: recordField(
-      'Адрес организации сделки; право «организации: изменять»',
-    ),
+    organizationAddress: recordField('Адрес организации сделки; право «организации: изменять»'),
     organizationWebsite: recordField('Сайт организации сделки'),
     organizationOwnerId: recordField('Владелец организации сделки — участник проекта'),
     organizationCustom: Custom.optional().openapi({
@@ -833,7 +832,7 @@ export const deleteDealLabelRoute = keyRoute({
 export const stageRoute = action(
   'stage',
   'Сменить этап',
-  `Этап своей воронки. Статус не меняется, сумма — только из \`fill\`. Этап с обязательными полями — 422 STAGE_REQUIREMENTS_MISSING со списком в \`errors\`, сделка остаётся на месте. Недостающее передаётся тем же запросом: свои поля — в \`custom\` (\`errors[].field\` — \`custom.<код>\`), системные — в \`fill\` (\`errors[].field\` — имя поля, например \`amount\`). ${FILL_BUSY}`,
+  `Этап своей воронки. Статус не меняется, сумма — только из \`fill\`. Этап с обязательными полями — 422 STAGE_REQUIREMENTS_MISSING со списком в \`errors\`, сделка остаётся на месте. Недостающее передаётся тем же запросом: свои поля — в \`custom\` (\`errors[].field\` — \`custom.<код>\`), остальные — в \`fill\` (\`errors[].field\` — имя поля, например \`amount\`; своё поле контакта — \`contactCustom.<код>\`). ${FILL_BUSY}`,
   z.strictObject({ stageId: Id, custom: Custom.optional(), fill: Fill.optional() }),
   { stageId: EXAMPLE_IDS.nextStage, custom: { byudzhet: '15 000' } },
   true,

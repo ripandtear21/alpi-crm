@@ -68,9 +68,7 @@ export const isOrganizationFillField = (field: string): field is OrganizationFil
  * Без права смотреть эти записи требование роли не называют — только считают (тикет crm-fields/12).
  * null — название требования не закрыто: это поле самой сделки или телефон и email (тикет 11).
  */
-export function closedWithout(
-  field: RequirableSystemField,
-): 'contacts' | 'organizations' | null {
+export function closedWithout(field: RequirableSystemField): 'contacts' | 'organizations' | null {
   if (field === 'participants' || isContactFillField(field)) return 'contacts'
   return isOrganizationFillField(field) ? 'organizations' : null
 }

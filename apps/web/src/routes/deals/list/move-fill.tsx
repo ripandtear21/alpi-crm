@@ -23,7 +23,7 @@ import { DateInput, useDateProblem } from '../../../components/date-input/date-i
 import { LabelSelect } from '../../../components/deal-labels/label-picker.tsx'
 import { projectQueryKey } from '../../../components/project-switcher/current-project.tsx'
 import { Button } from '../../../ui/button.tsx'
-import { Notice, Progress } from '../../../ui/feedback.tsx'
+import { Notice } from '../../../ui/feedback.tsx'
 import { Field, Input, Select } from '../../../ui/field.tsx'
 import { DEAL_AMOUNT_INPUT, DEAL_CURRENCIES } from '../deals-api.ts'
 import type { BulkSources } from './bulk-forms.tsx'
@@ -100,11 +100,11 @@ export function useMoveFill({
     ...system.filter((field) => !isBulkFillField(field) || !asked.has(field)).map(name),
     ...(rules.data?.custom ?? [])
       .filter(applies)
-      .map((field) =>
-        tFields(`fill.record.${field.entity}`, { field: fieldName(field, locale) }),
-      ),
+      .map((field) => tFields(`fill.record.${field.entity}`, { field: fieldName(field, locale) })),
   ]
-  const hidden = (rules.data?.hiddenStages ?? []).filter((from) => applies({ stageId: from })).length
+  const hidden = (rules.data?.hiddenStages ?? []).filter((from) =>
+    applies({ stageId: from }),
+  ).length
 
   const people = ownerChoices({
     members: owners.map((owner) => ({ userId: owner.id, name: owner.name, disabled: false })),
@@ -222,14 +222,12 @@ export function useMoveFill({
     </>
   )
 
-  const loading = pipeline !== undefined && rules.isPending
   const rest = (
     <>
       {own.length > 0 && (
         <p className="ui-notice">{t('bulk.requiredOwn', { fields: own.join(', ') })}</p>
       )}
       {hidden > 0 && <p className="ui-notice">{t('bulk.requiredHidden', { count: hidden })}</p>}
-      {loading && <Progress label={t('bulk.requiredLoading')} />}
       {rules.isError && (
         <Notice kind="alert">
           {t('bulk.requiredFailed')}{' '}
@@ -242,8 +240,8 @@ export function useMoveFill({
   )
   return {
     inputs: asked.size > 0 ? inputs : null,
-    rest: own.length + hidden > 0 || loading || rules.isError ? rest : null,
-    pending: loading,
+    rest: own.length + hidden > 0 || rules.isError ? rest : null,
+    pending: pipeline !== undefined && rules.isPending,
     collect,
   }
 }

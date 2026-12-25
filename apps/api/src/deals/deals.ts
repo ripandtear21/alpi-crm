@@ -438,8 +438,7 @@ function readFill(value: unknown): Result<DealFill | undefined> {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return invalid('fill')
   const body = { ...(value as Record<string, unknown>) }
   if (body.amount === null) delete body.amount
-  const wrong =
-    unknownKey(body, FILL_KEYS) ?? Object.keys(body).find((key) => body[key] === null)
+  const wrong = unknownKey(body, FILL_KEYS) ?? Object.keys(body).find((key) => body[key] === null)
   if (wrong !== undefined) return invalid(`fill.${wrong}`)
   const fields = inFill(
     readFields(Object.fromEntries(DEAL_FILL_KEYS.map((key) => [key, body[key]]))),

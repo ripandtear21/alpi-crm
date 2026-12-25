@@ -11,6 +11,7 @@ import { useTranslation } from 'react-i18next'
 import { fieldsQueryKey } from '../../../components/custom-fields/custom-field-groups.tsx'
 import { useCustomFieldsApi } from '../../../components/custom-fields/custom-fields-api.tsx'
 import type { FieldDraft } from '../../../components/custom-fields/field-values.ts'
+import { RequiredFieldInputs } from '../../../components/custom-fields/required-field-inputs.tsx'
 import {
   collectRequired,
   mergeRecordsMissing,
@@ -21,7 +22,6 @@ import {
   requiredFor,
   splitByAccess,
 } from '../../../components/custom-fields/required-fields.ts'
-import { RequiredFieldInputs } from '../../../components/custom-fields/required-field-inputs.tsx'
 import { useSystemFieldsForm } from '../../../components/custom-fields/system-fields-form.tsx'
 import {
   projectQueryKey,
