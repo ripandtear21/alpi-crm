@@ -178,9 +178,13 @@ describe('передача записей участника', () => {
 
   /** Передать от имени администратора и выполнить до конца. */
   async function transfer(
-    ...what: Parameters<typeof start> extends [unknown, ...infer R] ? R : never
+    userId: string,
+    kinds: TransferKind[],
+    toUserIds: string[],
+    closedKinds?: ClosedTransferKind[],
   ) {
-    const { id } = await json<BulkJobSummary>(await start(admin, ...what), 202)
+    const started = await start(admin, userId, kinds, toUserIds, closedKinds)
+    const { id } = await json<BulkJobSummary>(started, 202)
     await run(id)
     const job = await jobOf(id)
     expect(job).toMatchObject({ status: 'done', failed: 0, errors: [] })
@@ -540,6 +544,41 @@ describe('передача записей участника', () => {
       expect(await owners('task', done)).toEqual(got)
       expect(await owners('task', open)).toEqual(got)
       expect(each(await owners('task', separate))).toEqual([2, 2, 2])
+    })
+
+    it('открытые записи — тем же людям, что и без галочки; закрытые — поровну после них', async () => {
+      const from = await newUser()
+      const to = [await newUser(), await newUser(), await newUser()].map((u) => u.id)
+      // Вперемежку: id случайные, и закрытые сделки стоят между открытыми.
+      const open: string[] = []
+      const won: string[] = []
+      for (let i = 0; i < 7; i++) {
+        won.push(await wonOf(from.id))
+        if (i < 5) open.push(await dealOf(from.id))
+      }
+      const tasks = await many(4, () => taskOf(from.id))
+      const contacts = await many(5, () => contactOf(from.id))
+      const organizations = await many(5, () => organizationOf(from.id))
+      // Без галочки она — «інша відкрита задача» и занимает место в круге, с галочкой идёт за сделкой.
+      const ofWon = await taskOf(from.id, { deal_id: won[0] })
+      const done = await doneOf(from.id, { deal_id: open[0] })
+      const got = async () => ({
+        deals: await owners('deal', open),
+        tasks: await owners('task', tasks),
+        contacts: await owners('contact', contacts),
+        organizations: await owners('organization', organizations),
+      })
+
+      const without = await transfer(from.id, ALL, to)
+      const expected = await got()
+      await undo(without.id)
+      expect(new Set(Object.values(await got()).flat())).toEqual(new Set([from.id]))
+      await transfer(from.id, ALL, to, CLOSED)
+
+      expect(await got()).toEqual(expected)
+      const closed = await owners('deal', won)
+      expect(to.map((id) => closed.filter((owner) => owner === id).length).sort()).toEqual([2, 2, 3])
+      expect(await owners('task', [ofWon, done])).toEqual([closed[0], expected.deals[0]])
     })
 
     it('без ответственного: закрытые сделки — да, выполненные задачи — отказ', async () => {

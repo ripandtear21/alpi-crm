@@ -81,6 +81,7 @@ export function memberTransferRoutes({ actions, enqueue }: BulkDeps) {
       }
 
       const numbers = async (of: readonly TransferKind[], closed: boolean) => {
+        if (of.length === 0) return {}
         const counted = await memberRecords(
           db,
           { permissions, viewer },

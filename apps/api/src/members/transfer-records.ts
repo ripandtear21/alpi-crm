@@ -1,6 +1,7 @@
 import type { Database } from '@alpi/db'
 import {
   CLOSED_TRANSFER_KINDS,
+  type ClosedTransferKind,
   can,
   hasStandalone,
   type MemberRecords,
@@ -42,6 +43,8 @@ import type { MemberContext } from './service.ts'
 // - Закрытые сделки и выполненные задачи передаются, только если их назвали отдельно (`closedKinds`,
 //   тикет crm-build/36): теми же людям и по тем же правилам; меняется один ответственный. Прежнее
 //   «остаются за участником: это история» отменено 2026-12-25. Записи в корзине остаются.
+// - Сначала раздаётся открытое, потом закрытое: открытые записи достаются тем же людям, что и без
+//   закрытых. Исключение — открытая задача закрытой сделки: она идёт за сделкой.
 // - Со сделкой, открытой или закрытой, уходят её открытые задачи. Выполненная задача — своя запись
 //   выбора, но достаётся тому же, кому её сделка.
 // - Права: «користувачі та ролі: змінювати» и право изменять записи вида; у сделок вдобавок
@@ -75,9 +78,16 @@ const HELD: Record<TransferKind, RawBuilder<SqlBool>> = {
 }
 
 /** Закрытые сделки и выполненные задачи: передаются по `closedKinds`. */
-const HELD_CLOSED: Partial<Record<TransferKind, RawBuilder<SqlBool>>> = {
+const HELD_CLOSED: Record<ClosedTransferKind, RawBuilder<SqlBool>> = {
   deals: closedDeal('deal'),
   tasks: sql<SqlBool>`task.done_at is not null and task.deleted_at is null`,
+}
+
+/** Условие вида: открытые записи или закрытые; null — закрытых у вида не бывает. */
+function heldOf(kind: TransferKind, closed: boolean): RawBuilder<SqlBool> | null {
+  if (!closed) return HELD[kind]
+  const closable = CLOSED_TRANSFER_KINDS.find((k) => k === kind)
+  return closable ? HELD_CLOSED[closable] : null
 }
 
 /**
@@ -91,8 +101,9 @@ export async function memberRecords(
   actor: Actor,
   { userId, closed = false }: { userId?: string; closed?: boolean } = {},
 ): Promise<(memberId: string) => MemberRecords> {
-  const held = closed ? HELD_CLOSED : HELD
-  const kinds = TRANSFER_KINDS.filter((kind) => held[kind] && can(actor.permissions, kind, 'view'))
+  const kinds = TRANSFER_KINDS.filter(
+    (kind) => heldOf(kind, closed) && can(actor.permissions, kind, 'view'),
+  )
   const none: MemberRecords = Object.fromEntries(kinds.map((kind) => [kind, 0]))
   const found = new Map<string, MemberRecords>()
   for (const kind of kinds) {
@@ -100,7 +111,7 @@ export async function memberRecords(
     const { rows } = await sql<{ owner_id: string; count: number }>`
       select ${owner} as owner_id, count(*)::int as count from ${sql.table(TABLES[kind])}
       where ${userId === undefined ? sql`${owner} is not null` : sql`${owner} = ${userId}`}
-        and ${held[kind]} and ${accessible(kind, actor, 'read')}
+        and ${heldOf(kind, closed)} and ${accessible(kind, actor, 'read')}
       group by 1
     `.execute(db)
     for (const row of rows) {
@@ -132,7 +143,7 @@ export interface MemberTransferParams {
   fromUserId: string
   kinds: TransferKind[]
   /** Виды, у которых уходит и закрытое: сделки и задачи (тикет crm-build/36). */
-  closedKinds: TransferKind[]
+  closedKinds: ClosedTransferKind[]
   toUserIds: string[]
 }
 
@@ -229,40 +240,33 @@ const actorOf = (ctx: BulkContext): Actor => ({
 /** Какие записи вида берёт передача: открытые, закрытые или те и другие. */
 const whichOf = ({ kinds, closedKinds }: MemberTransferParams, kind: TransferKind) => ({
   open: kinds.includes(kind),
-  closed: closedKinds.includes(kind),
+  closed: closedKinds.some((k) => k === kind),
 })
 
-/** Условие «запись вида берёт передача»; null — вид не выбран или права на него нет. */
+/**
+ * Условие «запись вида берёт передача» — для открытых или для закрытых; null — их не выбрали или
+ * права на вид нет.
+ */
 function taken(
   params: MemberTransferParams,
   kind: TransferKind,
+  closed: boolean,
   actor: Actor,
 ): RawBuilder<SqlBool> | null {
-  if (!mayTransfer(actor, kind, params.toUserIds)) return null
   const which = whichOf(params, kind)
-  const parts: RawBuilder<SqlBool>[] = []
-  if (which.open) {
-    // Открытая задача закрытой сделки, которая тоже передаётся, уйдёт вместе с ней (handOverDeal).
-    const withDeal =
-      kind === 'tasks' &&
-      whichOf(params, 'deals').closed &&
-      mayTransfer(actor, 'deals', params.toUserIds)
-    parts.push(
-      withDeal
-        ? sql<SqlBool>`${HELD.tasks} and not exists (
-            select 1 from deal d
-            where d.id = task.deal_id and d.owner_id = task.owner_id and ${closedDeal('d')}
-              and ${dealInScope(dealColumns('d'), actor.permissions.scopes.deals.write, actor.viewer)})`
-        : HELD[kind],
-    )
-  }
-  const closed = HELD_CLOSED[kind]
-  if (which.closed && closed) parts.push(closed)
-  if (parts.length === 0) return null
-  return sql<SqlBool>`(${sql.join(
-    parts.map((part) => sql`(${part})`),
-    sql` or `,
-  )})`
+  if (!(closed ? which.closed : which.open)) return null
+  return mayTransfer(actor, kind, params.toUserIds) ? heldOf(kind, closed) : null
+}
+
+/** Открытая задача закрытой сделки, которая тоже передаётся: уйдёт вместе с ней (handOverDeal). */
+function goesWithClosedDeal(params: MemberTransferParams, actor: Actor): RawBuilder<SqlBool> {
+  const deals = taken(params, 'deals', true, actor)
+  if (!deals) return sql<SqlBool>`false`
+  const scope = actor.permissions.scopes.deals.write
+  return sql<SqlBool>`(task.done_at is null and exists (
+    select 1 from deal d
+    where d.id = task.deal_id and d.owner_id = task.owner_id and ${closedDeal('d')}
+      and ${dealInScope(dealColumns('d'), scope, actor.viewer)}))`
 }
 
 /** Запись выбора: `<вид записи>:<id>` и, если получатели есть, `:<номер получателя>`. */
@@ -295,27 +299,38 @@ export const transferMemberRecords: BulkAction = {
     let dealt = 0
     /** Кому досталась сделка: номер получателя. */
     const ofDeal = new Map<string, number>()
-    for (const kind of TRANSFER_KINDS) {
-      const condition = taken(params, kind, actor)
-      if (!condition) continue
-      const table = TABLES[kind]
-      const { rows } = await sql<{ id: string; deal_id: string | null }>`
-        select id, ${kind === 'tasks' ? sql.ref('task.deal_id') : sql`null::uuid`} as deal_id
-        from ${sql.table(table)}
-        where ${sql.ref(`${table}.owner_id`)} = ${fromUserId} and ${condition}
-          and ${accessible(kind, actor, 'write')}
-        order by id
-      `.execute(trx)
-      for (const { id, deal_id: dealId } of rows) {
-        if (toUserIds.length === 0) {
-          keys.push(`${table}:${id}`)
-          continue
+    // Открытое всех видов, потом закрытое: чья будет открытая запись, от закрытых не зависит.
+    for (const closed of [false, true]) {
+      for (const kind of TRANSFER_KINDS) {
+        const condition = taken(params, kind, closed, actor)
+        if (!condition) continue
+        const table = TABLES[kind]
+        const task = kind === 'tasks'
+        const { rows } = await sql<{ id: string; deal_id: string | null; with_deal: boolean }>`
+          select id, ${task ? sql.ref('task.deal_id') : sql`null::uuid`} as deal_id,
+            ${task ? goesWithClosedDeal(params, actor) : sql`false`} as with_deal
+          from ${sql.table(table)}
+          where ${sql.ref(`${table}.owner_id`)} = ${fromUserId} and ${condition}
+            and ${accessible(kind, actor, 'write')}
+          order by id
+        `.execute(trx)
+        for (const { id, deal_id: dealId, with_deal: withDeal } of rows) {
+          if (withDeal) {
+            // Своей строки у неё нет, но место в круге занято: иначе остальные открытые записи
+            // сдвинулись бы к другим людям.
+            dealt++
+            continue
+          }
+          if (toUserIds.length === 0) {
+            keys.push(`${table}:${id}`)
+            continue
+          }
+          // Счёт общий на все виды: поровну и внутри вида, и всего. Мимо него — только выполненная
+          // задача переданной сделки: она идёт за сделкой.
+          const index = ofDeal.get(dealId ?? '') ?? dealt++ % toUserIds.length
+          if (kind === 'deals') ofDeal.set(id, index)
+          keys.push(`${table}:${id}:${index}`)
         }
-        // Счёт общий на все виды: поровну и внутри вида, и всего. Мимо него — только выполненная
-        // задача переданной сделки: она идёт за сделкой.
-        const index = ofDeal.get(dealId ?? '') ?? dealt++ % toUserIds.length
-        if (kind === 'deals') ofDeal.set(id, index)
-        keys.push(`${table}:${id}:${index}`)
       }
     }
     return keys
