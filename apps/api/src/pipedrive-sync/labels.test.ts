@@ -383,6 +383,53 @@ describe('метки сделок из Pipedrive', () => {
     expect(await sync.owner.selectFrom('deal_label_link').selectAll().execute()).toEqual(links)
   })
 
+  it('метку поставила заявка (тикет crm-intake/18): есть в Pipedrive — остаётся с прежним автором, нет — снимается', async () => {
+    await writeDeals(deal(1101, { label_ids: [1] }))
+    const id = await dealId(1101)
+    const { pipeline_id } = await sync.owner
+      .selectFrom('deal')
+      .select('pipeline_id')
+      .where('id', '=', id)
+      .executeTakeFirstOrThrow()
+    const source = await sync.owner
+      .insertInto('intake_source')
+      .values({
+        project_id: alpi,
+        name: 'Форма з мітками',
+        pipeline_id,
+        key_hash: 'b'.repeat(64),
+        key_prefix: 'alpi_src_lbl',
+        created_by: sync.userId,
+      })
+      .returning('id')
+      .executeTakeFirstOrThrow()
+    const [hot, , partner] = (await labelsIn(alpi)).map((label) => label.id)
+    await sync.owner.deleteFrom('deal_label_link').where('deal_id', '=', id).execute()
+    await sync.owner
+      .insertInto('deal_label_link')
+      .values(
+        [hot, partner].map((labelId) => ({
+          project_id: alpi,
+          deal_id: id,
+          label_id: labelId ?? '',
+          created_by_intake_source_id: source.id,
+        })),
+      )
+      .execute()
+
+    const written = await writeDeals(deal(1101, { label_ids: [1], update_time: T2 }))
+    expect(written.failed).toEqual([])
+    expect(
+      await sync.owner
+        .selectFrom('deal_label_link')
+        .select(['label_id', 'created_by', 'created_by_intake_source_id'])
+        .where('deal_id', '=', id)
+        .execute(),
+    ).toEqual([{ label_id: hot, created_by: null, created_by_intake_source_id: source.id }])
+    await writeDeals(deal(1101, { update_time: T3 }))
+    expect(await dealLabels(1101)).toEqual([])
+  })
+
   it('справочник записан раньше лида: варианту с названием метки лида метки нет, проблема UNMAPPED_FIELD; лид заводит свою метку, удаление варианта её не трогает', async () => {
     // Метки лида нет ни в одном проекте (её заводит запись лида, leads.ts); при загрузке
     // справочник пишется раньше лидов.
