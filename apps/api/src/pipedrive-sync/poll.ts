@@ -66,7 +66,8 @@ import { projectsWithLink } from './trash-links.ts'
 //   важности, task-priority.ts) — раз в час (FieldCache процесса): им запись полей, а между ними —
 //   те же описания для значений. Час считается, когда поля записаны: проход, который оборвался раньше,
 //   оставляет чтение следующему. Значение, которое пришло раньше своего поля, дописывает запись полей
-//   (fields.ts, fillWaiting).
+//   (fields.ts, fillWaiting). Поле, которое база не приняла, проход не обрывает: оно пропущено с
+//   проблемой, и час идёт как обычно — следующее чтение описаний пишет его снова (тикет 48).
 // - Участники (тикет 36) — у изменённых сделок воронок с маршрутом, где их больше одного: запрос на
 //   сделку. Их контакты без копии в проекте сделки дочитываются вместе с её контактом.
 // - Изменённые сделки дают ещё один проход: задачи и заметки сделок, у которых есть копия в другом
@@ -846,7 +847,9 @@ export async function runRefresh(
     await stopOnWrongRoutes(opts)
     const { ctx, writeFields } = await prepareContext(opts, projects)
     // Иначе каждое перечитывание до ближайшего опроса читало бы описания заново.
-    await writeFields?.()
+    const result = await writeFields?.()
+    const fields = result ? [{ name: 'field', result }] : []
+    logUnwritten(opts.log, 'Перечитывание Pipedrive', fields, [], '')
     return refreshRecord(opts, ctx, entity, pipedriveId)
   })
   if (!run.locked) throw new SyncBusy('запись синхронизации Pipedrive занята: повтор позже')

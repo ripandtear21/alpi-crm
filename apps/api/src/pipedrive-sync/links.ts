@@ -72,10 +72,21 @@ export async function findLinked(
   return row?.entity_id ?? null
 }
 
+/** id Pipedrive уже связан с другой записью CRM (`link`). */
+export class LinkTaken extends Error {
+  override name = 'LinkTaken'
+  readonly entityType: PipedriveEntityType
+
+  constructor(entityType: PipedriveEntityType, message: string) {
+    super(message)
+    this.entityType = entityType
+  }
+}
+
 /**
  * Связывает запись CRM `entityId` с `pipedriveId` в текущем проекте. Повтор с той же парой —
- * без новой строки. `pipedriveId` уже связан с другой записью — ошибка: перевод ссылки —
- * `relink`. `sourceEmail` — только у `user`: email в Pipedrive (users.ts, linkedAccount).
+ * без новой строки. `pipedriveId` уже связан с другой записью — ошибка LinkTaken: перевод
+ * ссылки — `relink`. `sourceEmail` — только у `user`: email в Pipedrive (users.ts, linkedAccount).
  */
 export async function link(
   trx: Transaction<Database>,
@@ -101,7 +112,8 @@ export async function link(
     .execute()
   const linked = await findLinked(trx, entityType, externalId)
   if (linked !== entityId) {
-    throw new Error(
+    throw new LinkTaken(
+      entityType,
       `id Pipedrive ${entityType} ${externalId} уже связан с записью ${linked}; перевод ссылки — relink`,
     )
   }

@@ -9,8 +9,8 @@ import {
   guardRepeatedPages,
   LOAD_ENTITIES,
   maxUpdateTime,
-  recordErrorCode,
 } from './entities.ts'
+import { recordErrorCode } from './issues.ts'
 
 // Реестр сущностей первичной загрузки (тикет crm-pipedrive-sync/15): порядок зависимостей,
 // защита от зацикливания курсора, разбор ошибок одной записи. Pipedrive — поддельный fetch.
