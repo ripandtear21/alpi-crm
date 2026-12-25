@@ -68,7 +68,13 @@ export function useUnaccepted(projectId: string, entity: UnacceptedEntity, id: s
   const api = use(FromPipedriveApiContext)
   const query = useQuery({
     queryKey: fromPipedriveQueryKey(projectId, entity, id),
-    queryFn: () => api.list(projectId, entity, id),
+    // Записи не видно (403, 404) — и сказать не о чем: об этом говорит сама карточка.
+    queryFn: () =>
+      api.list(projectId, entity, id).catch((error: unknown) => {
+        const hidden = error instanceof FromPipedriveApiError && [403, 404].includes(error.status)
+        if (hidden) return []
+        throw error
+      }),
     retry: false,
   })
   const failed = loadFailed(query)

@@ -13,7 +13,7 @@ import { OUT_OF_TRASH } from '../trash/mark.ts'
 import { chooseProject } from './contacts.ts'
 import { applySourceTimes, withSyncProject } from './context.ts'
 import { isNotFound } from './entities.ts'
-import { STANDARD_FIELDS_KEY } from './fields.ts'
+import { FILES_KEY, STANDARD_FIELDS_KEY } from './fields.ts'
 import {
   authorMember,
   DAILY_TOKENS,
@@ -38,6 +38,7 @@ import {
   utcDay,
 } from './history-state.ts'
 import { flushIssues, newIssues } from './issues.ts'
+import { type LeftLinks, leftLinks, moveLinks } from './left-links.ts'
 import {
   currentProject,
   findLinked,
@@ -111,7 +112,8 @@ import type { SyncedUser } from './users.ts'
 //   46): каждый запуск начинается с них, до счёта доли — Pipedrive не спрашивается. Содержимое
 //   копируется внутри хранилища под новый ключ, прежняя копия файла уходит в корзину. Файлы,
 //   загруженные в CRM (без ссылки `file`), остаются у прежней копии. Автор файла остаётся; имя
-//   показывается, только если он участник нового проекта (memberName).
+//   показывается, только если он участник нового проекта (memberName). Записи-ссылки сделки, её задач и
+//   заметок переезжают тогда же (left-links.ts, тикет 45).
 // - Файл, который удалили в CRM, — и картинка заметки — не переезжает и заново не скачивается ни в одном
 //   проекте (REMOVED): удалённый ключом лежит в корзине с автором, а у стёртого строки нет, и удаление
 //   помнит ссылка (removed_version, files/content.ts). Удалённые до этой отметки помнит только свой проект.
@@ -126,9 +128,6 @@ export const FILES_STATE_ENTITY = 'file'
 
 /** Файлов на страницу списка `/v1/files` и `/v1/recents`. */
 export const FILES_PAGE = 100
-
-/** Раздел `pipedrive_unmapped.data` записи CRM с записями-ссылками её файлов. */
-export const FILES_KEY = 'files'
 
 /** Не блокирующая проблема: файл больше предела загрузки CRM, остался записью-ссылкой. */
 export const FILE_TOO_LARGE = 'FILE_TOO_LARGE'
@@ -864,6 +863,13 @@ export async function moveFile(ctx: FilesContext, left: LeftFile): Promise<'move
   })
 }
 
+/** Записи-ссылки прежней копии — к живой копии в другом проекте; сколько переехало. */
+async function moveLeftLinks(ctx: FilesContext, left: LeftLinks): Promise<number> {
+  const id = Number(left.mainId)
+  const copy = await (left.type === 'note' ? noteTarget(ctx, id) : liveCopy(ctx, left.type, id))
+  return copy === null ? 0 : moveLinks(ctx.db, left, copy.projectId)
+}
+
 // ─── Состояние ───────────────────────────────────────────────────────────────────────────────
 
 /** Итог последнего запуска (для страницы состояния). */
@@ -1043,8 +1049,8 @@ export interface FilesResult {
    */
   status: 'done' | 'budget' | 'redirect' | 'no-mirror' | 'no-load'
   /**
-   * Исходы по файлам (FileOutcome), `moved` — переехал за сделкой или задачей в другой проект, `bad` —
-   * запись списка не той формы и без id.
+   * Исходы по файлам (FileOutcome), `moved` — переехал за сделкой или задачей в другой проект,
+   * `link_moved` — переехала запись-ссылка, `bad` — запись списка не той формы и без id.
    */
   files: Record<string, number>
   /** Файлы, которые не удалось перенести: id Pipedrive и код. */
@@ -1142,8 +1148,8 @@ export async function runFiles(opts: FilesJobOptions): Promise<FilesResult> {
     users: new Map(),
     members: new Map(),
   }
-  const count = (outcome: string) => {
-    result.files[outcome] = (result.files[outcome] ?? 0) + 1
+  const count = (outcome: string, files = 1) => {
+    if (files > 0) result.files[outcome] = (result.files[outcome] ?? 0) + files
   }
   for (const projectId of [...projects].sort()) {
     for (const left of await withProject(db, projectId, (trx) => leftFiles(trx, projectId))) {
@@ -1155,6 +1161,17 @@ export async function runFiles(opts: FilesJobOptions): Promise<FilesResult> {
       } catch (error) {
         if (isFatal(error)) throw error
         result.failed.push({ id: left.pipedriveId, code: fileFailureCode(error) })
+      }
+    }
+    for (const left of await withProject(db, projectId, (trx) => leftLinks(trx, projectId))) {
+      try {
+        ctx.projects = await mirrorProjects(db)
+        if (!ctx.projects.has(projectId)) break
+        count('link_moved', await moveLeftLinks(ctx, left))
+      } catch (error) {
+        if (isFatal(error)) throw error
+        const code = fileFailureCode(error)
+        result.failed.push(...Object.keys(left.files).map((id) => ({ id: Number(id), code })))
       }
     }
   }
@@ -1234,6 +1251,9 @@ export async function runFiles(opts: FilesJobOptions): Promise<FilesResult> {
         if (outcome === 'not_note_file') {
           return { ...finish(s, null), foreignImages: [...new Set([...s.foreignImages, triedKey])] }
         }
+        // Проект вышел из зеркала посреди переноса: о файле ничего нового не узнали, отметки прежние, и
+        // следующий запуск спросит его снова (тикет 45).
+        if (outcome === 'no_mirror') return finish(s, null, [...s.retry, id])
         const { [key]: _done, ...failures } = s.failures
         const { [key]: _was, ...settled } = s.settled
         if (isSettled(outcome)) settled[key] = outcome

@@ -7,8 +7,6 @@
   "none": "—",
   "more": "Показать полностью",
   "less": "Свернуть",
-  "size": "{{size}} МБ",
-  "sizeSmall": "{{size}} КБ",
   "fields": {
     "title": "Название",
     "value": "Сумма",

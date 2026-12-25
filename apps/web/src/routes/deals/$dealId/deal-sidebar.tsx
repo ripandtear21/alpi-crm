@@ -44,6 +44,8 @@ import {
 import { useSaveErrorText } from '../../../components/custom-fields/save-error.ts'
 import { DateInput, useDateProblem } from '../../../components/date-input/date-input.tsx'
 import { DealProducts } from '../../../components/deal-products/deal-products.tsx'
+import { useUnaccepted } from '../../../components/from-pipedrive/from-pipedrive-api.tsx'
+import { UnacceptedList } from '../../../components/from-pipedrive/unaccepted-list.tsx'
 import { useContactsApi } from '../../../components/organization-form/contacts-api-context.tsx'
 import { Participants } from '../../../components/participants/participants.tsx'
 import { contactHint } from '../../../components/phone-field/contact-hint.tsx'
@@ -82,7 +84,8 @@ import { Registrations } from './registrations/registrations.tsx'
 // crm-fields/06 и crm-pipedrive-look/28), «Об'єднані угоди» (слияния за 30 дней с откатом, тикет
 // crm-intake/02; без слияний блока нет), «Контакт» (все поля основного контакта с правкой на
 // месте, тикет crm-pipedrive-look/31), «Організація», «Учасники», «Товари», заглушка
-// «Платежі» до своего эпика и «Реєстрації» (тикет crm-intake/09, registrations/registrations.tsx).
+// «Платежі» до своего эпика, «Реєстрації» (тикет crm-intake/09, registrations/registrations.tsx) и «З
+// Pipedrive» — значения, которые CRM не приняла (тикет crm-pipedrive-sync/45; без них блока нет).
 // В шапке «Деталі» — переключатель «Тільки заповнені» (по умолчанию включён): пустые поля и
 // группы без заполненных полей скрыты; поиск главнее — найденное пустое поле видно.
 
@@ -191,7 +194,20 @@ export function DealSidebar({ card }: { card: DealCardModel }) {
       <Block title={t('registrations.title')}>
         <Registrations projectId={projectId} owner={{ kind: 'deal', id: deal.id }} />
       </Block>
+      <FromPipedrive projectId={projectId} dealId={deal.id} />
     </aside>
+  )
+}
+
+/** «З Pipedrive»: только показ. */
+function FromPipedrive({ projectId, dealId }: { projectId: string; dealId: string }) {
+  const { t } = useTranslation('from-pipedrive')
+  const left = useUnaccepted(projectId, 'deals', dealId)
+  if (left.none) return null
+  return (
+    <Block title={t('title')} count={left.items.length}>
+      <UnacceptedList of={left} />
+    </Block>
   )
 }
 

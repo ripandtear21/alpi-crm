@@ -1,11 +1,11 @@
 import type { UnacceptedValue } from '@alpi/shared'
 import { useId, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import type { Format } from '../../format/format.ts'
 import { useFormat } from '../../format/format-provider.tsx'
 import { Button } from '../../ui/button.tsx'
 import { ExternalLink, httpsUrl } from '../../ui/external-link.tsx'
 import { useFieldLocale } from '../custom-fields/field-editor.tsx'
+import { formatSize } from '../timeline/file-parts.tsx'
 import { type Unaccepted, type UnacceptedEntity, useUnaccepted } from './from-pipedrive-api.tsx'
 import './from-pipedrive.css'
 
@@ -44,7 +44,7 @@ export function FromPipedriveSection({
   projectId: string
   entity: UnacceptedEntity
   id: string
-  className: string
+  className?: string
   headingClassName: string
   heading: 'h2' | 'h3'
 }) {
@@ -77,7 +77,7 @@ function Row({ item }: { item: UnacceptedValue }) {
     item.kind === 'product' ? item.name : null,
     item.key,
     item.label,
-    item.size === null ? null : sizeText(item.size, format, t),
+    item.size === null ? null : formatSize(item.size, format),
   ].filter((part) => part !== null)
   return (
     <div className="unaccepted__row">
@@ -119,15 +119,3 @@ function Value({ item }: { item: UnacceptedValue }) {
 }
 
 const ISO_MOMENT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?Z$/
-
-function sizeText(
-  bytes: number,
-  format: Format,
-  t: (key: 'size' | 'sizeSmall', values: { size: string }) => string,
-): string {
-  const mega = bytes >= 1024 * 1024
-  const size = format.formatNumber(bytes / (mega ? 1024 * 1024 : 1024), {
-    maximumFractionDigits: 1,
-  })
-  return t(mega ? 'size' : 'sizeSmall', { size })
-}

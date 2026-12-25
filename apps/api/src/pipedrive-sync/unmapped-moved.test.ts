@@ -5,12 +5,14 @@ import { purgeProjectTrash } from '../trash/purge.ts'
 import { trashPurgers } from '../trash/purgers.ts'
 import { runPoll } from './poll.ts'
 import { runReconcile } from './reconcile.ts'
+import { Crash, crashDb } from './testing/crash.ts'
 import { type Base, loadBench, syncOptions } from './testing/load-bench.ts'
 import {
   addFile,
   type Bench,
   DEAL,
   files,
+  idOf,
   move,
   openMoved,
   projectOf,
@@ -63,6 +65,7 @@ const opened = (name: string) =>
       addFile(base, 5004, { file_size: BIG, deal_id: null, note_id: NOTE })
       addFile(base, 5005, { file_size: BIG, deal_id: null, person_id: PERSON })
       addFile(base, 5006, { file_size: BIG, deal_id: null, org_id: ORGANIZATION })
+      addFile(base, 5007, { file_size: BIG, deal_id: null, activity_id: TASK })
     },
   )
 
@@ -96,8 +99,11 @@ const DEAL_LINES = [
   `deal/${DEAL} files.5003`,
   `deal/${DEAL} standard_fields.title`,
   `note/${NOTE} files.5004`,
+  `task/${TASK} files.5007`,
   `task/${TASK} standard_fields.subject`,
 ]
+/** Из них записи о файлах. */
+const LINKS = DEAL_LINES.filter((line) => line.includes(' files.')).length
 /** Копия контакта и организации есть в обоих проектах, и в каждой — свои разделы полей. */
 const PARTY_FIELDS = [
   `contact/${PERSON} custom_fields.${UNKNOWN_KEY}`,
@@ -108,11 +114,19 @@ const PARTY_FIELDS = [
 /** Их файлы — у одной живой копии, как и строки файлов. */
 const PARTY_FILES = [`contact/${PERSON} files.5005`, `organization/${ORGANIZATION} files.5006`]
 
-async function go(base: Bench, to: 'franch' | 'alpi', time: string) {
+/** Pipedrive перенёс сделку, и её приняли опрос и сверка; файлы ещё не ехали. */
+async function pass(base: Bench, to: 'franch' | 'alpi', time: string) {
   move(base, to, time)
   await runPoll(syncOptions(base))
   await runReconcile(syncOptions(base))
-  expect((await files(base, 0)).failed).toEqual([])
+}
+
+/** То же и перенос файлов: сколько записей о файлах переехало (так их и пишет журнал загрузки). */
+async function go(base: Bench, to: 'franch' | 'alpi', time: string) {
+  await pass(base, to, time)
+  const run = await files(base, 0)
+  expect(run.failed).toEqual([])
+  return run.files.link_moved ?? 0
 }
 
 /** Прежние копии пролежали в корзине 31 день, и прошла очистка. */
@@ -132,15 +146,96 @@ describe('сделку перенесли в другой проект', () => {
     const party = [...PARTY_FIELDS, ...PARTY_FILES].sort()
     expect(await shown(base, 'alpi')).toEqual(expect.arrayContaining([...DEAL_LINES, ...party]))
 
-    await go(base, 'franch', '2026-01-11T10:00:00Z')
+    expect(await go(base, 'franch', '2026-01-11T10:00:00Z')).toBe(LINKS)
     expect(await shown(base, 'franch')).toEqual([...DEAL_LINES, ...PARTY_FIELDS].sort())
     expect(await shown(base, 'alpi')).toEqual(party)
+    // Повтор, и с запросами к Pipedrive, ничего не двигает.
+    expect((await files(base)).files.link_moved).toBeUndefined()
+    expect(await shown(base, 'franch')).toEqual([...DEAL_LINES, ...PARTY_FIELDS].sort())
 
     await purge(base, 'alpi')
     expect(await shown(base, 'franch')).toEqual([...DEAL_LINES, ...PARTY_FIELDS].sort())
 
-    await go(base, 'alpi', '2026-01-12T10:00:00Z')
+    expect(await go(base, 'alpi', '2026-01-12T10:00:00Z')).toBe(LINKS)
     expect(await shown(base, 'alpi')).toEqual([...DEAL_LINES, ...party].sort())
     expect(await shown(base, 'franch')).toEqual(PARTY_FIELDS)
+  })
+
+  it('процесс оборвался на любой записи — после повтора каждая запись у живой копии, одна', async () => {
+    const base = await opened('unmapped_torn')
+    let day = 10
+    let at: 'franch' | 'alpi' = 'alpi'
+    const everywhere = async () => {
+      const { rows } = await sql<{ line: string }>`
+        select u.entity_type || '/' || u.entity_id || ' ' || k as line
+        from pipedrive_unmapped u, jsonb_object_keys(u.data -> 'files') k
+        where u.data ? 'files' and u.entity_type in ('deal', 'task', 'note')
+      `.execute(base.owner)
+      return rows.map((row) => row.line).sort()
+    }
+    const once = await everywhere()
+    expect(once).toHaveLength(LINKS)
+    /** Переезд, у которого перенос файлов обрывается на точке `point` (null — не обрывается). */
+    const torn = async (point: number | null): Promise<string[]> => {
+      day += 1
+      const to = at === 'alpi' ? 'franch' : 'alpi'
+      await pass(base, to, new Date(Date.UTC(2026, 0, day)).toISOString())
+      at = to
+      const crash = new Crash(point)
+      const db = crashDb(base.appUrl, crash)
+      try {
+        await files(base, 0, { db })
+      } catch (error) {
+        if (point === null) throw error
+      } finally {
+        await db.destroy()
+      }
+      const name = crash.points.at(-1) ?? ''
+      expect((await files(base, 0)).failed, name).toEqual([])
+      expect(await shown(base, to), name).toEqual(expect.arrayContaining(DEAL_LINES))
+      expect(await everywhere(), name).toEqual(once)
+      return crash.points
+    }
+    const points = await torn(null)
+    // Две записи на каждую строку: у новой копии и у прежней.
+    expect(points.filter((name) => name.includes('pipedrive_unmapped'))).toHaveLength(6)
+    for (const point of points.keys()) await torn(point)
+  }, 300_000)
+
+  it('у новой копии файл уже назван или перенесён — второй раз не называется; прежнюю убрал человек — её записи при ней', async () => {
+    const base = await opened('unmapped_known')
+    await pass(base, 'franch', '2026-01-11T10:00:00Z')
+    const franch = projectOf(base, 'franch')
+    const own = { 5002: { name: 'вже тут.mp4', reason: 'too_large', size: 1 } }
+    await sql`
+      insert into pipedrive_unmapped (project_id, entity_type, entity_id, data)
+      values (${franch}::uuid, 'deal', ${String(DEAL)}, ${JSON.stringify({ files: own })}::jsonb)
+      on conflict (project_id, entity_type, entity_id) do update
+        set data = pipedrive_unmapped.data || excluded.data
+    `.execute(base.owner)
+    await sql`
+      insert into external_link (project_id, entity_type, entity_id, source, external_id)
+      values (${franch}::uuid, 'file', gen_random_uuid()::text, 'pipedrive', '5003')
+    `.execute(base.owner)
+    // Прежнюю задачу после переезда удалил человек: он может её вернуть.
+    await sql`
+      update task set deleted_by = (select id from "user" limit 1)
+      where id = ${await idOf(base, 'alpi', 'task', TASK)}::uuid
+    `.execute(base.owner)
+    const filesOf = async (project: string, record: string) =>
+      (
+        await sql<{ files: unknown }>`
+          select data -> 'files' as files from pipedrive_unmapped
+          where project_id = ${projectOf(base, project)}::uuid
+            and entity_type || '/' || entity_id = ${record}
+        `.execute(base.owner)
+      ).rows[0]?.files ?? null
+
+    expect((await files(base, 0)).failed).toEqual([])
+    expect(await filesOf('franch', `deal/${DEAL}`)).toEqual(own)
+    expect(await filesOf('alpi', `deal/${DEAL}`)).toBeNull()
+    expect(await filesOf('franch', `note/${NOTE}`)).toMatchObject({ 5004: { reason: 'too_large' } })
+    expect(await filesOf('alpi', `task/${TASK}`)).toMatchObject({ 5007: { reason: 'too_large' } })
+    expect(await filesOf('franch', `task/${TASK}`)).toBeNull()
   })
 })

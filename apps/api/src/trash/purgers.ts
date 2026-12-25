@@ -286,12 +286,27 @@ export function filePurger(storage: FileStorage): TrashPurger {
  * Задачи в корзине (тикет crm-tasks/04): строки стираются обычным DELETE роли приложения, люди
  * задачи и её файлы (migrations/0094) — каскадом, история — триггером task_history_purge
  * (migrations/0036_tasks.ts). Копия, которую убрала синхронизация, с файлом, приложенным в CRM, ждёт
- * человека (тикет crm-pipedrive-sync/46).
+ * человека (тикет crm-pipedrive-sync/46). Файл, который из задачи убрал человек, помнит ссылка
+ * (rememberRemoved), как у очистки самих файлов.
  */
 export const TASK_PURGER: TrashPurger = {
   purgeExpired: (trx, cutoff, failed) =>
     purgeRows(trx, failed, async () => {
       const held = await tasksWithCrmFiles(trx, cutoff)
+      // Задачи этих файлов блокируются: до удаления ниже их не вернут из корзины.
+      const removed = await trx
+        .selectFrom('file as f')
+        .innerJoin('task as t', 't.id', 'f.task_id')
+        .select(['f.id', 'f.deleted_by', 'f.deleted_by_api_key_id'])
+        .where('t.deleted_at', '<', cutoff)
+        .where('f.deleted_at', 'is not', null)
+        .$if(held.length > 0, (qb) => qb.where('t.id', 'not in', held))
+        .forUpdate('t')
+        .execute()
+      await rememberRemoved(
+        trx,
+        removed.filter(trashedBySomeone).map((file) => file.id),
+      )
       const rows = await trx
         .deleteFrom('task')
         .where('deleted_at', '<', cutoff)

@@ -12,9 +12,9 @@ import { detectContentType } from '../files/sniff.ts'
 import { createPipedriveClient, PipedriveRedirect } from '../pipedrive-filters/client.ts'
 import { localDiskStorage } from '../storage/storage.ts'
 import { guardRepeatedPages } from './entities.ts'
+import { FILES_KEY } from './fields.ts'
 import {
   FILE_TOO_LARGE,
-  FILES_KEY,
   FILES_PAGE,
   FILES_REDIRECT,
   FILES_STATE_ENTITY,

@@ -117,6 +117,9 @@ export const DEAL_PRODUCTS_KEY = 'deal_products'
 /** Ключ `pipedrive_unmapped.data` задачи и заметки, приехавших из другого проекта (carried.ts). */
 export const CARRIED_KEY = 'carried'
 
+/** Ключ `pipedrive_unmapped.data` записи CRM с записями-ссылками её файлов (files.ts). */
+export const FILES_KEY = 'files'
+
 /** Путь описаний полей сущности CRM в API v2. */
 const PD_FIELD_PATHS: Record<FieldEntity, string> = {
   deal: '/api/v2/dealFields',

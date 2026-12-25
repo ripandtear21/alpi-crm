@@ -13,6 +13,7 @@ import { fieldVisible } from '../fields/access.ts'
 import {
   CUSTOM_FIELDS_KEY,
   DEAL_PRODUCTS_KEY,
+  FILES_KEY,
   pdDay,
   STANDARD_FIELDS_KEY,
 } from '../pipedrive-sync/fields.ts'
@@ -39,9 +40,6 @@ import {
 // - Своё поле — по его группе: скрытая от роли группа не отдаёт ни значения, ни названия. Поле,
 //   которое в CRM убрали в архив, не отдаётся, как и его значения в карточке. У значения без поля
 //   CRM известен один ключ Pipedrive: чьё оно, не понять, и его видит тот, кто управляет интеграциями.
-
-/** Раздел файлов `pipedrive_unmapped` (FILES_KEY, pipedrive-sync/files.ts: он тянет за собой хранилище). */
-const FILES_KEY = 'files'
 
 export type UnacceptedOf = FieldEntity | 'task'
 

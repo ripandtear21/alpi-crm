@@ -19,6 +19,7 @@ import { ExternalLink, httpsUrl } from '../../ui/external-link.tsx'
 import { Progress } from '../../ui/feedback.tsx'
 import { Field, Input, Select, Textarea } from '../../ui/field.tsx'
 import { DateInput, finishedOnly, UNFINISHED, useDateProblem } from '../date-input/date-input.tsx'
+import { FromPipedriveSection } from '../from-pipedrive/unaccepted-list.tsx'
 import { useLengthLimit } from '../note-editor/use-length-limit.ts'
 import { projectQueryKey } from '../project-switcher/current-project.tsx'
 import { DayColumn, type DayColumnTask } from '../task-calendar/day-column.tsx'
@@ -55,7 +56,8 @@ import './task-form.css'
 // одного типа), время — одной строкой [дата][час] – [час][дата] под подписью «Час» (у самих
 // полей — только доступные имена), «Важливість», «Показувати як» и «Тривалість» — узкими полями
 // одним рядом.
-// Файлы сохранённой задачи (тикет crm-pipedrive-sync/46) — под заметкой (task-files.tsx).
+// Файлы сохранённой задачи (тикет crm-pipedrive-sync/46) — под заметкой (task-files.tsx), непринятые
+// значения Pipedrive (тикет crm-pipedrive-sync/45) — последними, перед «Позначити як виконане».
 // Дата необязательна (тикет crm-tasks/16): «Без дати» снимает её вместе со временем, снятая отметка
 // возвращает прежние дату и время; до сохранения они остаются в черновике.
 // Дата и время — часами того, кто вводит (тикет crm-build/35). Пояса форма запоминает при открытии:
@@ -487,6 +489,15 @@ function TaskFormBody({
           multiple={false}
           onChange={(items) => set('organization', items[0] ?? null)}
         />
+        {task && (
+          <FromPipedriveSection
+            projectId={projectId}
+            entity="tasks"
+            id={task.id}
+            heading="h3"
+            headingClassName="task-form__label"
+          />
+        )}
         <div className="task-form__row">
           <Checkbox
             label={t('form.done')}
