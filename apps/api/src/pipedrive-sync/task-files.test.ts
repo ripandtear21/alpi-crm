@@ -1,6 +1,7 @@
 import { withProject } from '@alpi/db'
 import { sql } from 'kysely'
 import { describe, expect, it, vi } from 'vitest'
+import { removeOrphanObjects } from '../files/orphans.ts'
 import type { FileStorage } from '../storage/storage.ts'
 import { filePurger, TASK_PURGER } from '../trash/purgers.ts'
 import { filesState, updateFilesState } from './files.ts'
@@ -77,8 +78,8 @@ async function written(base: Base): Promise<string[]> {
   return rows.map((row) => row.line)
 }
 
-/** Объекты хранилища — ровно те, что нужны строкам файлов. */
-async function expectNoOrphans(base: Bench) {
+/** Объекты хранилища и ключи, которые нужны строкам файлов. */
+async function objects(base: Bench) {
   const { rows } = await sql<{ key: string }>`
     select storage_key as key from file where storage_key is not null
   `.execute(base.owner)
@@ -86,7 +87,13 @@ async function expectNoOrphans(base: Bench) {
   for (const { id } of base.projects) {
     for await (const { key } of base.storage.list(id)) kept.push(key)
   }
-  expect(kept.sort()).toEqual(rows.map((row) => row.key).sort())
+  return { kept: kept.sort(), needed: rows.map((row) => row.key).sort() }
+}
+
+/** Объекты хранилища — ровно те, что нужны строкам файлов. */
+async function expectNoOrphans(base: Bench) {
+  const { kept, needed } = await objects(base)
+  expect(kept).toEqual(needed)
 }
 
 /** Запросы к `/v1/files/{id}` и скачивания с последней отметки `fake.mark()`. */
@@ -260,7 +267,7 @@ describe('база, которую загрузил код 6de299d2', () => {
     await expectQuiet(base)
   })
 
-  it('процесс оборвался на любой записи — после повтора у файла одна строка и один объект', async () => {
+  it('процесс оборвался на любой записи — после повтора у файла одна строка с содержимым, лишний объект стирает ночная очистка', async () => {
     const base = await opened('task_files_torn')
     let id = 6000
     /** Помеченный файл и запуск, который обрывается на точке `at` (null — не обрывается). */
@@ -283,6 +290,21 @@ describe('база, которую загрузил код 6de299d2', () => {
       const mine = (await placed(base)).filter((line) => line.endsWith(` ${id}`))
       expect(mine, point).toEqual([`alpi task 3001 ${id}`])
       expect((await filesState(base.app)).settled, point).toEqual({})
+      // Оборвалась сама фиксация — строка могла записаться, поэтому её объект сразу не стирается.
+      const { kept, needed } = await objects(base)
+      expect(kept, point).toEqual(expect.arrayContaining(needed))
+      expect(kept.length - needed.length, point).toBeLessThanOrEqual(1)
+      for (const { id: projectId } of base.projects) {
+        await removeOrphanObjects(
+          base.app,
+          base.storage,
+          projectId,
+          new Date('2100-01-01'),
+          (key, error) => {
+            throw new Error(`не убран объект ${key}`, { cause: error })
+          },
+        )
+      }
       await expectNoOrphans(base)
       return crash.points
     }
@@ -303,6 +325,19 @@ describe('база, которую загрузил код 6de299d2', () => {
     expect((await files(base)).failed).toEqual([])
     expect(await living(base)).toEqual([`alpi deal ${DEAL} ${FILE}`, 'alpi task 3001 5101'])
     await expectQuiet(base)
+  })
+
+  it('задача в корзине — файл не скачан, ждёт её и появляется после возврата', async () => {
+    const base = await opened('task_files_absent')
+    taskFile(base, TASK_FILE)
+    await skippedByOldCode(base, [TASK_FILE])
+    await trashTask(base)
+    base.fake.mark()
+    expect((await files(base)).failed).toEqual([{ id: TASK_FILE, code: 'PENDING_LINK' }])
+    expect(downloads(base)).toEqual([])
+    await sql`update task set deleted_at = null, deleted_by = null`.execute(base.owner)
+    expect((await files(base)).failed).toEqual([])
+    expect(await living(base)).toEqual([`alpi deal ${DEAL} ${FILE}`, 'alpi task 3001 5101'])
   })
 
   it('задачу убрали в корзину, пока файл скачивался, — файл ждёт её и появляется после возврата', async () => {
