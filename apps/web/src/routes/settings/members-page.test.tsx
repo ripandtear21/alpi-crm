@@ -823,8 +823,9 @@ describe('сброс входа, имя и email (тикет crm-build/31)', () 
 
   it('кнопок нет: у себя и у владельца системы; сброса — у отключённого и у того, кто ещё без пароля', async () => {
     const api = fakeMembersApi()
-    const [, olena] = api.members
-    if (!olena) throw new Error('нет Олены')
+    const [me, olena] = api.members
+    if (!me || !olena) throw new Error('нет участников')
+    me.systemOwner = false
     api.members.push(
       { ...olena, userId: 'user-off', name: 'Вимкнений', disabled: true },
       { ...olena, userId: 'user-pd', name: 'Перенесений', hasPassword: false },
