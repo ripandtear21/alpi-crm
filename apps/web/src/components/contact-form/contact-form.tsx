@@ -27,8 +27,8 @@ import {
   requiredAlways,
   requiredDrafts,
 } from '../custom-fields/required-fields.ts'
+import { RequiredFieldInputs } from '../custom-fields/required-field-inputs.tsx'
 import {
-  RequiredFieldInputs,
   useMissingFieldsText,
 } from '../custom-fields/required-fields-form.tsx'
 import { DateInput, useDateProblem } from '../date-input/date-input.tsx'

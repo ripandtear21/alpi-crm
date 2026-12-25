@@ -232,7 +232,11 @@
     "dealMerged": "Угоду {{merged}} об'єднано з {{survivor}}",
     "dealUnmerged": "Угода {{merged}} знову окремо від {{survivor}}",
     "merged": "Контакт {{merged}} об'єднано з {{survivor}}",
-    "unmerged": "Контакт {{merged}} знову окремо від {{survivor}}"
+    "unmerged": "Контакт {{merged}} знову окремо від {{survivor}}",
+    "requiredOwnFields_one": "{{count}} власне поле контакту чи організації",
+    "requiredOwnFields_few": "{{count}} власні поля контакту чи організації",
+    "requiredOwnFields_many": "{{count}} власних полів контакту чи організації",
+    "requiredOwnFields_other": "{{count}} власного поля контакту чи організації"
   },
   "undoMerge": "Скасувати об'єднання"
 }

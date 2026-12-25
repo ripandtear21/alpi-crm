@@ -69,6 +69,8 @@ export interface ContactRecord {
   } | null
   /** Есть сделки, задачи или заявки контакта, закрытые от пользователя (тикет crm-deals/30). */
   hasHiddenRecords?: boolean
+  /** Значения своих полей; API отдаёт всегда, нет поля — записи старых фейков тестов. */
+  custom?: Record<string, unknown>
   createdBy: string | null
   createdAt: string
   updatedAt: string
@@ -100,6 +102,8 @@ export interface OrganizationRecord {
   website: string | null
   /** Владелец организации (тикет crm-pipedrive-look/46); нет поля — как null. */
   ownerId?: string | null
+  /** Значения своих полей; нет поля — записи старых фейков тестов. */
+  custom?: Record<string, unknown>
 }
 
 /** Создание или изменение контакта: только названные поля. Телефоны — как ввёл пользователь. */

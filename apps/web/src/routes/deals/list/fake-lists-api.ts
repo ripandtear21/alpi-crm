@@ -12,6 +12,7 @@ import {
   isFilterGroup,
   LIST_COLUMNS,
   mentionsField,
+  type PipelineRequiredFields,
   type PipelineSummary,
   parseCustomRef,
   type RolePermissions,
@@ -172,6 +173,8 @@ export interface FakeListsApi extends ListsApi {
   teamMembers: Record<string, string[]>
   /** Пользовательские поля всех сущностей (отдаются по сущности, без архивных). */
   customFields: FieldDefinitionSummary[]
+  /** Обязательные поля по воронкам, кроме своих полей сделки (тикет crm-fields/12). */
+  requiredByPipeline: Record<string, PipelineRequiredFields>
   trashItems: TrashItem[]
   /** Скольким сделкам вернётся восстановленный контакт: id контакта → число. */
   returnedDeals: Record<string, number>
@@ -476,6 +479,12 @@ export function fakeListsApi(
     },
     async pipelines() {
       return PIPELINES
+    },
+    requiredByPipeline: {},
+    async requiredFields(_projectId, pipelineId) {
+      return (
+        api.requiredByPipeline[pipelineId] ?? { rules: [], custom: [], hiddenStages: [] }
+      )
     },
     async transferOwners() {
       return [LIST_ME, LIST_COLLEAGUE]

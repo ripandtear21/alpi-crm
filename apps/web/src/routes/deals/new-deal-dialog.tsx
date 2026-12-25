@@ -28,8 +28,8 @@ import {
   requiredFor,
   splitByAccess,
 } from '../../components/custom-fields/required-fields.ts'
+import { RequiredFieldInputs } from '../../components/custom-fields/required-field-inputs.tsx'
 import {
-  RequiredFieldInputs,
   useMissingFieldsText,
 } from '../../components/custom-fields/required-fields-form.tsx'
 import { DateInput, useDateProblem } from '../../components/date-input/date-input.tsx'

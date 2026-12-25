@@ -4,6 +4,8 @@ import {
   type LostReasonGroupSummary,
   type LostReasonSummary,
   type ProjectAccess,
+  type RecordFieldRule,
+  type RequiredRecord,
   type SystemFieldRule,
 } from '@alpi/shared'
 import { accessOf } from './fake-access.ts'
@@ -25,6 +27,13 @@ export interface FakePipelinesApi extends PipelinesApi {
   cardFieldIds: Record<string, string[]>
   /** Обязательные системные поля сделки по воронкам (тикет crm-fields/11). */
   requiredFieldRules: Record<string, SystemFieldRule[]>
+  /** Свои поля контакта и организации и правила на них (тикет crm-fields/12). */
+  recordFieldList: Record<RequiredRecord, FieldDefinitionSummary[]>
+  recordRules: Record<string, RecordFieldRule[]>
+  /** Этапы правил на полях, закрытых для роли. */
+  hiddenStages: Record<string, (string | null)[]>
+  /** Список своих полей не читается. */
+  failRecordFields: boolean
 }
 
 let counter = 0
@@ -107,6 +116,14 @@ export function fakePipelinesApi({
     dealFieldList: [],
     cardFieldIds: {},
     requiredFieldRules: {},
+    recordFieldList: { contact: [], organization: [] },
+    recordRules: {},
+    hiddenStages: {},
+    failRecordFields: false,
+    async recordFields(_projectId, entity) {
+      if (api.failRecordFields) throw new RolesApiError(500, '')
+      return structuredClone(api.recordFieldList[entity])
+    },
     pipelines: [
       {
         id: alpiId,
@@ -153,12 +170,28 @@ export function fakePipelinesApi({
       return { fieldIds: [...fieldIds] }
     },
     async requiredFields(_projectId, pipelineId) {
-      return { rules: structuredClone(api.requiredFieldRules[pipelineId] ?? []) }
+      return structuredClone({
+        rules: api.requiredFieldRules[pipelineId] ?? [],
+        custom: api.recordRules[pipelineId] ?? [],
+        hiddenStages: api.hiddenStages[pipelineId] ?? [],
+      })
     },
-    async setRequiredFields(_projectId, pipelineId, rules) {
+    async setRequiredFields(projectId, pipelineId, rules, custom) {
       failIfAsked()
       api.requiredFieldRules[pipelineId] = structuredClone(rules)
-      return { rules: structuredClone(rules) }
+      if (custom) {
+        api.recordRules[pipelineId] = custom.map(({ fieldId, stageId }) => {
+          for (const entity of ['contact', 'organization'] as const) {
+            const field = api.recordFieldList[entity].find((item) => item.id === fieldId)
+            if (field) {
+              const { code, nameUk, nameRu } = field
+              return { fieldId, entity, code, nameUk, nameRu, stageId }
+            }
+          }
+          throw new RolesApiError(400, 'INVALID_INPUT')
+        })
+      }
+      return api.requiredFields(projectId, pipelineId)
     },
     async create(_projectId, input) {
       failIfAsked()

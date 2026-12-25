@@ -1,6 +1,7 @@
 import {
   type FieldEntity,
   fieldGroupAccess,
+  type MissingRecordField,
   type MissingSystemField,
   type RequiredFieldName,
   type RequiredFieldsMissing,
@@ -40,12 +41,15 @@ export interface MissingFields {
   hiddenCount: number
   /** Системные поля сделки (deals/system-requirements.ts); у контакта и организации их нет. */
   system?: MissingSystemField[]
+  /** Свои поля контакта и организации сделки — оттуда же. */
+  records?: MissingRecordField[]
 }
 
 export const NOTHING_MISSING: MissingFields = { fields: [], hiddenCount: 0 }
 
 export function anyMissing(missing: MissingFields): boolean {
-  return missing.fields.length > 0 || missing.hiddenCount > 0 || (missing.system?.length ?? 0) > 0
+  const { fields, system = [], records = [], hiddenCount } = missing
+  return fields.length + system.length + records.length + hiddenCount > 0
 }
 
 /** `details` ответа 422 (packages/shared, RequiredFieldsMissing). */
@@ -55,6 +59,7 @@ export function missingDetails(missing: MissingFields): RequiredFieldsMissing {
     names: missing.fields,
     hiddenCount: missing.hiddenCount,
     ...(missing.system?.length ? { system: missing.system } : {}),
+    ...(missing.records?.length ? { records: missing.records } : {}),
   }
 }
 

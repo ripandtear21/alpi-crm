@@ -31,8 +31,8 @@ import {
   requiredDrafts,
   splitByAccess,
 } from '../custom-fields/required-fields.ts'
+import { RequiredFieldInputs } from '../custom-fields/required-field-inputs.tsx'
 import {
-  RequiredFieldInputs,
   useMissingFieldsText,
 } from '../custom-fields/required-fields-form.tsx'
 import '../contact-form/record-card.css'

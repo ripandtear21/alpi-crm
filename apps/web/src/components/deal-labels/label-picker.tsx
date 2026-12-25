@@ -40,13 +40,16 @@ export function LabelPicker({
   projectId,
   permissions,
   dealId,
+  allowed,
   value,
   onChange,
 }: {
   projectId: string
-  permissions: RolePermissions
+  permissions: RolePermissions | null
   /** Сделка, чьи метки меняются; null — сделки ещё нет, выбор без запросов. */
   dealId: string | null
+  /** Выбирать можно и без права «угоди: створювати»: метки уйдут с действием над готовой сделкой. */
+  allowed?: boolean | undefined
   /** id меток сделки (или выбранных до создания). */
   value: readonly string[]
   onChange: (labelIds: string[]) => void
@@ -60,7 +63,9 @@ export function LabelPicker({
   // Флажки, запрос которых ещё идёт: id метки → состояние, которое запрошено.
   const [pending, setPending] = useState<ReadonlyMap<string, boolean>>(new Map())
   const [error, setError] = useState<string | null>(null)
-  const canChange = can(permissions, 'deals', dealId === null ? 'create' : 'edit')
+  const canChange =
+    allowed ??
+    (permissions !== null && can(permissions, 'deals', dealId === null ? 'create' : 'edit'))
 
   if (labels.isPending) return <Skeleton lines={3} label={t('picker.loading')} />
   if (labels.isError) return <Notice kind="alert">{t('picker.failed')}</Notice>
@@ -165,16 +170,19 @@ export function LabelSelect({
   labelledBy,
   describedBy,
   invalid,
+  allowed,
   value,
   onChange,
 }: {
   projectId: string
-  permissions: RolePermissions
+  permissions: RolePermissions | null
   /** id видимой подписи поля: она начинает доступное имя кнопки. */
   labelledBy: string
   /** id ошибки поля. */
   describedBy?: string
   invalid?: boolean
+  /** Как у LabelPicker: форма обязательных полей готовой сделки (тикет crm-fields/12). */
+  allowed?: boolean
   value: readonly string[]
   onChange: (labelIds: string[]) => void
 }) {
@@ -215,11 +223,13 @@ export function LabelSelect({
       projectId={projectId}
       permissions={permissions}
       dealId={null}
+      allowed={allowed}
       value={value}
       onChange={onChange}
     />
   )
-  if (!can(permissions, 'deals', 'create') || !labels.data) return picker
+  const canChoose = allowed ?? (permissions !== null && can(permissions, 'deals', 'create'))
+  if (!canChoose || !labels.data) return picker
   const chosen = labelsOf(value, labels.data)
 
   const close = () => {

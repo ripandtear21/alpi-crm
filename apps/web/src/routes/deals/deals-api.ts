@@ -68,6 +68,7 @@ export interface BoardDeal {
   /** null — контакта нет или он вне охвата контактов пользователя. */
   contactName: string | null
   stageChangedAt: string
+  organizationId: string | null
   /** Организация сделки; null — организации нет или она вне охвата пользователя. */
   organizationName: string | null
   createdAt: string

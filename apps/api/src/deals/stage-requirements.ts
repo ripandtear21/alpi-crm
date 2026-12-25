@@ -29,11 +29,12 @@ export interface StageRequirements {
   ): Promise<MissingFields>
 }
 
-/** Свои поля (fields/requirements.ts) и системные (system-requirements.ts) — по умолчанию в API. */
+/** Свои поля сделки (fields/requirements.ts) и остальные (system-requirements.ts) — по умолчанию в API. */
 export const STAGE_FIELD_REQUIREMENTS: StageRequirements = {
   async missingFields(viewer, target, custom, deal) {
     const missing = await missingRequired(viewer, { entity: 'deal', ...target }, custom)
-    return { ...missing, system: await missingSystemFields(viewer, target, deal) }
+    const { hiddenCount, ...other } = await missingSystemFields(viewer, target, deal)
+    return { ...missing, ...other, hiddenCount: missing.hiddenCount + hiddenCount }
   },
 }
 

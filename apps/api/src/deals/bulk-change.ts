@@ -25,14 +25,17 @@ import { checkTaskTemplate, createTask, type TaskInput } from '../tasks/tasks.ts
 import { type BulkInput, dealBulkBase, requirementsText, validateFilter } from './bulk.ts'
 import {
   type DealFields,
+  type DealFill,
   editDeal,
   LOSS_KEYS,
   type Loss,
   loseDeal,
   lostReasonUsable,
   type MoveTarget,
+  organizationExists,
   placeInPipeline,
   placement,
+  readBulkFill,
   readFields,
   readLoss,
   readMoveTarget,
@@ -40,7 +43,14 @@ import {
   winDeal,
 } from './deals.ts'
 import { deleteDealLabel, lockLabels, putDealLabel, readLabelIds } from './labels.ts'
-import { type DealContext, dealContextOf, type Result } from './store.ts'
+import {
+  type DealContext,
+  type DealRow,
+  dealContextOf,
+  dealLabelIds,
+  type Result,
+} from './store.ts'
+import { hasAmount } from './system-requirements.ts'
 
 // Массовые действия, которые меняют сделку так же, как её карточка (тикет crm-deals/29): выиграть,
 // проиграть, открыть заново, метка, своё поле, сумма с валютой, ожидаемая дата закрытия, задача,
@@ -53,7 +63,10 @@ import { type DealContext, dealContextOf, type Result } from './store.ts'
 //   `details.code`): форма, метка, причина, воронка с этапом, тип задачи, право на поле. Скрытое и
 //   несуществующее поле — один ответ, без названия. То, что зависит от сделки (обязательные поля,
 //   причина проигрыша, предел меток), проверяется на каждой.
-// - Перенос заполняет поля `custom` только там, где у сделки пусто.
+// - Перенос заполняет поля `custom` и `fill` (тикет crm-fields/12) только там, где у сделки пусто. В
+//   `fill` — то, что бывает одним на все: сумма с валютой, дата закрытия, организация, ответственный,
+//   метки. Права на них — как при правке одной сделки: чужого ответственного ставит «передача сделок».
+//   Прочие обязательные поля у каждой сделки свои: сделка без них остаётся на месте с кодами в журнале.
 // - Задача: `ownerId` нет — ответственный сделки, у сделки общей очереди — инициатор. Создание
 //   пишется в историю задачи строкой CREATED_FIELD: по ней отмена находит созданное операцией
 //   (history/undo/engine.ts). Уведомление ответственному — одно на операцию (bulk/runner.ts).
@@ -193,8 +206,52 @@ export const setDealsCloseDate = dealChange<DealFields>({
   change: (ctx, id, fields) => editDeal(ctx, id, fields),
 })
 
-export const moveDeals = dealChange<{ target: MoveTarget; custom: CustomValues }>({
-  keys: ['pipelineId', 'stageId', 'custom'],
+/**
+ * Можно ли инициатору поставить организацию и метки из `fill`. Без права смотреть организации любая —
+ * как несуществующая. Ответственный проверяется на сделке: себя на сделку очереди ставит каждый.
+ */
+async function fillProblem(
+  input: Omit<BulkInput, 'filter' | 'params'>,
+  { fields: { organizationId }, labels = [] }: DealFill,
+): Promise<BulkProblem | null> {
+  if (
+    organizationId != null &&
+    !(
+      can(input.permissions, 'organizations', 'view') &&
+      (await organizationExists(input, organizationId))
+    )
+  ) {
+    return problemOf('ORGANIZATION_NOT_FOUND')
+  }
+  return problemFrom(await lockLabels(input, labels))
+}
+
+/** Что из `fill` записать сделке `row`: только пустые у неё поля. */
+async function emptyFields(
+  ctx: DealContext,
+  row: DealRow,
+  { fields, labels = [] }: DealFill,
+): Promise<DealFill> {
+  const { amount, currency, expectedCloseDate, organizationId, ownerId } = fields
+  const labelled =
+    labels.length > 0 && ((await dealLabelIds(ctx.db, [row.id])).get(row.id) ?? []).length > 0
+  return {
+    fields: {
+      ...(amount != null && currency && !hasAmount(row) ? { amount, currency } : {}),
+      ...(expectedCloseDate && row.expected_close_date === null ? { expectedCloseDate } : {}),
+      ...(organizationId && row.organization_id === null ? { organizationId } : {}),
+      ...(ownerId && row.owner_id === null ? { ownerId } : {}),
+    },
+    labels: labelled ? [] : labels,
+  }
+}
+
+export const moveDeals = dealChange<{
+  target: MoveTarget
+  custom: CustomValues
+  fill: DealFill | undefined
+}>({
+  keys: ['pipelineId', 'stageId', 'custom', 'fill'],
   read(params) {
     const target = readMoveTarget(params)
     if (!target.ok) return target
@@ -203,23 +260,29 @@ export const moveDeals = dealChange<{ target: MoveTarget; custom: CustomValues }
     const values = custom?.value ?? {}
     // Перенос только заполняет пустое: очистить им поле нельзя.
     if (Object.values(values).some((value) => value === null)) return invalid('custom')
-    return ok({ target: target.value, custom: values })
+    const fill = readBulkFill(params.fill)
+    return fill.ok ? ok({ target: target.value, custom: values, fill: fill.value }) : fill
   },
-  async check(input, { target, custom }) {
+  async check(input, { target, custom, fill }) {
     const place = await placement(
       input,
       input.permissions.pipelines,
       target.pipelineId,
       target.stageId,
     )
-    return problemFrom(place) ?? customProblem(input, custom)
+    return (
+      problemFrom(place) ??
+      (await customProblem(input, custom)) ??
+      (fill ? fillProblem(input, fill) : null)
+    )
   },
-  change: (ctx, id, { target, custom }) =>
+  change: (ctx, id, { target, custom, fill }) =>
     placeInPipeline(ctx, id, target, {
       custom: (row) =>
         Object.fromEntries(
           Object.entries(custom).filter(([code]) => customValue(row.custom, code) === null),
         ),
+      ...(fill ? { fill: (row) => emptyFields(ctx, row, fill) } : {}),
     }),
 })
 

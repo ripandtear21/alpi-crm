@@ -8,6 +8,7 @@ import type {
   ListCount,
   LostReasonGroupSummary,
   Page,
+  PipelineRequiredFields,
   PipelineSummary,
   ProjectAccess,
 } from '@alpi/shared'
@@ -296,6 +297,8 @@ export interface DealTotals {
 export interface ListsApi {
   access(projectId: string): Promise<ProjectAccess>
   pipelines(projectId: string): Promise<PipelineSummary[]>
+  /** Обязательные поля воронки, кроме своих полей сделки, — форме массового переноса. */
+  requiredFields(projectId: string, pipelineId: string): Promise<PipelineRequiredFields>
   /** Кому ответственный может передать свою сделку: все действующие участники. */
   transferOwners(projectId: string): Promise<ListOwner[]>
   lostReasons(projectId: string): Promise<LostReasonGroupSummary[]>
@@ -514,6 +517,8 @@ export function createListsApi(fetchImpl: typeof fetch = (...args) => fetch(...a
   return {
     access: (projectId) => json(projectId, 'GET', '/project/access', undefined, '/api'),
     pipelines: (projectId) => json(projectId, 'GET', '/pipelines'),
+    requiredFields: (projectId, pipelineId) =>
+      json(projectId, 'GET', `/pipelines/${encodeURIComponent(pipelineId)}/required-fields`),
     transferOwners: (projectId) => json(projectId, 'GET', '/deals/owners?for=write'),
     lostReasons: (projectId) => json(projectId, 'GET', '/lost-reasons'),
     fields: (projectId, entity) => json(projectId, 'GET', `/fields?${search({ entity })}`),

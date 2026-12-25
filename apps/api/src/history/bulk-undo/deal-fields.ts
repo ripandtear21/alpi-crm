@@ -7,7 +7,6 @@ import { changeDealLabels, LABELS_HISTORY_FIELD } from '../../deals/labels.ts'
 import { personInScope } from '../../deals/scope.ts'
 import { dealContextOf, dealLabelIds, dealTriggerCode } from '../../deals/store.ts'
 import { emitDealChanges } from '../../events/deal-events.ts'
-import { CUSTOM_HISTORY_PREFIX } from '../../fields/access.ts'
 import { lockActiveMember } from '../../members/active-member.ts'
 import { returnDealTasks } from '../../tasks/deal-transfer.ts'
 import { isBulk, type RecordPlan } from '../undo/engine.ts'
@@ -53,8 +52,9 @@ import {
 // - архив ставится обратно с прежним временем архивации (значение «было» из истории);
 // - этап возвращается без проверки обязательных полей этапа: это возврат прежнего состояния,
 //   а не переход; удалённый этап — STAGE_DELETED, этап другой воронки — STAGE_NOT_IN_PIPELINE. Так же
-//   возвращается и перенос, в том числе в архивную воронку; поля, которые он заполнил, пустеют только
-//   вместе с возвратом: сделка осталась в новой воронке — остаются и они (keepFilled);
+//   возвращается и перенос, в том числе в архивную воронку; поля, которые он заполнил (свои и, с тикета
+//   crm-fields/12, сумма, дата закрытия, организация, ответственный, метки), пустеют только вместе с
+//   возвратом: сделка осталась в новой воронке — остаются и они (keepFilled);
 // - метка возвращается сама по себе, а не весь прежний набор: остальные метки сделки могла поменять
 //   синхронизация Pipedrive, у неё строк истории нет. Снятую метку удалили из справочника — вернуть
 //   нечего, LABEL_NOT_FOUND; удалили поставленную — её на сделке уже нет, отмена проходит (тикет
@@ -64,7 +64,9 @@ import {
 //   участник проекта (иначе OWNER_NOT_MEMBER). Отключённому сделка возвращается тоже: отмена
 //   передачи ставит всё как было, а его записи видны в счётчике и передаются снова (тикет
 //   crm-build/28; прежде — OWNER_NOT_MEMBER, отменено 2026-12-24, 13.0.5);
-//   прежний ответственный null — сделка возвращается в общую очередь.
+//   прежний ответственный null — сделка возвращается в общую очередь. Сделку, которую человек взял из
+//   очереди себе своей же операцией (перенос с заполнением, тикет crm-fields/12), он возвращает туда и
+//   без «передачи сделок»: взять её он мог тоже без неё.
 
 /** Поля сделки, которые возвращает эта часть (имена API, как `change_log.field`). */
 export const DEAL_BULK_UNDO_FIELDS = ['archivedAt', 'pipelineId', 'stageId', 'ownerId'] as const
@@ -145,6 +147,24 @@ async function revertStage(
 const inWriteScope = (ownerId: string | null, { access, viewer }: UndoContext) =>
   personInScope(ownerId, access.permissions.scopes.deals.write, viewer)
 
+/** Взял ли откатывающий сделку из общей очереди себе той самой операцией, которую отменяет. */
+async function tookFromQueue(
+  trx: Transaction<Database>,
+  deal: DealRow,
+  { undoId, actorId }: UndoContext,
+): Promise<boolean> {
+  if (deal.owner_id !== actorId) return false
+  const { rows } = await sql`
+    select from change_log c
+    join history_operation o on o.project_id = c.project_id and o.id = c.operation_id
+      and o.undone_by = ${undoId} and o.actor_id = ${actorId}
+    where c.entity_type = 'deal' and c.entity_id = ${deal.id} and c.field = 'ownerId'
+      and c.before = 'null'::jsonb
+    limit 1
+  `.execute(trx)
+  return rows.length > 0
+}
+
 async function revertOwner(
   trx: Transaction<Database>,
   deal: DealRow,
@@ -153,6 +173,12 @@ async function revertOwner(
 ) {
   if (value !== null && typeof value !== 'string') throw new UndoRefusal('INVALID_VALUE')
   if (deal.owner_id === value) return null
+  if (value === null && (await tookFromQueue(trx, deal, ctx))) {
+    return {
+      next: { ...deal, owner_id: null },
+      change: { field: 'ownerId', before: deal.owner_id, after: null },
+    } satisfies Step
+  }
   const { permissions } = ctx.access
   // Смена ответственного — как у массовой передачи (deals/bulk.ts, assignDeals): право
   // «передача сделок», и новый (здесь — прежний) ответственный в охвате изменения.
@@ -250,6 +276,9 @@ async function revertDeal(
   }
 }
 
+/** Поля самого перемещения; прочие поля той же операции заполнил перенос. */
+const PLACE_FIELDS: ReadonlySet<string | null> = new Set(['stageId', 'pipelineId'])
+
 /**
  * Перенос не возвращается (сделку потом передвинул человек) — остаются и поля, которые он заполнил:
  * без них сделка стояла бы на этапе с пустым обязательным полем.
@@ -258,7 +287,7 @@ function keepFilled(plan: RecordPlan): RecordPlan {
   const { action } = plan
   const stays = plan.items.find((i) => i.field === 'stageId' && i.outcome === 'skipped')
   if (!stays || action.kind !== 'revert') return plan
-  const filled = (field: string | null) => field?.startsWith(CUSTOM_HISTORY_PREFIX) ?? false
+  const filled = (field: string | null) => field !== null && !PLACE_FIELDS.has(field)
   const values = action.values.filter(({ field }) => !filled(field))
   return {
     ...plan,

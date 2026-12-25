@@ -1,6 +1,10 @@
 import {
+  fieldName,
   hasStandalone,
+  isContactFillField,
+  isOrganizationFillField,
   isRequirableSystemField,
+  type MissingRecordField,
   type MissingSystemField,
   normalizeEmail,
   phoneText,
@@ -8,14 +12,17 @@ import {
   type RolePermissions,
 } from '@alpi/shared'
 import { useQuery } from '@tanstack/react-query'
-import { type ReactNode, useState } from 'react'
+import { type ReactNode, useId, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { DEAL_AMOUNT_INPUT, DEAL_CURRENCIES } from '../../routes/deals/deals-api.ts'
-import { Button } from '../../ui/button.tsx'
-import { Combobox } from '../../ui/combobox.tsx'
+import {
+  NewDealParticipants,
+  type NewParticipant,
+} from '../../routes/deals/new-deal-participants.tsx'
 import { Field, Input, Select } from '../../ui/field.tsx'
 import { useSearchReady } from '../../use-settled.ts'
 import { DateInput, useDateProblem } from '../date-input/date-input.tsx'
+import { LabelSelect } from '../deal-labels/label-picker.tsx'
 import type { LineError } from '../deal-products/deal-products.tsx'
 import {
   NewDealProducts,
@@ -29,18 +36,20 @@ import { contactHint } from '../phone-field/contact-hint.tsx'
 import { PhoneField } from '../phone-field/phone-field.tsx'
 import { projectQueryKey } from '../project-switcher/current-project.tsx'
 import { useCustomFieldsApi } from './custom-fields-api.tsx'
-import type { FieldMember } from './field-editor.tsx'
+import { type FieldMember, useFieldLocale } from './field-editor.tsx'
 import { AlreadyFilledError } from './fill-attempt.ts'
+import { type Choice, OrganizationChoice, RecordChoice } from './record-choice.tsx'
+import { type RecordFill, useRecordFieldsForm } from './record-fields-form.tsx'
 
-// Обязательные системные поля сделки в форме заполнения (тикет crm-fields/11): сумма, дата закрытия,
-// организация, контакт, ответственный, товары, телефон и email контакта. Какие не заполнены и какие
-// из них человек вправе заполнить сам, говорит отказ API (`details.system`); значения уходят тем же
-// запросом, что и действие, в `fill` — всё или ничего. Телефон и email — основному контакту сделки; у
-// сделки его нет — форма сначала просит выбрать контакт, и если телефон у него уже есть, второго не
-// спрашивает. Остальные — строкой «заповнити не можна»: ни записей, ни значений там нет.
+// Обязательные поля в форме заполнения, кроме своих полей сделки (тикеты crm-fields/11 и 12): системные
+// поля, метки, участники, поля основного контакта и организации (record-fields-form.tsx). Какие не
+// заполнены и какие из них человек вправе заполнить сам, говорит отказ API (`details.system` и
+// `details.records`); значения уходят тем же запросом, что и действие, в `fill` — всё или ничего.
+// Контакта или организации у сделки нет — форма сначала просит выбрать запись и спрашивает только то,
+// чего у выбранной нет. Остальные — строкой «заповнити не можна»: ни записей, ни значений там нет.
 
 /** Значения системных полей в запросе действия (apps/api/src/deals/deals.ts, `fill`). */
-export interface DealFill {
+export interface DealFill extends RecordFill {
   amount?: number
   expectedCloseDate?: string
   organizationId?: string
@@ -49,17 +58,15 @@ export interface DealFill {
   products?: NewLineInput[]
   contactPhone?: string
   contactEmail?: string
+  labels?: string[]
+  participants?: { contactId: string; role: string | null }[]
 }
 
 /** Что форме нужно знать о сделке. */
 export interface FilledDeal {
   currency: string
   primaryContactId: string | null
-}
-
-interface Choice {
-  id: string
-  name: string
+  organizationId: string | null
 }
 
 interface ChosenContact extends Choice {
@@ -67,10 +74,42 @@ interface ChosenContact extends Choice {
   hasEmail: boolean
 }
 
+const NO_ERRORS: Readonly<Record<string, string>> = {}
+
 /** Названия системных полей на языке интерфейса. */
 export function useSystemFieldName(): (code: RequirableSystemField) => string {
   const { t } = useTranslation('custom-fields')
   return (code) => t(`system.${code}`)
+}
+
+const withSelf = (
+  members: readonly FieldMember[],
+  { userId, me }: { userId: string; me: string },
+): readonly FieldMember[] =>
+  members.some((member) => member.userId === userId)
+    ? members
+    : [{ userId, name: me, disabled: false }, ...members]
+
+/**
+ * Кого можно поставить ответственным: без права «передача сделок» сделку общей очереди берут только
+ * себе (deals.ts, resolveOwner). `me` — подпись себя, если в списке его нет.
+ */
+export function ownerChoices({
+  members,
+  permissions,
+  userId,
+  me,
+}: {
+  members: readonly FieldMember[]
+  permissions: RolePermissions | null
+  userId: string
+  me: string
+}): readonly FieldMember[] {
+  const canTransfer = permissions !== null && hasStandalone(permissions, 'transfer_deals')
+  return withSelf(
+    members.filter((member) => (canTransfer ? !member.disabled : member.userId === userId)),
+    { userId, me },
+  )
 }
 
 /**
@@ -85,64 +124,20 @@ export function useFillErrorText(): (error: unknown) => string | null {
     const details = (error as { details?: Record<string, unknown> | null } | null)?.details
     const path = typeof details?.path === 'string' ? details.path : ''
     const code = path.startsWith('fill.') ? path.split('.')[1] : undefined
+    if (code === 'contactCustom') return t('fill.invalidRecord.contact')
+    if (code === 'organizationCustom') return t('fill.invalidRecord.organization')
     return isRequirableSystemField(code) ? t('fill.invalid', { field: name(code) }) : null
   }
 }
 
-/** Выбор записи поиском; выбранная — названием с кнопкой «Прибрати». */
-function RecordChoice({
-  label,
-  chosen,
-  onChosen,
-  text,
-  onText,
-  options,
-  emptyText,
-  error,
-}: {
-  label: string
-  chosen: Choice | null
-  /** id выбранной записи; null — убрать выбор. */
-  onChosen: (id: string | null) => void
-  text: string
-  onText: (text: string) => void
-  options: readonly { id: string; label: string; hint?: ReactNode }[]
-  emptyText: string | undefined
-  error: string | undefined
-}) {
-  const { t } = useTranslation('custom-fields')
-  if (chosen) {
-    return (
-      <fieldset className="ui-field custom-fields__choice">
-        <legend className="ui-field__label">{label}</legend>
-        <span>{chosen.name}</span>
-        <Button variant="quiet" size="sm" onClick={() => onChosen(null)}>
-          {t('fill.clear')}
-        </Button>
-      </fieldset>
-    )
-  }
-  return (
-    <Combobox
-      label={label}
-      value={text}
-      onValueChange={onText}
-      options={[...options]}
-      onSelect={({ id }) => onChosen(id)}
-      placeholder={t('fill.search')}
-      {...(emptyText === undefined ? {} : { emptyText })}
-      {...(error === undefined ? {} : { error })}
-    />
-  )
-}
-
 /**
- * Поля ввода недостающих системных полей и сбор значений. `inputs` — разметка, `fillable` — есть ли что
+ * Поля ввода недостающих полей и сбор значений. `inputs` — разметка, `fillable` — есть ли что
  * заполнить; `collect` проверяет введённое и отдаёт `fill` или null (ошибки уже у полей).
  */
 export function useSystemFieldsForm({
   projectId,
   missing,
+  records,
   deal,
   permissions,
   members,
@@ -150,12 +145,16 @@ export function useSystemFieldsForm({
 }: {
   projectId: string
   missing: readonly MissingSystemField[]
+  /** Недостающие свои поля контакта и организации сделки. */
+  records: readonly MissingRecordField[]
   deal: FilledDeal
   permissions: RolePermissions | null
   members: readonly FieldMember[]
   userId: string
 }): { inputs: ReactNode; fillable: boolean; collect: () => DealFill | null } {
   const { t } = useTranslation('custom-fields')
+  const locale = useFieldLocale()
+  const labelsId = useId()
   const name = useSystemFieldName()
   const contactsApi = useContactsApi()
   const fieldsApi = useCustomFieldsApi()
@@ -169,7 +168,10 @@ export function useSystemFieldsForm({
   const [contact, setContact] = useState<ChosenContact | null>(null)
   const [contactText, setContactText] = useState('')
   const [organization, setOrganization] = useState<Choice | null>(null)
-  const [organizationText, setOrganizationText] = useState('')
+  const [labelIds, setLabelIds] = useState<string[]>([])
+  const [people, setPeople] = useState<NewParticipant[]>([])
+  const [personText, setPersonText] = useState('')
+  const [personNotChosen, setPersonNotChosen] = useState(false)
   const [lines, setLines] = useState<NewProductLine[]>([])
   const [productText, setProductText] = useState('')
   const [productNotChosen, setProductNotChosen] = useState(false)
@@ -180,10 +182,22 @@ export function useSystemFieldsForm({
   const currency = DEAL_CURRENCIES.find((known) => known === deal.currency) ?? DEAL_CURRENCIES[0]
 
   const codes = new Set(missing.filter((field) => field.fillable).map((field) => field.code))
-  // Контакт поменяют этой же формой — телефон и email нужны ему, а не прежнему.
+  const own = (entity: MissingRecordField['entity']) =>
+    records.filter((field) => field.fillable && field.entity === entity)
+  const contactOwn = own('contact')
+  const organizationOwn = own('organization')
+  const contactCodes = [...codes].filter(isContactFillField)
+  const organizationCodes = [...codes].filter(isOrganizationFillField)
+  // Контакт поменяют этой же формой — телефон, email и другие поля нужны ему, а не прежнему.
   const picksContact =
     codes.has('primaryContactId') ||
-    (deal.primaryContactId === null && (codes.has('contactPhone') || codes.has('contactEmail')))
+    (deal.primaryContactId === null &&
+      (codes.has('contactPhone') ||
+        codes.has('contactEmail') ||
+        contactCodes.length + contactOwn.length > 0))
+  const picksOrganization =
+    codes.has('organizationId') ||
+    (deal.organizationId === null && organizationCodes.length + organizationOwn.length > 0)
   const needsPhone =
     codes.has('contactPhone') && (picksContact ? contact !== null && !contact.hasPhone : true)
   const needsEmail =
@@ -198,18 +212,6 @@ export function useSystemFieldsForm({
     enabled: picksContact && contact === null && contactReady && contactQuery.length >= 2,
     retry: false,
   })
-  const organizationQuery = organizationText.trim()
-  const organizationReady = useSearchReady(organizationQuery)
-  const organizations = useQuery({
-    queryKey: projectQueryKey(projectId, 'organizations', 'search', organizationQuery),
-    queryFn: () => contactsApi.searchOrganizations(projectId, organizationQuery),
-    enabled:
-      codes.has('organizationId') &&
-      organization === null &&
-      organizationReady &&
-      organizationQuery.length >= 1,
-    retry: false,
-  })
   // Тот же ключ и тот же список, что у карточки сделки.
   const catalogue = useQuery({
     queryKey: projectQueryKey(projectId, 'products'),
@@ -218,14 +220,8 @@ export function useSystemFieldsForm({
     retry: false,
   })
 
-  // Без права «передача сделок» сделку общей очереди можно взять только себе (deals.ts, resolveOwner).
-  const canTransfer = permissions !== null && hasStandalone(permissions, 'transfer_deals')
-  const people = members.filter((member) =>
-    canTransfer ? !member.disabled : member.userId === userId,
-  )
-  const owners = people.some((member) => member.userId === userId)
-    ? people
-    : [{ userId, name: t('fill.me'), disabled: false }, ...people]
+  const self = { userId, me: t('fill.me') }
+  const owners = ownerChoices({ members, permissions, ...self })
 
   const forget = (code: RequirableSystemField) =>
     setErrors((current) => ({ ...current, [code]: undefined }))
@@ -233,6 +229,37 @@ export function useSystemFieldsForm({
     ? Number(amount.trim().replace(',', '.'))
     : null
   const label = (code: RequirableSystemField) => t('fill.label', { field: name(code) })
+  const deniedNames = [
+    ...denied.map((field) => name(field.code)),
+    ...records
+      .filter((field) => !field.fillable)
+      .map((field) => t(`fill.record.${field.entity}`, { field: fieldName(field, locale) })),
+  ]
+
+  // Владельца контакта и организации ставит каждый, кто вправе их менять.
+  const recordForm = {
+    projectId,
+    label,
+    owners: withSelf(
+      members.filter((member) => !member.disabled),
+      self,
+    ),
+    members,
+  }
+  const contactForm = useRecordFieldsForm({
+    ...recordForm,
+    entity: 'contact',
+    codes: contactCodes,
+    own: contactOwn,
+    picked: picksContact ? (contact?.id ?? null) : undefined,
+  })
+  const organizationForm = useRecordFieldsForm({
+    ...recordForm,
+    entity: 'organization',
+    codes: organizationCodes,
+    own: organizationOwn,
+    picked: picksOrganization ? (organization?.id ?? null) : undefined,
+  })
 
   function collect(): DealFill | null {
     const fill: DealFill = {}
@@ -246,7 +273,7 @@ export function useSystemFieldsForm({
       if (closeDate !== '' && problem === null) fill.expectedCloseDate = closeDate
       else wrong.expectedCloseDate = problem ?? t('fill.required')
     }
-    if (codes.has('organizationId')) {
+    if (picksOrganization) {
       if (organization) fill.organizationId = organization.id
       else wrong.organizationId = t('fill.choose')
     }
@@ -268,7 +295,22 @@ export function useSystemFieldsForm({
       if (ownerId !== '') fill.ownerId = ownerId
       else wrong.ownerId = t('fill.choose')
     }
+    if (codes.has('labels')) {
+      if (labelIds.length > 0) fill.labels = labelIds
+      else wrong.labels = t('fill.labels')
+    }
     let linesFit = true
+    if (codes.has('participants')) {
+      // Контакт набрали, а из списка не выбрали — как в окне «Нова угода»: молча не теряем.
+      const notChosen = personText.trim() !== ''
+      if (people.length === 0 && !notChosen) wrong.participants = t('fill.participants')
+      setPersonNotChosen(notChosen)
+      linesFit = !notChosen
+      fill.participants = people.map(({ contactId, role }) => ({
+        contactId,
+        role: role.trim() || null,
+      }))
+    }
     if (codes.has('products')) {
       const read: NewLineInput[] = []
       const bad: Record<number, LineError> = {}
@@ -282,13 +324,17 @@ export function useSystemFieldsForm({
       if (read.length === 0 && Object.keys(bad).length === 0 && !notChosen) {
         wrong.products = t('fill.products')
       }
-      linesFit = !notChosen && Object.keys(bad).length === 0
+      linesFit &&= !notChosen && Object.keys(bad).length === 0
       setLineErrors(bad)
       setProductNotChosen(notChosen)
       fill.products = read
     }
     setErrors(wrong)
-    return linesFit && Object.keys(wrong).length === 0 ? fill : null
+    // Обе записи — сразу: ошибки видны у всех полей, а не по очереди.
+    const ofContact = contactForm.collect()
+    const ofOrganization = organizationForm.collect()
+    if (!linesFit || Object.keys(wrong).length > 0 || !ofContact || !ofOrganization) return null
+    return { ...fill, ...ofContact, ...ofOrganization }
   }
 
   const inputs = (
@@ -317,23 +363,19 @@ export function useSystemFieldsForm({
           />
         </Field>
       )}
-      {codes.has('organizationId') && (
-        <RecordChoice
+      {picksOrganization && (
+        <OrganizationChoice
+          projectId={projectId}
           label={label('organizationId')}
           chosen={organization}
-          onChosen={(id) => {
-            const found = organizations.data?.find((item) => item.id === id)
-            setOrganization(found ? { id: found.id, name: found.name } : null)
-            setOrganizationText('')
+          onChosen={(next) => {
+            setOrganization(next)
             forget('organizationId')
           }}
-          text={organizationText}
-          onText={setOrganizationText}
-          options={(organizations.data ?? []).map((item) => ({ id: item.id, label: item.name }))}
-          emptyText={organizations.isSuccess ? t('fill.notFound') : undefined}
           error={errors.organizationId}
         />
       )}
+      {organizationForm.inputs}
       {picksContact && (
         <RecordChoice
           label={label('primaryContactId')}
@@ -351,6 +393,8 @@ export function useSystemFieldsForm({
                 : null,
             )
             setContactText('')
+            // Основной контакт участником не бывает.
+            setPeople((current) => current.filter((person) => person.contactId !== id))
             forget('primaryContactId')
           }}
           text={contactText}
@@ -390,6 +434,34 @@ export function useSystemFieldsForm({
           />
         </Field>
       )}
+      {contactForm.inputs}
+      {codes.has('participants') && (
+        <fieldset className="ui-field custom-fields__products">
+          <legend className="ui-field__label">{label('participants')}</legend>
+          <NewDealParticipants
+            api={contactsApi}
+            projectId={projectId}
+            people={people}
+            onPeople={(next) => {
+              setPeople(next)
+              forget('participants')
+            }}
+            errors={NO_ERRORS}
+            primaryContactId={contact?.id ?? deal.primaryContactId}
+            search={personText}
+            onSearch={(next) => {
+              setPersonText(next)
+              setPersonNotChosen(false)
+            }}
+            searchError={personNotChosen}
+          />
+          {errors.participants && (
+            <span className="ui-field__error" role="alert">
+              {errors.participants}
+            </span>
+          )}
+        </fieldset>
+      )}
       {codes.has('ownerId') && (
         <Field label={label('ownerId')} error={errors.ownerId}>
           <Select
@@ -407,6 +479,30 @@ export function useSystemFieldsForm({
             ))}
           </Select>
         </Field>
+      )}
+      {codes.has('labels') && (
+        <div className="ui-field">
+          <span id={labelsId} className="ui-field__label">
+            {label('labels')}
+          </span>
+          <LabelSelect
+            projectId={projectId}
+            permissions={permissions}
+            allowed
+            labelledBy={labelsId}
+            {...(errors.labels ? { describedBy: `${labelsId}-error`, invalid: true } : {})}
+            value={labelIds}
+            onChange={(next) => {
+              setLabelIds(next)
+              forget('labels')
+            }}
+          />
+          {errors.labels && (
+            <span id={`${labelsId}-error`} className="ui-field__error" role="alert">
+              {errors.labels}
+            </span>
+          )}
+        </div>
       )}
       {codes.has('products') && (
         <fieldset className="ui-field custom-fields__products">
@@ -445,12 +541,10 @@ export function useSystemFieldsForm({
           )}
         </fieldset>
       )}
-      {denied.length > 0 && (
-        <p className="ui-notice">
-          {t('fill.denied', { fields: denied.map((field) => name(field.code)).join(', ') })}
-        </p>
+      {deniedNames.length > 0 && (
+        <p className="ui-notice">{t('fill.denied', { fields: deniedNames.join(', ') })}</p>
       )}
     </>
   )
-  return { inputs, fillable: codes.size > 0, collect }
+  return { inputs, fillable: codes.size + contactOwn.length + organizationOwn.length > 0, collect }
 }

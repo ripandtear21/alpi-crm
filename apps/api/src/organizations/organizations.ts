@@ -1,5 +1,5 @@
 import type { Database, OrganizationTable } from '@alpi/db'
-import type { CustomFieldErrorCode, Page, RolePermissions } from '@alpi/shared'
+import { type CustomFieldErrorCode, can, type Page, type RolePermissions } from '@alpi/shared'
 import { OpenAPIHono } from '@hono/zod-openapi'
 import { type Kysely, type Selectable, sql } from 'kysely'
 import { requestAuthor } from '../api-keys/actor.ts'
@@ -263,6 +263,23 @@ async function updateOrganization(
   await recordChanges(ctx, { type: 'organization', id }, diffFields(before, after, LOGGED_FIELDS))
   await finishCustom(ctx, { type: 'organization', id }, custom.value, { history: true })
   return ok(after)
+}
+
+/**
+ * Поля организации `id` из формы обязательных полей сделки (тикет crm-fields/12, deals/deals.ts):
+ * `fields` — как в PATCH организации. Право «организации: изменять» проверяется здесь: маршрут сделки
+ * его не требует.
+ */
+export async function fillOrganizationFields(
+  ctx: OrganizationContext,
+  id: string,
+  fields: Record<string, unknown>,
+): Promise<Result<null>> {
+  if (!can(ctx.permissions, 'organizations', 'edit')) return refuse(403, 'PERMISSION_DENIED')
+  const input = parseInput(fields, false)
+  if (!input.ok) return input
+  const updated = await updateOrganization(ctx, id, input.value)
+  return updated.ok ? ok(null) : updated
 }
 
 /** В корзину. Зовут маршрут и движки отката (history/undo/records.ts). */

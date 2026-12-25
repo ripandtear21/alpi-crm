@@ -298,6 +298,11 @@ function useSummary() {
             .map((rule: { field?: unknown } | null) => rule?.field)
             .filter(isRequirableSystemField)
             .map(systemFieldName)
+          // Свои поля контакта и организации (тикет crm-fields/12) в журнале — без названий.
+          const own = after.requiredFields.filter(
+            (rule: { fieldId?: unknown } | null) => typeof rule?.fieldId === 'string',
+          ).length
+          if (own > 0) fields.push(t('summary.requiredOwnFields', { count: own }))
           changes.push(
             fields.length > 0
               ? t('summary.requiredFields', { fields: fields.join(', ') })
