@@ -83,6 +83,8 @@ afterAll(async () => {
 async function cli(args: string[], fake = fakeLoadPipedrive()) {
   const lines: string[] = []
   const errors: string[] = []
+  /** Весь вывод в том порядке, в каком он идёт на экран. */
+  const screen: string[] = []
   const exit = await runPipedriveSyncCli(args, {
     env: {
       PIPEDRIVE_API_TOKEN: LOAD_TOKEN,
@@ -91,12 +93,15 @@ async function cli(args: string[], fake = fakeLoadPipedrive()) {
       PIPEDRIVE_SYNC_ARCHIVE_DIR: archive,
     },
     cwd: archive,
-    out: { log: (m) => lines.push(m), error: (m) => errors.push(m) },
+    out: {
+      log: (m) => screen.push(m) && lines.push(m),
+      error: (m) => screen.push(m) && errors.push(m),
+    },
     fetch: fake.fetch,
     now: () => NOW,
     sleep: async () => {},
   })
-  return { exit, lines, errors, fake, output: [...lines, ...errors].join('\n') }
+  return { exit, lines, errors, screen, fake, output: [...lines, ...errors].join('\n') }
 }
 
 const load = (args: string[] = [], fake = fakeLoadPipedrive()) =>
@@ -491,8 +496,13 @@ describe('pipedrive-sync load', () => {
       expect.stringMatching(/^Не записано, deals: PENDING_LINK — 1 \(id 1052\)\. /),
     ])
     expect(run.exit).toBe(1)
-    // Остальное записано: статистика нужна и такой загрузке.
-    expect(run.output).toContain('Статистика базы собрана')
+    // Остальное записано: статистика нужна и такой загрузке. Она — после отчёта, итога и потерь.
+    const at = (text: string) => run.screen.findIndex((line) => line.includes(text))
+    expect(at('Итог: ')).toBeGreaterThan(-1)
+    expect(at('Сделки: Pipedrive')).toBeGreaterThan(at('Итог: '))
+    expect(at('Не записано, deals')).toBeGreaterThan(at('Сделки: Pipedrive'))
+    expect(at('Собираю статистику базы')).toBeGreaterThan(at('Не записано, deals'))
+    expect(run.screen.at(-1)).toMatch(/^Статистика базы собрана за /)
     const byId = run.fake.requests.filter((r) => /^\/api\/v2\/persons\/\d+$/.test(r.path))
     // 996 и 999 живы в CRM, а в списке их нет: загрузка проверяет их по id (тикет 39).
     const unlisted = ['/api/v2/persons/996', '/api/v2/persons/999']
@@ -625,10 +635,10 @@ describe('pipedrive-sync load', () => {
   })
 })
 
-describe('статистика базы не собралась', () => {
-  it('код выхода и итог load прежние, причина — в выводе', async () => {
+describe('статистика базы собралась не вся', () => {
+  it('код выхода и итог load прежние, в выводе — таблица и код ошибки без её текста', async () => {
     const healthy = await load()
-    expect(healthy.output).toContain('Статистика базы собрана')
+    expect(healthy.output).toContain('Статистика базы собрана за ')
     // ANALYZE считает выражение индекса и падает вместе с его функцией.
     const brokenKey = (body: string) =>
       sql`create or replace function broken_key(int) returns int immutable language plpgsql
@@ -639,7 +649,8 @@ describe('статистика базы не собралась', () => {
     await brokenKey("raise exception 'вигадана помилка'")
     const run = await load()
     await sql`drop table broken`.execute(owner)
-    expect(run.output).toContain('Статистика базы не собрана: вигадана помилка')
+    expect(run.output).toContain('Не собрана: broken (ошибка базы P0001). ')
+    expect(run.output).not.toContain('вигадана помилка')
     expect(run.exit).toBe(healthy.exit)
     expect(run.errors).toEqual(healthy.errors)
     expect(run.output).toContain('Сделки: Pipedrive 50')

@@ -2,7 +2,8 @@
 // `pnpm --filter @alpi/db migrate`.
 // Если задана DATABASE_URL (подключение API), после миграций создаёт или обновляет роль входа
 // приложения из неё — член alpi_app без SUPERUSER и BYPASSRLS — и проверяет её.
-// Применились новые миграции — в конце собирает статистику базы.
+// Применились новые миграции — сразу после них собирает статистику базы: если роль не создастся,
+// следующий запуск новых миграций уже не увидит.
 import { analyzeDatabase } from '../analyze.ts'
 import { assertRestrictedRole, ensureAppLoginRole } from '../app-role.ts'
 import { createDb } from '../index.ts'
@@ -23,6 +24,8 @@ try {
   }
   if (results.length === 0) {
     console.log('Новых миграций нет')
+  } else {
+    await analyzeDatabase(db, console.log)
   }
   if (appUrl) {
     const url = new URL(appUrl)
@@ -36,7 +39,6 @@ try {
     }
     console.log(`Роль приложения «${user}» готова`)
   }
-  if (results.length > 0) await analyzeDatabase(db, console.log)
 } finally {
   await db.destroy()
 }

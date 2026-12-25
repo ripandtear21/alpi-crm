@@ -137,7 +137,10 @@ async function start(): Promise<void> {
   const serviceDb = createDb(urls.service)
   try {
     const applied = await migrateToLatest(serviceDb)
-    if (applied.length > 0) say(`Применено миграций: ${applied.length}`)
+    if (applied.length > 0) {
+      say(`Применено миграций: ${applied.length}`)
+      await analyzeDatabase(serviceDb, say)
+    }
     await ensureAppLoginRole(serviceDb, { user: urls.appUser, password: secrets.appPassword })
     const appDb = createDb(urls.app)
     try {
@@ -146,7 +149,6 @@ async function start(): Promise<void> {
       await appDb.destroy()
     }
     await ensureStandProjects(serviceDb)
-    if (applied.length > 0) await analyzeDatabase(serviceDb, say)
   } catch (error) {
     log.write(`${inspect(error)}\n`)
     throw new Error('база не подготовлена', { cause: error })

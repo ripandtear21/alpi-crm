@@ -461,14 +461,15 @@ async function runLoadCommand(
     let file = ''
     // --dry-run: та же запись одной транзакцией, которая откатывается (withDryRun).
     const result = await withLoadLock(serviceDb, () => (dryRun ? withDryRun(db, load) : load(db)))
-    // Последние записи загрузки в статистику базы ещё не попали (тикет crm-build/44).
-    if (!dryRun) await analyzeDatabase(serviceDb, (message) => out.log(redact(message)))
     out.log(`Итог: ${redact(file)}`)
     if (dryRun) out.log('Проверка --dry-run: всё записанное откатилось, зеркало не включалось')
     for (const line of loadSummary(result)) out.log(`  ${redact(line)}`)
     const failures = loadFailures(result)
     const reviews = loadReviews(result)
     for (const line of [...failures, ...reviews]) out.error(line)
+    // Последние записи загрузки в статистику базы ещё не попали (тикет crm-build/44). После итога:
+    // прерванный сбор его не отнимет.
+    if (!dryRun) await analyzeDatabase(serviceDb, (message) => out.log(redact(message)))
     return failures.length > 0 ? 1 : reviews.length > 0 ? LOAD_REVIEW : 0
   } catch (error) {
     out.error(`Загрузка остановлена: ${redact(describeError(error))}`)

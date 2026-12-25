@@ -1039,7 +1039,10 @@ async function fillParticipants(
 
 // ─── Досвязывание ────────────────────────────────────────────────────────────────────────────
 
-/** Открытые PENDING_LINK проектов загрузки и аккаунта: сущность проблемы → id Pipedrive. */
+/**
+ * Открытые PENDING_LINK проектов загрузки и аккаунта: сущность проблемы → id Pipedrive, внутри
+ * проекта — по возрастанию: в этом порядке недостающее дочитывается.
+ */
 async function openPendingLinks(
   db: Kysely<Database>,
   projects: ReadonlySet<string>,
@@ -1059,6 +1062,8 @@ async function openPendingLinks(
         .select(['entity', 'pipedrive_id'])
         .where('code', '=', PENDING_LINK)
         .where('resolved_at', 'is', null)
+        .orderBy(sql`length(pipedrive_id)`)
+        .orderBy('pipedrive_id')
         .execute(),
     )
     for (const r of rows) put(r.entity, r.pipedrive_id)
@@ -1066,6 +1071,7 @@ async function openPendingLinks(
   const { rows } = await sql<{ entity: string; pipedrive_id: string }>`
     select entity, pipedrive_id from pipedrive_account_issues()
     where code = ${PENDING_LINK} and resolved_at is null
+    order by length(pipedrive_id), pipedrive_id
   `.execute(db)
   for (const r of rows) put(r.entity, r.pipedrive_id)
   return found

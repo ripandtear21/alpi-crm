@@ -320,8 +320,9 @@ async function reconcileFiles(
 }
 
 /**
- * Проект → id Pipedrive записей `entity` с живой копией в нём. Только номера, одним значением: повторная
- * загрузка сверяет так 220 тысяч сделок в пределе кучи LOAD_HEAP_MB (cli/load-heap.ts).
+ * Проект → id Pipedrive записей `entity` с живой копией в нём, по возрастанию: в этом порядке
+ * пропавшие читаются по id. Только номера, одним значением: повторная загрузка сверяет так 220 тысяч
+ * сделок в пределе кучи LOAD_HEAP_MB (cli/load-heap.ts).
  */
 async function liveIds(
   db: Kysely<Database>,
@@ -331,7 +332,7 @@ async function liveIds(
   for (const projectId of await projectIds(db)) {
     const { rows } = await withProject(db, projectId, (trx) =>
       sql<{ ids: number[] | null }>`
-        select json_agg(l.external_id::bigint) as ids
+        select json_agg(l.external_id::bigint order by l.external_id::bigint) as ids
         from external_link l join ${sql.table(entity)} t on t.id::text = l.entity_id
         where l.entity_type = ${entity} and l.source = ${PIPEDRIVE_SOURCE}
           and l.external_id ~ '^[0-9]{1,15}$' and t.deleted_at is null
@@ -1119,7 +1120,10 @@ async function dealIssueIds(db: Kysely<Database>, own: ReadonlySet<number>): Pro
   return new Set([...own, ...lines, ...participants])
 }
 
-/** id Pipedrive записей сущности с открытой проблемой — в любом проекте и без проекта. */
+/**
+ * id Pipedrive записей сущности с открытой проблемой — в любом проекте и без проекта; внутри проекта —
+ * по возрастанию: в этом порядке сделки читаются по id.
+ */
 async function openIssueIds(db: Kysely<Database>, def: EntityDef): Promise<Set<number>> {
   const ids = new Set<number>()
   if (def.issueEntity === null) return ids
@@ -1135,6 +1139,8 @@ async function openIssueIds(db: Kysely<Database>, def: EntityDef): Promise<Set<n
         .select('pipedrive_id')
         .where('entity', '=', entity)
         .where('resolved_at', 'is', null)
+        .orderBy(sql`length(pipedrive_id)`)
+        .orderBy('pipedrive_id')
         .execute(),
     )
     for (const r of rows) put(r.pipedrive_id)
@@ -1142,6 +1148,7 @@ async function openIssueIds(db: Kysely<Database>, def: EntityDef): Promise<Set<n
   const { rows } = await sql<{ pipedrive_id: string }>`
     select pipedrive_id from pipedrive_account_issues()
     where entity = ${entity} and resolved_at is null
+    order by length(pipedrive_id), pipedrive_id
   `.execute(db)
   for (const r of rows) put(r.pipedrive_id)
   return ids
