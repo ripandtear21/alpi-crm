@@ -412,6 +412,8 @@ describe('утреннее напоминание о задачах без вр�
       const user = await member()
       await setZone(user, 'Asia/Tokyo')
       const [first, second] = [await task(user, '2027-06-10'), await task(user, '2027-06-11')]
+      // Вчерашняя: в Нью-Йорке её день ещё идёт, но день назад не возвращается.
+      await task(user, '2027-06-09')
       await run('2027-06-10T00:00:00Z') // Токио — 09:00 десятого
       expect(await mornings(user)).toEqual(each('2027-06-10', [first]))
       await setZone(user, 'America/New_York')

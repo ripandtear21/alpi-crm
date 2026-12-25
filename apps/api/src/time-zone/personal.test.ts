@@ -448,35 +448,68 @@ describe('день смотрящего', () => {
         expected_close_date: '2026-12-04',
         custom: JSON.stringify({ zday: '2026-12-04' }),
       })
+      // День продажи, проигрыша и добавления товара — число 3 грудня по проекту; в Нью-Йорке в этот
+      // момент ещё 2-е, 19:30.
+      const moment = new Date('2026-12-03T00:30:00Z')
+      const before = new Date('2026-12-01T10:00:00Z')
       const won = await insertDeal('виграна', contact, {
         status: 'won',
-        // День продажи — число 3 грудня по проекту.
-        won_at: new Date('2026-12-03T10:00:00Z'),
-        created_at: new Date('2026-12-01T10:00:00Z'),
+        won_at: moment,
+        created_at: before,
       })
+      const lost = await insertDeal('програна', contact, {
+        status: 'lost',
+        lost_at: moment,
+        created_at: before,
+      })
+      const product = (
+        await h.owner
+          .insertInto('product')
+          .values({ project_id: project, name: 'Вигаданий товар' })
+          .returning('id')
+          .executeTakeFirstOrThrow()
+      ).id
+      await h.owner
+        .insertInto('deal_product')
+        .values({
+          project_id: project,
+          deal_id: late,
+          product_id: product,
+          quantity: 1,
+          unit_price: 100,
+          created_at: moment,
+        })
+        .execute()
+      const projectDays = { wonAt: won, lostAt: lost, 'product.createdAt': late }
       const found = async (condition: object) => {
         const filter = q({ and: [condition] })
         const { data } = await get(`/v1/deals?pipeline=${pipeline}&status=any&filter=${filter}`)
-        return data.map((row) => row.id).filter((id) => [late, early, won].includes(id))
+        return data.map((row) => row.id).filter((id) => [late, early, won, lost].includes(id))
       }
       const today = (field: string) => found({ field, op: 'eq', value: { relative: 'today' } })
       try {
         expect(await today('createdAt')).toEqual([late])
         expect(await today('expectedCloseDate')).toEqual([early])
         expect(await today('custom.zday')).toEqual([early])
-        expect(await today('wonAt')).toEqual([])
+        for (const field of Object.keys(projectDays)) expect(await today(field), field).toEqual([])
         await zone(NEW_YORK)
         expect(sorted(await today('createdAt'))).toEqual(sorted([late, early]))
         expect(await today('expectedCloseDate')).toEqual([late])
         expect(await today('custom.zday')).toEqual([late])
-        expect(await today('wonAt')).toEqual([won])
+        for (const [field, id] of Object.entries(projectDays)) {
+          expect(await today(field), field).toEqual([id])
+        }
         for (const timeZone of [null, NEW_YORK, TOKYO]) {
           await zone(timeZone)
           expect(await found({ field: 'createdAt', op: 'eq', value: DAY_4 })).toEqual([late])
-          expect(await found({ field: 'wonAt', op: 'eq', value: DAY_3 })).toEqual([won])
+          for (const [field, id] of Object.entries(projectDays)) {
+            expect(await found({ field, op: 'eq', value: DAY_3 }), field).toEqual([id])
+          }
         }
       } finally {
-        await h.owner.deleteFrom('deal').where('id', 'in', [late, early, won]).execute()
+        await h.owner.deleteFrom('deal_product').where('product_id', '=', product).execute()
+        await h.owner.deleteFrom('product').where('id', '=', product).execute()
+        await h.owner.deleteFrom('deal').where('id', 'in', [late, early, won, lost]).execute()
         await h.owner.deleteFrom('contact').where('id', '=', contact).execute()
       }
     })
@@ -702,10 +735,38 @@ describe('день смотрящего', () => {
         for (const path of open) answers.push(await get<unknown>(path, key))
         return answers
       }
+      // Те же строки, метки и числа, что у человека без настройки, а не только неизменные.
+      const view = (answer: unknown) => {
+        const { data, count } = answer as { data?: Row[]; count?: number }
+        return data?.map((row) => [row.id, row.overdue, row.nextTask?.state]) ?? count
+      }
+      // Созданы 3 грудня в 22:00 по Киеву: «сьогодні» — только для Нью-Йорка.
+      const at22 = new Date('2026-12-03T20:00:00Z')
+      const contact = await insertContact('Ірина', at22)
+      const organization = (
+        await h.owner
+          .insertInto('organization')
+          .values({ project_id: project, name: 'Вчорашня', created_at: at22 })
+          .returning('id')
+          .executeTakeFirstOrThrow()
+      ).id
       const before = await read()
       await zone(NEW_YORK, admin)
       try {
         expect(await read()).toEqual(before)
+        for (const [index, path] of open.entries()) {
+          if (saved.includes(path)) continue
+          expect(view(before[index]), path).toEqual(view(await get<unknown>(path, plain)))
+        }
+        const created = async (who: Pick<SignedInUser, 'api'> | KeyClient, path: string) =>
+          (await get(path, who)).data.map((row) => row.id)
+        for (const [index, id] of [contact, organization].entries()) {
+          const [type, own] = [index === 0 ? 'contacts' : 'organizations', saved[index] ?? '']
+          const list = PATHS().find((path) => path.startsWith(`/v1/${type}/list`)) ?? ''
+          expect(sorted(await created(key, own)), type).toEqual(sorted(await created(plain, list)))
+          expect(await created(key, own), type).not.toContain(id)
+          expect(await created(admin, list), type).toContain(id)
+        }
         const [, today] = before as Page[]
         expect(sorted(names(today?.data ?? []))).toEqual(sorted(EXPECTED[KYIV]?.today ?? []))
         // У самого человека в это время — его день.
@@ -713,6 +774,8 @@ describe('день смотрящего', () => {
         expect(sorted(names(mine.data))).toEqual(sorted(EXPECTED[NEW_YORK]?.today ?? []))
       } finally {
         await zone(null, admin)
+        await h.owner.deleteFrom('contact').where('id', '=', contact).execute()
+        await h.owner.deleteFrom('organization').where('id', '=', organization).execute()
       }
     })
   })
