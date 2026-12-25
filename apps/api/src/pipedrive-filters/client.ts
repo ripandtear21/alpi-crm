@@ -20,6 +20,8 @@
 // `403` после `429` — блокировка Cloudflare: клиент останавливается до следующего запуска.
 // Расход считается по весу запроса (`requestWeight`), предел — опция `maxTokens`.
 
+import { parseJsonWithoutNul } from '@alpi/shared'
+
 export const PIPEDRIVE_ORIGIN = 'https://api.pipedrive.com'
 export const PIPEDRIVE_API_URL = `${PIPEDRIVE_ORIGIN}/v1`
 
@@ -493,7 +495,9 @@ export function createPipedriveClient(options: PipedriveClientOptions): Pipedriv
     const what = `GET ${path}`
     let body: unknown
     try {
-      body = await res.json()
+      // Символ с кодом 0 база не хранит, и запись с ним не попала бы в CRM: он убирается здесь,
+      // одним местом для загрузки, опроса, сверки, истории, файлов и фильтров (тикет crm-build/43).
+      body = parseJsonWithoutNul(await res.text())
     } catch {
       throw new PipedriveBrokenAnswer(`Pipedrive прислал не JSON: ${what}`)
     }

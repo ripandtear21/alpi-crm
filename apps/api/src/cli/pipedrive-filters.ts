@@ -21,6 +21,7 @@ import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { assertRestrictedRole, createDb, type Database } from '@alpi/db'
+import { parseJsonWithoutNul } from '@alpi/shared'
 import type { Kysely } from 'kysely'
 import { createPipedriveClient } from '../pipedrive-filters/client.ts'
 import {
@@ -180,10 +181,13 @@ export function reportBase(exportFile: string, projectCode: string): string {
   return join(dirname(exportFile), `${stem}.import-${projectCode}`)
 }
 
-/** JSON файла выгрузки: текст ошибки JSON.parse цитирует кусок файла — а там email и имена. */
+/**
+ * JSON файла выгрузки, без символа с кодом 0. Текст ошибки JSON.parse цитирует кусок файла — а там
+ * email и имена.
+ */
 function parseJson(text: string): unknown {
   try {
-    return JSON.parse(text)
+    return parseJsonWithoutNul(text)
   } catch {
     throw new Error('файл выгрузки — не JSON')
   }

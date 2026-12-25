@@ -1,10 +1,11 @@
 import { randomUUID } from 'node:crypto'
-import type { AddressInfo } from 'node:net'
+import { type AddressInfo, connect } from 'node:net'
 import { fullPermissions } from '@alpi/shared'
 import { serve } from '@hono/node-server'
 import { Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { readFileName } from '../files/files.ts'
 import {
   type ApiHarness,
   type Method,
@@ -131,6 +132,45 @@ describe('rejectNul', () => {
     } finally {
       await new Promise((done) => server.close(done))
     }
+  })
+
+  it('заголовок с сырым байтом 0 сервер Node отклоняет сам: 400, до приложения не доходит', async () => {
+    let asked = 0
+    const count = new Hono().all('*', (c) => {
+      asked += 1
+      return c.text('ok')
+    })
+    const server = serve({ fetch: count.fetch, port: 0, hostname: '127.0.0.1' })
+    try {
+      await new Promise<void>((done) => {
+        if (server.listening) done()
+        else server.once('listening', () => done())
+      })
+      const { port } = server.address() as AddressInfo
+      const send = (value: string) =>
+        new Promise<string>((done, failed) => {
+          let answer = ''
+          const lines = ['GET /x HTTP/1.1', 'Host: x', `X-Note: ${value}`, 'Connection: close']
+          const socket = connect(port, '127.0.0.1', () => {
+            socket.write(`${lines.join('\r\n')}\r\n\r\n`)
+          })
+          socket.on('data', (chunk) => {
+            answer += chunk
+          })
+          socket.on('close', () => done(answer.split('\r\n')[0] ?? ''))
+          socket.on('error', failed)
+        })
+      expect(await send('a')).toBe('HTTP/1.1 200 OK')
+      expect(await send(`a${NUL}`)).toBe('HTTP/1.1 400 Bad Request')
+      expect(asked).toBe(1)
+    } finally {
+      await new Promise((done) => server.close(done))
+    }
+  })
+
+  it('имя загружаемого файла: символ 0 убирается, остальное имя остаётся', () => {
+    expect(readFileName(`зв${NUL}іт.txt`)).toBe('звіт.txt')
+    expect(readFileName(NUL)).toBeUndefined()
   })
 
   it('загрузка файла: байты 0 в содержимом и %00 в имени не проверяются', async () => {
@@ -295,6 +335,25 @@ describe('символ с кодом 0 в маршрутах', () => {
       return (await key.api(method, path, { body })).status
     }
     expect([await send(`text${NUL}`), await send('text')]).toEqual([400, 200])
+  })
+
+  it('%00 в заголовках — просто текст: cookie сессии — 401, ключ повтора принят', async () => {
+    const guest = h.browser()
+    for (const name of ['better-auth.session_token', '__Secure-better-auth.session_token']) {
+      const headers = { cookie: `${name}=a%00.b%00` }
+      expect((await guest.api('GET', '/v1/deals', { project, headers })).status, name).toBe(401)
+    }
+    const res = await admin.api('POST', '/v1/contacts', {
+      project,
+      body: { firstName: 'Ірина' },
+      headers: { 'idempotency-key': `k%00-${randomUUID()}` },
+    })
+    expect(res.status).toBe(201)
+  })
+
+  it('загрузка файла: %00 вместо id записи — 404', async () => {
+    const path = '/v1/deals/%00/files?name=a.txt'
+    expect((await admin.api('POST', path, { project, body: 'x' })).status).toBe(404)
   })
 
   it('код своего поля с символом 0 — 400 с путём custom', async () => {

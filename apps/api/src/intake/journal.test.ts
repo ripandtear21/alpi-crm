@@ -166,6 +166,15 @@ describe('журнал входящих', () => {
       ])
     })
 
+    it('сырой байт 0 в теле — не JSON: 400, а в журнале тело с U+FFFD на его месте', async () => {
+      const own = await createSource()
+      const body = (mark: string) => `{"event_id":"${mark}","phone":"+380500000000"}`
+      expect((await register(body('a\u0000b'), own.key)).status).toBe(400)
+      expect((await journalOf(own.source.id)).map((row) => [row.outcome, row.body])).toEqual([
+        ['error', body('a\ufffdb')],
+      ])
+    })
+
     it('event_id не строкой и с NUL: у строки журнала и регистрации один event_id, проведение строки заново — повтор с теми же id', async () => {
       const own = await createSource()
       const padded = `${eventId()}${'x'.repeat(220)}`.slice(0, 250)

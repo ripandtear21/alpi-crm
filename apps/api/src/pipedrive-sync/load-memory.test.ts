@@ -6,7 +6,7 @@ import { createPipedriveClient } from '../pipedrive-filters/client.ts'
 import { DEAL_PRODUCTS_BATCH } from './deal-products.ts'
 import { LONG_LISTS } from './entities.ts'
 import { failedRecords } from './load.ts'
-import { load, loadBench, NOW, openBase } from './testing/load-bench.ts'
+import { load, loadBench, NOW, openBase, reject } from './testing/load-bench.ts'
 import { VOLUME_TOKEN, type Volume, volumeFake } from './testing/volume-fake.ts'
 
 // Память первичной загрузки (тикет crm-pipedrive-sync/31): сколько записей длинных списков загрузка
@@ -93,6 +93,7 @@ async function mostHeld(times: number) {
   held.refs = []
   held.most = new Map()
   const base = await openBase(`memory_${times}`, () => {})
+  await reject(base, 'contact', 3)
   const result = await load(base, {
     secret: VOLUME_TOKEN,
     placeStep: PART,
@@ -105,7 +106,7 @@ async function mostHeld(times: number) {
   })
   if (!result) throw new Error('загрузка не закончилась')
   // Выгрузка с изъянами: ошибки и дочитанные записи есть, досвязывание шло.
-  expect(failedRecords(result).map((f) => f.code)).toContain('22021')
+  expect(failedRecords(result)).toContainEqual({ entity: 'contact', id: 3, code: '23514' })
   expect(result.relink.fetched).toBeGreaterThan(times)
   expect(result.archived.find((a) => a.list === 'activities')?.count).toBe(60 * times)
   return held.most
