@@ -21,9 +21,9 @@ import { accessOf } from '../settings/fake-access.ts'
 import { type FakeMembersApi, fakeMembersApi } from '../settings/fake-members-api.ts'
 
 // Страница «Особисті налаштування» (тикет crm-pipedrive-look/06; spec.md, «Профиль и личные
-// настройки»): имя (меняют администратор и владелец системы, тикет crm-build/37) и email, язык, формат дат и чисел, формат времени, тема,
-// ссылки на смену пароля и 2FA. Изменение уходит `PUT /api/me/preferences` сразу и меняет экран
-// без перезагрузки.
+// настройки»): имя (меняют администратор и владелец системы, тикет crm-build/37) и
+// email, язык, формат дат и чисел, формат времени, тема, ссылки на смену пароля и 2FA. Изменение
+// уходит `PUT /api/me/preferences` сразу и меняет экран без перезагрузки.
 
 const quietNotifications: NotificationsApi = {
   list: async () => ({ data: [], next_cursor: null }),
