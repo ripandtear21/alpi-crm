@@ -1,4 +1,4 @@
-import { can, NOTE_PREVIEW_LENGTH, type Page, textStart } from '@alpi/shared'
+import { can, NOTE_PREVIEW_LENGTH, type Page, relativeDayRange, textStart } from '@alpi/shared'
 import { type RawBuilder, sql } from 'kysely'
 import { type Ctx, ok, refuse } from '../contacts/http.ts'
 import { contactScopePredicate } from '../contacts/scope.ts'
@@ -13,6 +13,20 @@ import {
 import { type TaskListFilter, taskFilterWhere } from '../filters/tasks.ts'
 import { recordTitles, titleKey } from '../history/titles.ts'
 import { listedOwner } from '../members/active-member.ts'
+import { addDays } from '../rates/dates.ts'
+import {
+  cursorZone,
+  dateSql,
+  hasOwnZone,
+  ownDay,
+  pageZones,
+  requestZones,
+  type TimeZones,
+  timestampSql,
+  viewerDayStart,
+  viewerMidnightSql,
+  viewerToday,
+} from '../time-zone/zones.ts'
 import type { DONE_FILTERS, OWNERS_MODES, TASK_INCLUDES, TASK_PERIODS } from './openapi.ts'
 import { taskOwnerAllowed, taskReadPredicate } from './scope.ts'
 import {
@@ -37,11 +51,13 @@ import {
 //   периоды `from`–`to` и `period` она не попадает и просрочена не бывает; `period=undated` —
 //   только такие задачи.
 // - Период `from`–`to` — пересечение: задача на несколько дней попадает в каждый день периода.
-// - «Просрочена» — по времени проекта (`project.timezone`): открытая задача, чей конец прошёл;
-//   конец — дата конца и время конца (нет — время начала); задача без времени просрочена со
-//   следующего дня после даты конца.
-// - Быстрые периоды `period` (экран «Задачі», тикет crm-tasks/09) — дни по времени проекта,
-//   неделя — с понедельника; задача попадает, если её период пересекается с ними, как `from`–`to`.
+// - «Просрочена» — открытая задача, чей конец прошёл; конец — дата конца и время конца (нет — время
+//   начала); задача без времени просрочена со следующего дня после даты конца.
+// - Быстрые периоды `period` (экран «Задачі», тикет crm-tasks/09) — неделя с понедельника; задача
+//   попадает, если её период пересекается с ними, как `from`–`to`.
+// - Дни — смотрящего (тикет crm-build/34, time-zone/zones.ts): `from`, `to`, `period`, просрочка и
+//   порядок считаются по его поясу; без личного пояса и у ключа API — по поясу проекта, прежними
+//   условиями. Дата и время в ответе — часы проекта. Задача на день у всех стоит в свой день.
 // - «Сейчас» для просрочки и периодов — часы процесса API, а не now() базы: так их подменяет
 //   тест (как метка следующей задачи, deals/next-task.ts).
 // - Фильтр `filter=` / `filter_id` (тикет crm-filters/17, filters/tasks.ts) — ещё одно условие
@@ -113,7 +129,7 @@ export interface TaskListItem extends TaskView {
   contactPhone: string | null
   /** Основной email того же человека, что у `contactPhone`; null — у него email нет. */
   contactEmail: string | null
-  /** Просрочена: открыта и её конец прошёл по времени проекта — как условие `overdue=true`. */
+  /** Просрочена: открыта и её конец прошёл у того, кто смотрит, — как условие `overdue=true`. */
   overdue: boolean
   /** Названия связей — только с `include=names`. */
   names?: TaskLinkNames
@@ -134,12 +150,19 @@ const SORT = 'start:asc'
 
 /** Начало задачи — время без пояса, как в курсоре; без даты — `infinity`: после всех дат. */
 const START = sql`task.start_date + coalesce(task.start_time, time '00:00')`
-const START_KEY: SortKey = {
-  order: sql`coalesce(${START}, timestamp 'infinity')`,
+const startKey = (start: RawBuilder<unknown>): SortKey => ({
+  order: sql`coalesce(${start}, timestamp 'infinity')`,
   // to_char пустого значения — null: бесконечность подставляется отдельно, без форматирования.
-  text: sql<string>`coalesce(to_char(${START}, 'YYYY-MM-DD"T"HH24:MI:SS.US'), 'infinity')`,
+  text: sql<string>`coalesce(to_char(${start}, 'YYYY-MM-DD"T"HH24:MI:SS.US'), 'infinity')`,
   cast: 'timestamp',
-}
+})
+const START_KEY = startKey(START)
+
+/** То же начало, где день — смотрящего: задача на день стоит в его полночь (часами проекта). */
+const ownStartKey = (zones: TimeZones): SortKey =>
+  startKey(sql`(case when task.start_time is null
+    then ${viewerMidnightSql(sql.ref('task.start_date'), zones)}
+    else task.start_date + task.start_time end)`)
 
 /** Существующий день YYYY-MM-DD (схема проверяет только вид); года 0000 у PostgreSQL нет. */
 export function realDate(value: string): boolean {
@@ -153,11 +176,13 @@ const invalid = (path: string) => refuse(400, 'INVALID_TASK', { path })
 /**
  * Просрочена: открыта и её конец прошёл по «сейчас» проекта `now`; конец — дата конца и время
  * конца (нет — время начала), задача без времени просрочена со следующего дня после даты конца.
- * Задача без даты не просрочена никогда: ответ — false, а не null, иначе `not` её потерял бы.
+ * `today` — сегодня того, кто смотрит. Задача без даты не просрочена никогда: ответ — false, а не
+ * null, иначе `not` её потерял бы.
  */
-const overdueAt = (now: RawBuilder<unknown>) => sql<boolean>`(task.done_at is null
+const overdueAt = (now: RawBuilder<unknown>, today: RawBuilder<unknown>) =>
+  sql<boolean>`(task.done_at is null
     and task.end_date is not null and case
-      when coalesce(task.end_time, task.start_time) is null then task.end_date < (${now})::date
+      when coalesce(task.end_time, task.start_time) is null then task.end_date < ${today}
       else task.end_date + coalesce(task.end_time, task.start_time) < ${now}
     end)`
 
@@ -214,9 +239,51 @@ export async function withLinkNames(c: Ctx, page: TaskListPage): Promise<TaskLis
   }
 }
 
+/**
+ * Задачи, чей период пересекает дни смотрящего `from`–`to`. Первое условие — по столбцу даты без
+ * функций, с запасом на разницу поясов: по нему база берёт индекс. Второе — точное: задача на день —
+ * по дате, задача со временем — по границе его дня в часах проекта.
+ */
+function ownDays({ from, to }: { from?: string; to?: string }, zones: TimeZones) {
+  const conditions: RawBuilder<boolean>[] = []
+  if (from !== undefined) {
+    const at = viewerDayStart(from, zones)
+    const day = at < from ? at.slice(0, 10) : from
+    conditions.push(sql<boolean>`(task.end_date >= ${dateSql(day)} and case
+      when task.start_time is null then task.end_date >= ${dateSql(from)}
+      else task.end_date + coalesce(task.end_time, task.start_time) >= ${timestampSql(at)} end)`)
+  }
+  if (to !== undefined) {
+    // День после последнего, который знает база, не записать: край — он сам.
+    const at = viewerDayStart(to < '9999-12-31' ? addDays(to, 1) : to, zones)
+    const day = at.slice(0, 10) > to ? at.slice(0, 10) : to
+    conditions.push(sql<boolean>`(task.start_date <= ${dateSql(day)} and case
+      when task.start_time is null then task.start_date <= ${dateSql(to)}
+      else task.start_date + task.start_time < ${timestampSql(at)} end)`)
+  }
+  return conditions
+}
+
+/**
+ * Пояса списка для запроса `c`: следующая страница — в поясе первой. null — нужен только пояс
+ * проекта: его читает сам запрос списка, как прежде, без отдельного обращения к базе. С личным
+ * поясом пояс проекта уже прочитан вместе с участием. Фильтру (`filtered`) пояса нужны всегда.
+ */
+export async function taskListZones(
+  c: Ctx,
+  cursor: string | undefined,
+  filtered: boolean,
+): Promise<Result<TimeZones | null>> {
+  if (!filtered && c.get('projectTimeZone') === null && !hasOwnZone(cursor)) return ok(null)
+  const zones = await pageZones(c.get('db'), await requestZones(c), cursor)
+  return zones ? ok(zones) : invalid('cursor')
+}
+
 export async function listTasks(
   ctx: TaskContext,
   query: TaskListQuery,
+  /** Пояса от taskListZones; null — пояс проекта. */
+  zones: TimeZones | null,
   now: Date = new Date(),
   /** Фильтр `filter=` / `filter_id` (filters/tasks.ts): через «І» с остальными условиями. */
   filter?: TaskListFilter,
@@ -225,14 +292,20 @@ export async function listTasks(
     const value = query[path]
     if (value !== undefined && !realDate(value)) return invalid(path)
   }
+  const own = zones !== null && ownDay(zones) ? zones : null
+  const key = own ? ownStartKey(own) : START_KEY
   let cursor: PagePosition | undefined
   if (query.cursor !== undefined) {
-    cursor = decodePageCursor(query.cursor, SORT, START_KEY.cast)
+    cursor = decodePageCursor(query.cursor, SORT, key.cast)
     if (!cursor) return invalid('cursor')
   }
   // «Сейчас» — по часам процесса (тесты подменяют Date), в часовом поясе проекта.
   const localNow = sql`(cast(${now.toISOString()} as timestamptz) at time zone
     (select p.timezone from project p where p.id = ${ctx.projectId}))`
+  const overdue = overdueAt(
+    localNow,
+    own ? dateSql(viewerToday(own, now)) : sql`(${localNow})::date`,
+  )
   // Сначала — только id страницы, потом её строки со всеми столбцами: иначе база переводила бы в
   // текст даты каждой задачи отбора, а не двухсот на странице (тикет crm-build/24).
   let rows = ctx.db
@@ -241,8 +314,12 @@ export async function listTasks(
     .where('task.project_id', '=', ctx.projectId)
     .where('task.deleted_at', 'is', null)
     .where(taskReadPredicate(ctx))
-  if (query.from !== undefined) rows = rows.where('task.end_date', '>=', query.from)
-  if (query.to !== undefined) rows = rows.where('task.start_date', '<=', query.to)
+  if (own) {
+    for (const days of ownDays(query, own)) rows = rows.where(days)
+  } else {
+    if (query.from !== undefined) rows = rows.where('task.end_date', '>=', query.from)
+    if (query.to !== undefined) rows = rows.where('task.start_date', '<=', query.to)
+  }
   if (query.owner !== undefined) rows = rows.where('task.owner_id', 'in', query.owner.split(','))
   if (query.type !== undefined) {
     rows = rows.where(
@@ -276,6 +353,10 @@ export async function listTasks(
   if (done !== 'all') rows = rows.where('task.done_at', done === 'true' ? 'is not' : 'is', null)
   if (query.period === 'undated') {
     rows = rows.where('task.start_date', 'is', null)
+  } else if (query.period !== undefined && own) {
+    const { start, end } = relativeDayRange({ relative: query.period }, viewerToday(own, now))
+    const days = { ...(start ? { from: start } : {}), ...(end ? { to: addDays(end, -1) } : {}) }
+    for (const day of ownDays(days, own)) rows = rows.where(day)
   } else if (query.period !== undefined) {
     const [from, to] = PERIOD_DAYS[query.period]
     const today = sql`(${localNow})::date`
@@ -288,24 +369,26 @@ export async function listTasks(
       .where(sql<boolean>`task.start_date <= ${base} + ${to}::int`)
   }
   if (query.overdue !== undefined) {
-    const overdue = overdueAt(localNow)
     rows = rows.where(query.overdue === 'true' ? overdue : sql<boolean>`not ${overdue}`)
   }
   // Фильтр не расширяет охват: условие охвата чтения выше стоит всегда.
-  if (filter) rows = rows.where(taskFilterWhere(filter, ctx, now))
-  if (cursor) rows = rows.where(afterPosition(START_KEY, 'asc', 'task.id', cursor))
+  if (filter) {
+    if (!zones) throw new Error('фильтр задач без пояса: его передаёт taskListZones')
+    rows = rows.where(taskFilterWhere(filter, ctx, now, zones))
+  }
+  if (cursor) rows = rows.where(afterPosition(key, 'asc', 'task.id', cursor))
   const found = (await selectTasks(ctx.db, { noteStart: true })
-    .select(START_KEY.text.as('sort_key'))
-    .select(overdueAt(localNow).as('overdue'))
+    .select(key.text.as('sort_key'))
+    .select(overdue.as('overdue'))
     .where(
       'task.id',
       'in',
       rows
-        .orderBy(START_KEY.order)
+        .orderBy(key.order)
         .orderBy('task.id')
         .limit(query.limit + 1),
     )
-    .orderBy(START_KEY.order)
+    .orderBy(key.order)
     .orderBy('task.id')
     .execute()) as (TaskRow & { sort_key: string; overdue: boolean })[]
   const page = found.slice(0, query.limit)
@@ -331,7 +414,11 @@ export async function listTasks(
     data: await withoutClosedDeals(ctx, data),
     next_cursor:
       found.length > query.limit && last
-        ? encodePageCursor(SORT, { v: last.sort_key, id: last.id })
+        ? encodePageCursor(SORT, {
+            v: last.sort_key,
+            id: last.id,
+            ...(zones ? cursorZone(zones) : {}),
+          })
         : null,
     ...(filter?.unavailableConditions === undefined
       ? {}

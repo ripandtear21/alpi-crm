@@ -10,6 +10,7 @@ import { phoneRow } from '../contacts/phones.ts'
 import { loadFilterCatalog } from '../filters/custom.ts'
 import { type ApiHarness, type SignedInUser, startApiHarness } from '../testing/api-harness.ts'
 import { createRole } from '../testing/api-key.ts'
+import { zonesOf } from '../time-zone/zones.ts'
 import { type BoardDeal, type DealsPage, listDealsPage } from './board.ts'
 
 // Колонки полей основного контакта и организации в списке сделок (тикет crm-pipedrive-look/16)
@@ -438,7 +439,7 @@ describe('колонки полей контакта и организации �
             scope: { read: 'all', write: 'all' },
             viewer: { userId: admin.id, teamUserIds: [], pipelines: 'all' },
           },
-          { status: 'any', archived: 'false', custom, timezone: 'Europe/Kyiv' },
+          { status: 'any', archived: 'false', custom, zones: zonesOf('Europe/Kyiv', null) },
           {
             limit,
             sort: { column: 'title', direction: 'asc' },

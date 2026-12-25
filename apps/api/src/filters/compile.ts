@@ -25,12 +25,12 @@ import {
   relativeDayRange,
   type StageEntryValue,
 } from '@alpi/shared'
-import { expressionBuilder, type Kysely, type RawBuilder, type SqlBool, sql } from 'kysely'
+import { expressionBuilder, type RawBuilder, type SqlBool, sql } from 'kysely'
 import { contactScopePredicate, dealShowsPrimaryContact } from '../contacts/scope.ts'
 import { nextTaskStateSql } from '../deals/next-task.ts'
 import { dealColumns, dealInClosedPipeline, dealInScope } from '../deals/scope.ts'
-import { todayIn } from '../rates/dates.ts'
 import { type TaskScopeRole, taskReadPredicate } from '../tasks/scope.ts'
+import { ownDay, type TimeZones, viewerToday, zoneSql } from '../time-zone/zones.ts'
 import {
   type CatalogField,
   compileCustomCondition,
@@ -79,8 +79,10 @@ const CAST_ARRAY: Record<Cast, (values: readonly unknown[]) => RawBuilder<unknow
 
 /**
  * Поле фильтра в SQL: столбец (или выражение) и приведение значения; у boolean — условие.
- * `computed` — выражение, которое зависит от того, кто смотрит, и от момента запроса (метка
- * следующей задачи сделки, тикет crm-tasks/07) или от пояса проекта. `via` — поле связанной
+ * `computed` — выражение, которое зависит от того, кто смотрит, от момента запроса (метка
+ * следующей задачи сделки, тикет crm-tasks/07) или от пояса. `projectDay` — момент, который
+ * показывается днём проекта (выигрыш, проигрыш, добавление товара): «сьогодні» — сегодняшнее число
+ * смотрящего, но день — с полуночи проекта (тикет crm-build/34). `via` — поле связанной
  * записи сделки (задачи или строки товара, тикет crm-filters/03): условие проверяется по её
  * строкам (relatedExists); `inTaskScope` — только по задачам в охвате чтения задач того, кто
  * смотрит (taskScopeSql); `inContactScope` — только по регистрациям, чей контакт не в корзине и в
@@ -92,11 +94,16 @@ type FieldSql =
       column: RawBuilder<unknown>
       cast: Cast
       user?: boolean
+      projectDay?: true
       via?: Related
       inTaskScope?: true
       inContactScope?: true
     }
-  | { computed: (viewer: FilterViewer) => RawBuilder<unknown>; cast: Cast; via?: Related }
+  | {
+      computed: (viewer: FilterViewer, dayIn: DayIn) => RawBuilder<unknown>
+      cast: Cast
+      via?: Related
+    }
   | { truthy: RawBuilder<SqlBool>; via?: Related }
   | { lines: (condition: FilterCondition, viewer: FilterViewer) => RawBuilder<SqlBool> }
 
@@ -250,8 +257,15 @@ function taskScopeSql(viewer: FilterViewer): RawBuilder<SqlBool> {
   return viewer.tasks ? taskReadPredicate(viewer.tasks, sql.ref('t.owner_id')) : sql<SqlBool>`false`
 }
 
-/** Часовой пояс проекта — параметром. */
-const zoneOf = (viewer: FilterViewer) => sql`cast(${viewer.timezone} as text)`
+/** Пояс проекта — параметром: его часами записаны дата и время задачи. */
+const projectZone = ({ zones }: FilterViewer) => zoneSql(zones.project)
+
+/**
+ * В каком поясе начинается день у поля без времени (тикет crm-build/34): у точной даты — в поясе
+ * проекта, у относительной — в поясе смотрящего, как и края «сьогодні». Дата остаётся датой:
+ * «сьогодні» — записи с сегодняшним числом смотрящего.
+ */
+type DayIn = 'project' | 'viewer'
 
 /**
  * Начало задачи `t` для «следующей задачи»: задача на день — конец её дня, как у метки
@@ -260,13 +274,45 @@ const zoneOf = (viewer: FilterViewer) => sql`cast(${viewer.timezone} as text)`
 const NEXT_TASK_START = sql`(t.start_date + coalesce(t.start_time, time '23:59:59.999999'))`
 
 /**
- * Дата и время задачи `alias` (`start_*` или `end_*`) моментом в поясе проекта; без времени —
- * полночь. `t` — задача сделки, `task` — строка списка задач.
+ * Дата и время задачи `alias` (`start_*` или `end_*`) моментом; без времени — полночь. `t` — задача
+ * сделки, `task` — строка списка задач.
+ *
+ * Для дня смотрящего: у задачи на день полночь — его, а у задачи со временем без времени конца конец
+ * — во время начала, как у просрочки: полночь проекта пришлась бы на его вчера.
  */
 function taskMoment(part: 'start' | 'end', alias: 't' | 'task' = 't') {
-  return (viewer: FilterViewer) =>
-    sql`((${sql.ref(`${alias}.${part}_date`)} + coalesce(${sql.ref(`${alias}.${part}_time`)}, time '00:00'))
-      at time zone ${zoneOf(viewer)})`
+  const date = sql.ref(`${alias}.${part}_date`)
+  const time = sql.ref(`${alias}.${part}_time`)
+  const start = sql.ref(`${alias}.start_time`)
+  return (viewer: FilterViewer, dayIn: DayIn) =>
+    dayIn === 'viewer' && ownDay(viewer.zones)
+      ? sql`((${date} + coalesce(${time}, ${start}, time '00:00')) at time zone
+      case when ${start} is null then ${zoneSql(viewer.zones.viewer)} else ${projectZone(viewer)} end)`
+      : sql`((${date} + coalesce(${time}, time '00:00'))
+      at time zone ${projectZone(viewer)})`
+}
+
+/** День закрытия сделки моментом полуночи в поясе проекта. */
+const CLOSE_DAY = sql`(deal.expected_close_date::timestamp at time zone (
+        select p.timezone from project p where p.id = deal.project_id
+      ))`
+
+/**
+ * Начало следующей задачи сделки — невыполненной не в корзине с самым ранним началом — моментом;
+ * подзапрос по индексу task_deal_open_idx (migrations/0036_tasks.ts). Нет задач с датой — null.
+ */
+function nextTaskMoment(viewer: FilterViewer, dayIn: DayIn): RawBuilder<unknown> {
+  if (dayIn === 'project' || !ownDay(viewer.zones)) {
+    return sql`(select min(${NEXT_TASK_START}) at time zone ${projectZone(viewer)}
+          ${RELATED_ROWS.task} and t.done_at is null)`
+  }
+  // Пояс — к самой ранней задаче каждого вида, а не к каждой задаче.
+  return sql`(select least(
+      min(${NEXT_TASK_START}) filter (where t.start_time is not null)
+        at time zone ${projectZone(viewer)},
+      min(${NEXT_TASK_START}) filter (where t.start_time is null)
+        at time zone ${zoneSql(viewer.zones.viewer)})
+    ${RELATED_ROWS.task} and t.done_at is null)`
 }
 
 /** Число задач сделки (не в корзине) с дополнительным условием `and`. */
@@ -493,7 +539,12 @@ function productSql(entity: ConditionEntity): Record<string, FieldSql> {
     'product.name': { column: ref('pr.name'), cast: 'text', via: 'product' },
     'product.quantity': { column: ref('dp.quantity'), cast: 'numeric', via: 'product' },
     'product.price': { column: ref('dp.unit_price'), cast: 'numeric', via: 'product' },
-    'product.createdAt': { column: ref('dp.created_at'), cast: 'timestamptz', via: 'product' },
+    'product.createdAt': {
+      column: ref('dp.created_at'),
+      cast: 'timestamptz',
+      projectDay: true,
+      via: 'product',
+    },
   }
 }
 
@@ -514,14 +565,15 @@ const FIELD_SQL: { [E in ConditionEntity]: Record<string, FieldSql> } = {
     createdAt: { column: ref('deal.created_at'), cast: 'timestamptz' },
     updatedAt: { column: ref('deal.updated_at'), cast: 'timestamptz' },
     stageChangedAt: { column: ref('deal.stage_changed_at'), cast: 'timestamptz' },
-    wonAt: { column: ref('deal.won_at'), cast: 'timestamptz' },
-    lostAt: { column: ref('deal.lost_at'), cast: 'timestamptz' },
+    wonAt: { column: ref('deal.won_at'), cast: 'timestamptz', projectDay: true },
+    lostAt: { column: ref('deal.lost_at'), cast: 'timestamptz', projectDay: true },
     // День без времени — момент полуночи в часовом поясе проекта: «після 10 травня» не включает
     // 10 мая, «є» — сутки от присланной полуночи.
     expectedCloseDate: {
-      column: sql`(deal.expected_close_date::timestamp at time zone (
-        select p.timezone from project p where p.id = deal.project_id
-      ))`,
+      computed: ({ zones }, dayIn) =>
+        dayIn === 'viewer' && ownDay(zones)
+          ? sql`(deal.expected_close_date::timestamp at time zone ${zoneSql(zones.viewer)})`
+          : CLOSE_DAY,
       cast: 'timestamptz',
     },
     archivedAt: { column: ref('deal.archived_at'), cast: 'timestamptz' },
@@ -535,17 +587,10 @@ const FIELD_SQL: { [E in ConditionEntity]: Record<string, FieldSql> } = {
     archived: { truthy: sql<SqlBool>`(deal.archived_at is not null)` },
     labels: { lines: labelsCondition },
     nextTask: {
-      computed: (viewer) => nextTaskStateSql(viewer.now ?? new Date(), viewer.timezone),
+      computed: (viewer) => nextTaskStateSql(viewer.now ?? new Date(), viewer.zones),
       cast: 'text',
     },
-    // Начало следующей задачи — невыполненной не в корзине с самым ранним началом; подзапрос по
-    // индексу task_deal_open_idx (migrations/0036_tasks.ts). Нет задач с датой — null.
-    nextTaskDate: {
-      computed: (viewer) =>
-        sql`(select min(${NEXT_TASK_START}) at time zone ${zoneOf(viewer)}
-          ${RELATED_ROWS.task} and t.done_at is null)`,
-      cast: 'timestamptz',
-    },
+    nextTaskDate: { computed: nextTaskMoment, cast: 'timestamptz' },
     // Когда выполнена последняя выполненная задача не в корзине; нет таких — null.
     lastTaskDate: {
       column: sql`(select max(t.done_at) ${RELATED_ROWS.task} and t.done_at is not null)`,
@@ -670,10 +715,10 @@ export interface FilterViewer {
    */
   custom?: readonly CatalogField[]
   /**
-   * Часовой пояс проекта (`project.timezone`, projectTimezone): в нём считаются относительные
-   * даты (тикет crm-filters/13). Умолчания нет — его передаёт каждый, кто строит фильтр.
+   * Пояса запроса (time-zone/zones.ts): относительные даты — по дню смотрящего, точные даты и «час
+   * неактивності» — в поясе проекта. Умолчания нет — их передаёт каждый, кто строит фильтр.
    */
-  timezone: string
+  zones: TimeZones
   /** Момент запроса для полей, зависящих от времени («Наступна задача»); нет — сейчас. */
   now?: Date
   /**
@@ -697,19 +742,9 @@ export interface FilterViewer {
   tasks?: TaskScopeRole
 }
 
-/** Часовой пояс проекта `projectId` — для контекста построителя (FilterViewer). */
-export async function projectTimezone(db: Kysely<Database>, projectId: string): Promise<string> {
-  const project = await db
-    .selectFrom('project')
-    .select('timezone')
-    .where('id', '=', projectId)
-    .executeTakeFirstOrThrow()
-  return project.timezone
-}
-
 /**
- * Условие по системному полю-дате `column` с относительной датой `value`: промежуток дней в
- * поясе проекта (полночи дней — моменты) или момент (`now`, `rotting`).
+ * Условие по системному полю-дате `column` с относительной датой `value`: промежуток дней от
+ * сегодняшнего числа смотрящего, полночи дней — в поясе `edges`, или момент (`now`, `rotting`).
  */
 function relativeDateCondition(
   entity: ConditionEntity,
@@ -717,16 +752,17 @@ function relativeDateCondition(
   op: FilterOperator,
   value: RelativeDate,
   viewer: FilterViewer,
+  edges: string,
 ): RawBuilder<SqlBool> {
   const now = viewer.now ?? new Date()
   if (isRelativeMoment(value)) {
     if (value.relative === 'now') return pointCondition(column, op, instantSql(now))
     // parseFilter пропускает «час неактивності» только в фильтр сделок.
     if (entity !== 'deals') throw new Error(`«час неактивності» в фильтре ${entity}`)
-    return pointCondition(column, op, rottingThresholdSql(now, viewer.timezone))
+    return pointCondition(column, op, rottingThresholdSql(now, viewer.zones.project))
   }
-  const { start, end } = relativeDayRange(value, todayIn(viewer.timezone, now))
-  const midnight = (day: string | null) => (day === null ? null : dayStartSql(day, viewer.timezone))
+  const { start, end } = relativeDayRange(value, viewerToday(viewer.zones, now))
+  const midnight = (day: string | null) => (day === null ? null : dayStartSql(day, edges))
   return rangeCondition(column, op, midnight(start), midnight(end))
 }
 
@@ -740,8 +776,9 @@ function dateCondition(
   op: FilterOperator,
   value: string | RelativeDate,
   viewer: FilterViewer,
+  edges = viewer.zones.viewer,
 ): RawBuilder<SqlBool> {
-  if (isRelativeDate(value)) return relativeDateCondition(entity, column, op, value, viewer)
+  if (isRelativeDate(value)) return relativeDateCondition(entity, column, op, value, viewer, edges)
   const at = CAST.timestamptz(value)
   switch (op) {
     case 'eq':
@@ -1020,7 +1057,7 @@ function compileCondition(
     // Своих пользовательских полей у задачи нет: parseFilter их не пропускает.
     if (table === 'task') throw new Error(`поле фильтра задач ${condition.field}`)
     return compileCustomCondition(table, custom, condition, viewer.actorId, {
-      timezone: viewer.timezone,
+      zones: viewer.zones,
       now: viewer.now ?? new Date(),
     })
   }
@@ -1062,7 +1099,10 @@ function fieldCondition(
     return yes ? field.truthy : sql<SqlBool>`(not ${field.truthy})`
   }
   const { cast } = field
-  const column = 'computed' in field ? field.computed(viewer) : field.column
+  // «Час неактивності» — в поясе проекта, как точная дата.
+  const dayIn: DayIn =
+    isRelativeDate(condition.value) && condition.value.relative !== 'rotting' ? 'viewer' : 'project'
+  const column = 'computed' in field ? field.computed(viewer, dayIn) : field.column
   const spec: FilterFieldSpec | undefined = (
     FILTER_FIELDS[entity] as Record<string, FilterFieldSpec>
   )[condition.field]
@@ -1078,7 +1118,7 @@ function fieldCondition(
   // День: относительная дата и «між»; сравнения с днём — ниже, как у текста ГГГГ-ММ-ДД.
   if (spec?.type === 'day') {
     if (isRelativeDate(condition.value)) {
-      const clock = { timezone: viewer.timezone, now: viewer.now ?? new Date() }
+      const clock = { zones: viewer.zones, now: viewer.now ?? new Date() }
       return relativeDaySql(condition.op, condition.value, clock)(column)
     }
     if (condition.op === 'between') {
@@ -1097,6 +1137,7 @@ function fieldCondition(
       condition.op,
       condition.value as string | RelativeDate,
       viewer,
+      'projectDay' in field && field.projectDay ? viewer.zones.project : viewer.zones.viewer,
     )
   }
   switch (condition.op) {

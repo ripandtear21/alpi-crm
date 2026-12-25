@@ -341,6 +341,7 @@ async function writeEdit(
       bulkJobId: '',
       projectId: ctx.pid,
       initiatorId: userId,
+      zones: null,
       access,
       viewer: await resolveViewer(trx, userId, PROJECT_TEAMS, access.permissions.pipelines),
       params,

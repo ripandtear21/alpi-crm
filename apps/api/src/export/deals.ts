@@ -15,6 +15,7 @@ import type { NextTask } from '../deals/next-task.ts'
 import { dealContext } from '../deals/store.ts'
 import type { CatalogField } from '../filters/custom.ts'
 import { roomForSets } from '../http/query-limit.ts'
+import { exportZone, ownDay, type TimeZones, viewerClock } from '../time-zone/zones.ts'
 import {
   type CsvValue,
   csvHeader,
@@ -102,10 +103,19 @@ const NEXT_TASK_LABELS: Record<ExportLanguage, Record<NextTaskState, string>> = 
   },
 }
 
-/** Метка и дата ближайшей задачи: «майбутня, 2026-12-30 10:00»; дата — только видимой задачи. */
-function nextTaskText(nextTask: NextTask | null, language: ExportLanguage): string | null {
+/**
+ * Метка и дата ближайшей задачи: «майбутня, 2026-12-30 10:00»; дата — только видимой задачи. Время —
+ * часами того, кто выгружает (тикет crm-build/34); у ключа API и без личного пояса — проекта.
+ */
+function nextTaskText(
+  nextTask: NextTask | null,
+  language: ExportLanguage,
+  zones: TimeZones,
+): string | null {
   if (nextTask === null) return null
-  const when = [nextTask.startDate, nextTask.startTime].filter(Boolean).join(' ')
+  const { startDate: date, startTime: time } = nextTask
+  const own = date && time && ownDay(zones) ? viewerClock({ date, time }, zones) : { date, time }
+  const when = [own.date, own.time].filter(Boolean).join(' ')
   const state = NEXT_TASK_LABELS[language][nextTask.state]
   return when === '' ? state : `${state}, ${when}`
 }
@@ -137,7 +147,12 @@ function dealHeaders(language: ExportLanguage): Record<string, string> {
   }
 }
 
-type DealCell = (deal: BoardDeal, names: Names, language: ExportLanguage) => CsvValue
+type DealCell = (
+  deal: BoardDeal,
+  names: Names,
+  language: ExportLanguage,
+  zones: TimeZones,
+) => CsvValue
 
 /**
  * Ячейка каждой колонки списка (LIST_COLUMNS): новая колонка без вывода не соберётся, а не выйдет
@@ -165,7 +180,7 @@ const DEAL_CELLS: Record<ListColumn<'deals'> | typeof LOST_COMMENT_COLUMN, DealC
       : (names.lostReasons.get(deal.lostReasonId) ?? null),
   [LOST_COMMENT_COLUMN]: (deal) => deal.lostComment,
   archivedAt: (deal) => deal.archivedAt,
-  nextTask: (deal, _names, language) => nextTaskText(deal.nextTask, language),
+  nextTask: (deal, _names, language, zones) => nextTaskText(deal.nextTask, language, zones),
   expectedCloseDate: (deal) => deal.expectedCloseDate,
   updatedAt: (deal) => deal.updatedAt,
   products: (deal) => (deal.productSummary ? dealProductsText(deal.productSummary) : null),
@@ -196,13 +211,14 @@ function dealCell(
   names: Names,
   language: ExportLanguage,
   custom: { fields: readonly CatalogField[]; names: CustomNames },
+  zones: TimeZones,
 ): CsvValue {
   const field = customFieldOf(custom.fields, column)
   if (field) {
     return customCell(field, customValues(deal, field.via)[field.code], custom.names, language)
   }
   // readDealsQuery пропускает только колонки LIST_COLUMNS и поля каталога.
-  return DEAL_CELLS[column as keyof typeof DEAL_CELLS](deal, names, language)
+  return DEAL_CELLS[column as keyof typeof DEAL_CELLS](deal, names, language, zones)
 }
 
 /**
@@ -232,6 +248,7 @@ export async function exportDeals(c: Ctx, rootDb: Kysely<Database>): Promise<Res
       status: filters.status,
       archived: filters.archived,
       ...(filters.filter ? { filter: filters.filter } : {}),
+      ...exportZone(filters.zones),
     },
   })
 
@@ -263,7 +280,9 @@ export async function exportDeals(c: Ctx, rootDb: Kysely<Database>): Promise<Res
       if (page.data.length > 0) {
         yield page.data
           .map((deal) =>
-            csvRow(cells.map((column) => dealCell(deal, column, names, language, custom))),
+            csvRow(
+              cells.map((column) => dealCell(deal, column, names, language, custom, filters.zones)),
+            ),
           )
           .join('')
       }

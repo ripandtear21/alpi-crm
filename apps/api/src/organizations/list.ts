@@ -36,7 +36,7 @@ import { type CustomNames, customCell, customHeaders, loadCustomNames } from '..
 import { exportPortions } from '../export/portion.ts'
 import type { FieldViewer } from '../fields/access.ts'
 import { type CustomValues, visibleCustom } from '../fields/values.ts'
-import { compileFilter, projectTimezone, readFilterParam } from '../filters/compile.ts'
+import { compileFilter, readFilterParam } from '../filters/compile.ts'
 import { type CatalogField, catalogFor, listSortKey, unknownCustomSort } from '../filters/custom.ts'
 import {
   afterPosition,
@@ -55,6 +55,13 @@ import {
 } from '../middleware/permissions.ts'
 import { requestViewer } from '../roles/scope.ts'
 import type { TaskScopeRole } from '../tasks/scope.ts'
+import {
+  cursorZone,
+  exportZone,
+  pageZones,
+  requestZones,
+  type TimeZones,
+} from '../time-zone/zones.ts'
 
 // Список организаций (тикет crm-deals/12): `GET /v1/organizations/list` — страница с фильтром,
 // сортировкой (name|owner|createdAt|updatedAt, по умолчанию name:asc) и курсором,
@@ -108,8 +115,8 @@ export interface OrganizationListQuery {
   filter: FilterGroup | undefined
   /** Пользовательские поля, которые видит пользователь (filters/custom.ts). */
   custom: readonly CatalogField[]
-  /** Часовой пояс проекта: в нём фильтр считает относительные даты (тикет crm-filters/13). */
-  timezone: string
+  /** Пояса запроса (time-zone/zones.ts): «сегодня» фильтра — день смотрящего. */
+  zones: TimeZones
   sort: OrganizationSort
   cursor?: PagePosition
   limit: number
@@ -171,7 +178,9 @@ export async function readOrganizationListQuery(c: Ctx): Promise<Result<Organiza
       ? undefined
       : decodePageCursor(rawCursor, sortName(sort), sortKey(sort, custom).cast)
   if (rawCursor !== undefined && cursor === undefined) return invalid('cursor')
-  const timezone = await projectTimezone(c.get('db'), c.get('projectId'))
+  // Список дочитывается в поясе первой страницы (time-zone/zones.ts).
+  const zones = await pageZones(c.get('db'), await requestZones(c), rawCursor)
+  if (!zones) return invalid('cursor')
   const combined = bothFilters(filter.filter, applied?.value.filter)
   const { permissions } = c.get('access')
   const role: TaskScopeRole | undefined =
@@ -184,7 +193,7 @@ export async function readOrganizationListQuery(c: Ctx): Promise<Result<Organiza
   return ok({
     filter: combined,
     custom,
-    timezone,
+    zones,
     sort,
     limit,
     ...(cursor ? { cursor } : {}),
@@ -199,14 +208,14 @@ function baseQuery(
   {
     filter,
     custom,
-    timezone,
+    zones,
     role,
-  }: Pick<OrganizationListQuery, 'filter' | 'custom' | 'timezone' | 'role'>,
+  }: Pick<OrganizationListQuery, 'filter' | 'custom' | 'zones' | 'role'>,
 ) {
   let query = db.selectFrom('organization').where('organization.deleted_at', 'is', null)
   if (filter !== undefined) {
     // Без прав роли условия по связанным записям закрыты по умолчанию (filters/compile.ts).
-    const viewer = { actorId, custom, timezone, ...(role ? { tasks: role } : {}) }
+    const viewer = { actorId, custom, zones, ...(role ? { tasks: role } : {}) }
     query = query.where(compileFilter('organizations', filter, viewer))
   }
   return query
@@ -219,13 +228,13 @@ function baseQuery(
 export async function organizationListRows(
   db: Kysely<Database>,
   actorId: string | null,
-  { filter, custom: catalog, timezone, sort, cursor, limit, role }: OrganizationListQuery,
+  { filter, custom: catalog, zones, sort, cursor, limit, role }: OrganizationListQuery,
 ) {
   const key = sortKey(sort, catalog)
   let query = baseQuery(db, actorId, {
     filter,
     custom: catalog,
-    timezone,
+    zones,
     ...(role ? { role } : {}),
   })
     .selectAll('organization')
@@ -241,7 +250,11 @@ export async function organizationListRows(
   const last = page.at(-1)
   const nextCursor =
     rows.length > limit && last
-      ? encodePageCursor(sortName(sort), { v: last.sort_value, id: last.id })
+      ? encodePageCursor(sortName(sort), {
+          v: last.sort_value,
+          id: last.id,
+          ...cursorZone(zones),
+        })
       : null
   return { rows: page, next_cursor: nextCursor }
 }
@@ -276,7 +289,7 @@ export async function listOrganizationsPage(
 export async function countOrganizations(
   db: Kysely<Database>,
   actorId: string | null,
-  query: Pick<OrganizationListQuery, 'filter' | 'custom' | 'timezone' | 'role'>,
+  query: Pick<OrganizationListQuery, 'filter' | 'custom' | 'zones' | 'role'>,
 ): Promise<ListCount> {
   return countRows(db, baseQuery(db, actorId, query).select('organization.id'))
 }
@@ -314,7 +327,7 @@ const OWNER_HEADER: Record<ExportLanguage, string> = { uk: 'Власник', ru:
 export async function exportOrganizations(c: Ctx, rootDb: Kysely<Database>): Promise<Response> {
   const query = await readOrganizationListQuery(c)
   if (!query.ok) return fail(c, query)
-  const { filter, custom: catalog, timezone, sort, cursor: start, role } = query.value
+  const { filter, custom: catalog, zones, sort, cursor: start, role } = query.value
   const chosen = readColumns('organizations', c.req.query('columns'), catalog)
   if (!chosen.ok) {
     return fail(
@@ -338,6 +351,7 @@ export async function exportOrganizations(c: Ctx, rootDb: Kysely<Database>): Pro
       columns,
       sort: sortName(sort),
       ...(filter ? { filter } : {}),
+      ...exportZone(zones),
     },
   })
   const portion = exportPortions(c, rootDb)
@@ -354,7 +368,7 @@ export async function exportOrganizations(c: Ctx, rootDb: Kysely<Database>): Pro
         const page = await listOrganizationsPage({ db: trx, permissions }, actorId, {
           filter,
           custom: catalog,
-          timezone,
+          zones,
           sort,
           limit: EXPORT_BATCH,
           ...(role ? { role } : {}),

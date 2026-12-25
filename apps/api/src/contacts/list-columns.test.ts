@@ -3,6 +3,7 @@ import { fullPermissions, type RolePermissions } from '@alpi/shared'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { type ApiHarness, type SignedInUser, startApiHarness } from '../testing/api-harness.ts'
 import { createRole } from '../testing/api-key.ts'
+import { zonesOf } from '../time-zone/zones.ts'
 import { type ContactListPage, listContactsPage } from './list.ts'
 
 // Колонки списка контактов как в Pipedrive (тикет crm-pipedrive-look/19) на настоящем
@@ -475,7 +476,7 @@ describe('колонки списка контактов: сделки, след
           {
             filter: undefined,
             custom: [],
-            timezone: 'Europe/Kyiv',
+            zones: zonesOf('Europe/Kyiv', null),
             sort: { column: 'name', direction: 'asc' },
             limit,
             counted: ['closedDeals', 'openDeals', 'nextTaskDate'],

@@ -285,6 +285,7 @@ export function bulkRoutes({ actions, enqueue }: BulkDeps) {
           action: body.action,
           selection: JSON.stringify(selection),
           params: JSON.stringify(params),
+          time_zone: c.var.timeZone,
           ...('ids' in selection ? { total: selection.ids.length } : {}),
         })
         .returning(COLUMNS)

@@ -11,16 +11,18 @@ import {
 import type { BulkAction, BulkContext, BulkProblem } from '../bulk/registry.ts'
 import { ok, refuse } from '../contacts/http.ts'
 import { addDays } from '../rates/dates.ts'
+import { projectClock, type TimeZones, viewerClock } from '../time-zone/zones.ts'
 import { taskWritePredicate } from './scope.ts'
 import {
   checkTaskOwner,
   lockDealsOfTasks,
   type Result,
   type TaskContext,
+  type TaskRow,
   taskContextOf,
   writableTask,
 } from './store.ts'
-import { completeTask, updateTask } from './tasks.ts'
+import { completeTask, shiftDate, updateTask } from './tasks.ts'
 
 // Массовые действия экрана «Задачі» (тикет crm-tasks/17): выполнить, передать, поставить или снять
 // дату, сдвинуть срок на N дней — действия каркаса crm-deals/04 (bulk/runner.ts): порции, ход, журнал
@@ -31,6 +33,8 @@ import { completeTask, updateTask } from './tasks.ts'
 // - Каждую задачу меняют функции её карточки (tasks.ts): те же правила значений, история и события.
 //   Дата переносит и конец, время остаётся; напоминание считается от даты и времени задачи
 //   (notifications/reminders.ts) и переходит вместе с ними.
+// - День и время — того, кто запустил, в поясе запуска (`bulk_job.time_zone`, тикет crm-build/34): у
+//   человека в другом поясе задача встаёт в выбранный им день и на его часах остаётся в то же время.
 // - Право — «задачи: изменять», «массовых операций» не нужно; задача вне охвата изменения, в корзине
 //   или чужая — в журнал (OUT_OF_SCOPE), остальные меняются.
 // - Сдвиг задачи без даты — TASK_HAS_NO_DATE в журнале: в итоге видно, какие задачи не сдвинулись.
@@ -92,7 +96,7 @@ interface TaskChange<T> {
   /** «Виконано»: порции нужны и сделки её задач (writable). */
   completing?: boolean
   /** Изменить одну задачу. */
-  change(ctx: TaskContext, id: string, value: T): Promise<CardOutcome<unknown>>
+  change(ctx: TaskContext, id: string, value: T, bulk: BulkContext): Promise<CardOutcome<unknown>>
 }
 
 /** Действие с правом «задачи: изменять» поверх функции карточки. */
@@ -116,7 +120,7 @@ function taskChange<T>({
     select: () => Promise.reject(new Error('массовое действие с задачами: выбор только по id')),
     inScope: (trx, ids, ctx) => writable(trx, ids, ctx, completing),
     async apply(trx, id, ctx) {
-      applied(await change(contextOf(trx, ctx), id, parsedParams(read(ctx.params))))
+      applied(await change(contextOf(trx, ctx), id, parsedParams(read(ctx.params)), ctx))
     },
   }
 }
@@ -135,12 +139,40 @@ const assignTasks = taskChange<string>({
   change: (ctx, id, ownerId) => updateTask(ctx, id, { ownerId }, { notify: false }),
 })
 
+/**
+ * Перенести задачу со временем на день `dayOf(её день)` у того, кто запустил операцию: на его часах
+ * начало и конец остаются в то же время. undefined — своего дня у него нет (`zones`) или у задачи
+ * нет времени: дату меняет обычная правка.
+ */
+function ownMove(
+  { start_date, start_time, end_date, end_time }: TaskRow,
+  zones: TimeZones | null,
+  dayOf: (day: string) => string,
+) {
+  if (zones === null || start_date === null || start_time === null) return undefined
+  const start = viewerClock({ date: start_date, time: start_time }, zones)
+  const day = dayOf(start.date)
+  const moved = projectClock({ ...start, date: day }, zones)
+  const input = { startDate: moved.date, startTime: moved.time }
+  if (end_date === null || end_time === null) return input
+  const end = viewerClock({ date: end_date, time: end_time }, zones)
+  const movedEnd = projectClock({ ...end, date: shiftDate(end.date, start.date, day) }, zones)
+  return { ...input, endDate: movedEnd.date, endTime: movedEnd.time }
+}
+
 /** `startDate`: день или null — снять дату вместе с концом и временем. */
 const dateTasks = taskChange<string | null>({
   key: 'startDate',
   read: ({ startDate }) =>
     startDate === null || isCalendarDay(startDate) ? ok(startDate) : invalid('startDate'),
-  change: (ctx, id, startDate) => updateTask(ctx, id, { startDate }),
+  async change(ctx, id, startDate, bulk) {
+    // Своего пояса нет — без лишнего чтения задачи: день проекта.
+    if (startDate === null || bulk.zones === null) return updateTask(ctx, id, { startDate })
+    const found = await writableTask(ctx, id)
+    if (!found.ok) return found
+    const own = ownMove(found.value, bulk.zones, () => startDate)
+    return updateTask(ctx, id, own ?? { startDate })
+  },
 })
 
 /** `days`: на сколько дней позже; отрицательное — раньше. */
@@ -153,12 +185,13 @@ const shiftTasks = taskChange<number>({
     Math.abs(days) <= MAX_TASK_SHIFT_DAYS
       ? ok(days)
       : invalid('days'),
-  async change(ctx, id, days) {
+  async change(ctx, id, days, bulk) {
     const found = await writableTask(ctx, id)
     if (!found.ok) return found
     const { start_date } = found.value
     if (start_date === null) return refuse(422, 'TASK_HAS_NO_DATE')
-    return updateTask(ctx, id, { startDate: addDays(start_date, days) })
+    const own = ownMove(found.value, bulk.zones, (day) => addDays(day, days))
+    return updateTask(ctx, id, own ?? { startDate: addDays(start_date, days) })
   },
 })
 

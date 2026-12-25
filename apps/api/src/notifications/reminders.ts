@@ -2,6 +2,7 @@ import { type Database, withProject } from '@alpi/db'
 import { can } from '@alpi/shared'
 import { type Kysely, sql } from 'kysely'
 import { effectivePermissions } from '../roles/access.ts'
+import { storedZoneSql } from '../time-zone/zones.ts'
 import {
   DEFAULT_MORNING_HOUR,
   DEFAULT_REMINDER_MINUTES,
@@ -14,6 +15,7 @@ import {
 // не в корзине, со временем начала, у которых начало (дата и время в часовом поясе проекта)
 // наступит через `reminder_minutes` ответственного или раньше: ответственному пишется
 // `task_reminder` о этом начале, если его ещё нет (уникальность в 0038_notifications).
+// Это момент: личный пояс человека его не сдвигает, и смена пояса второго напоминания не даёт.
 // Перенос задачи на другое время даёт новое напоминание; отключённому участнику — нет. У задачи без
 // даты (тикет crm-tasks/16) нет и времени: напоминания о ней нет, пока дату не поставят.
 //
@@ -23,10 +25,15 @@ import {
 //
 // Утреннее напоминание (тикет crm-tasks/18, решение владельца 2026-12-24, 13.0.5) — о задачах, которые
 // начинаются сегодня и времени не имеют. Раз в день на человека: первый запуск, который застал его час
-// (`morning_hour`) по поясу проекта, отмечает день в `morning_sent_on` и тем же запросом пишет
-// уведомления. Отметка и держит «не больше одного»: второй сервер ждёт строку настройки и видит
-// отмеченный день. День отмечается и без задач: задача, которая появилась позже, утреннего
-// напоминания не даёт — человек поставил её сам или получил «вам призначили задачу».
+// (`morning_hour`), отмечает день в `morning_sent_on` и тем же запросом пишет уведомления. День и час —
+// в личном поясе человека, без него — в поясе проекта (тикет crm-build/34); пояс, которого база не
+// знает, — тоже пояс проекта: команда одна на проект, и чужая настройка не должна её ронять. День назад
+// не идёт: человек сменил пояс на западный, где ещё вчера, — второго напоминания за тот же день нет; на
+// восточный, где уже завтра, — приходит за новый день, а закончившийся не догоняется, как и при простое
+// сервера.
+// Отметка и держит «не больше одного»: второй сервер ждёт строку настройки и видит отмеченный день.
+// День отмечается и без задач: задача, которая появилась позже, утреннего напоминания не даёт —
+// человек поставил её сам или получил «вам призначили задачу».
 // Сервер стоял в этот час — напоминание приходит после запуска, до конца того же дня. Часа нет из-за
 // перехода на летнее время — в следующий; повторился осенью — день уже отмечен.
 
@@ -120,13 +127,15 @@ export async function sendMorningReminders(
       with due as (
         select m.user_id, l.at::date as day
         from project p
-        cross join lateral (
-          select ${now.toISOString()}::timestamptz at time zone p.timezone as at
-        ) l
         join project_member m on m.project_id = p.id and m.disabled_at is null
           and m.role_id = any(${reading.map((role) => role.id)}::uuid[])
         join "user" u on u.id = m.user_id and not u.banned
         left join notification_setting ns on ns.project_id = p.id and ns.user_id = m.user_id
+        left join user_preference up on up.user_id = m.user_id
+        cross join lateral (
+          select ${now.toISOString()}::timestamptz
+            at time zone coalesce(${storedZoneSql(sql.ref('up.time_zone'))}, p.timezone) as at
+        ) l
         where p.id = ${id}
           -- Выключено (null) — сравнение не истинно.
           and extract(hour from l.at) >= case when ns.user_id is null

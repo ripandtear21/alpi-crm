@@ -11,6 +11,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import type { DealsPage } from '../deals/board.ts'
 import type { TaskScopeRole } from '../tasks/scope.ts'
 import { type ApiHarness, type SignedInUser, startApiHarness } from '../testing/api-harness.ts'
+import { zonesOf } from '../time-zone/zones.ts'
 import { compileFilter } from './compile.ts'
 
 // Условия фильтра сделок по задачам и товарам (тикет crm-filters/03): сводные поля задач
@@ -245,7 +246,7 @@ describe('условия по задачам и товарам сделки (crm
         .where(
           compileFilter('deals', parsed.filter, {
             actorId,
-            timezone: KYIV,
+            zones: zonesOf(KYIV, null),
             now: new Date(now),
             ...(tasks ? { tasks } : {}),
           }),
@@ -794,7 +795,10 @@ describe('условия по задачам и товарам сделки (crm
         const parsed = parseFilter('deals', { and: [condition] })
         expect(parsed.ok).toBe(true)
         if (!parsed.ok) continue
-        const where = compileFilter('deals', parsed.filter, { actorId: admin.id, timezone: KYIV })
+        const where = compileFilter('deals', parsed.filter, {
+          actorId: admin.id,
+          zones: zonesOf(KYIV, null),
+        })
         // Таблицы теста малы, и без запрета последовательного чтения план всегда был бы им:
         // запрет оставляет выбор между индексами — по сделке или чтением задач всего проекта.
         const plan = await h.owner.transaction().execute(async (trx) => {
@@ -838,7 +842,7 @@ describe('условия по задачам и товарам сделки (crm
         if (!parsed.ok) return []
         const where = compileFilter('deals', parsed.filter, {
           actorId: admin.id,
-          timezone: KYIV,
+          zones: zonesOf(KYIV, null),
           now: new Date('2026-12-03T10:00:00Z'),
         })
         const rows = await withProject(h.appDb, projectId, (trx) =>

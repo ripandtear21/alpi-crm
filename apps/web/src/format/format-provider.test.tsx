@@ -409,6 +409,9 @@ describe('FormatProvider: смена проекта и пользователя'
       timeFormat: '24h',
       nextTaskPrompt: true,
       nextTaskDays: 1,
+      timeZone: null,
+      timeZoneOffered: null,
+      projectTimeZone: null,
     })
   })
 

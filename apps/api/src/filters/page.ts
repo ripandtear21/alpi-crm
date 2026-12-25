@@ -45,6 +45,8 @@ export function textKey(column: string): SortKey {
 export interface PagePosition {
   v: string
   id: string
+  /** Личный пояс, в котором читается список (time-zone/zones.ts, cursorZone); нет — пояс проекта. */
+  z?: string
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -87,9 +89,8 @@ export function validCursorValue(cast: SortCast, value: string): boolean {
  * Курсор другой сортировки не подходит (400): страницы одной выдачи — с одной сортировкой.
  */
 export function encodePageCursor(sort: string, position: PagePosition): string {
-  return Buffer.from(JSON.stringify({ s: sort, v: position.v, id: position.id })).toString(
-    'base64url',
-  )
+  const { v, id, z } = position
+  return Buffer.from(JSON.stringify({ s: sort, v, id, z })).toString('base64url')
 }
 
 /** Курсор из строки запроса для сортировки `sort`; не тот — undefined. */

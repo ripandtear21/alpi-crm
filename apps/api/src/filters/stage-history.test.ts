@@ -9,6 +9,7 @@ import type { DealsPage } from '../deals/board.ts'
 import { DEAL_BULK_REGISTRY } from '../deals/bulk.ts'
 import { type ApiHarness, type SignedInUser, startApiHarness } from '../testing/api-harness.ts'
 import { createApiKey, createRole, type KeyClient } from '../testing/api-key.ts'
+import { zonesOf } from '../time-zone/zones.ts'
 import { compileFilter } from './compile.ts'
 
 // История этапов сделки (тикет crm-filters/15) на настоящем PostgreSQL: строки deal_stage_entry
@@ -356,7 +357,7 @@ describe('история этапов сделки (crm-filters/15)', () => {
           .where(
             compileFilter('deals', parsed.filter, {
               actorId: admin.id,
-              timezone: KYIV,
+              zones: zonesOf(KYIV, null),
               now: new Date(NOW),
             }),
           )
