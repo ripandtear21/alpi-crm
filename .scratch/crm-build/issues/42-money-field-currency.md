@@ -1,7 +1,8 @@
 # Заявки: валюта для числа без валюты у своего денежного поля
 
 Type: task
-Status: open
+Status: done 2026-12-25T21:46Z
+PR: #557
 Blocked by: 41
 Risk: high
 Source: решение управляющей сессии 2026-12-25 после сверки 36 пунктов, не слова владельца
@@ -29,16 +30,23 @@ Source: решение управляющей сессии 2026-12-25 после
 
 - [ ] Одна миграция вперёд и назад, тест на прежние строки и на откат с выбранной валютой.
   - evidence: test-run pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51818678910, «миграция 0099 вперёд и назад» success, 17 тестов: packages/db/src/intake-money-field-currency.test.ts, intake-deal-targets.test.ts, project-currencies.test.ts · linux - · eaa75b46b740ce299beff171bb4acf6d14e8daf7
+  - evidence: review pass · PR #557 · - - · c91c50d7b0770ab047b9e6a0e6d3731e2327ffff
 - [ ] Тесты: число без валюты, с валютой, с архивной валютой, поле без выбора, чужой проект, ключ API, поле не денежное.
   - evidence: test-run pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51818678910, все тесты файла apps/api/src/intake/money-field-currency.test.ts зелёные; весь прогон красный по другим причинам, они в разделе «Проверки» · linux - · eaa75b46b740ce299beff171bb4acf6d14e8daf7
+  - evidence: review pass · PR #557 · - - · c91c50d7b0770ab047b9e6a0e6d3731e2327ffff
 - [ ] Прежние запросы API и сопоставления не изменились.
   - evidence: test-run pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51818678910, прежние тесты apps/api/src/intake зелёные, в новом файле — «валюту не выбрали — как раньше»; весь прогон красный по другим причинам, они в разделе «Проверки» · linux - · eaa75b46b740ce299beff171bb4acf6d14e8daf7
+  - evidence: review pass · PR #557 · - - · c91c50d7b0770ab047b9e6a0e6d3731e2327ffff
 - [ ] Намеренные поломки пойманы.
   - evidence: test-run pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51818678910, поломки 1–4 success, 39 из 39, исходные тесты зелёные · linux - · eaa75b46b740ce299beff171bb4acf6d14e8daf7
+  - evidence: review pass · PR #557 · - - · c91c50d7b0770ab047b9e6a0e6d3731e2327ffff
 - [ ] Снимки экрана источника: 390 и 1440 px, обе темы, uk и ru.
   - evidence: screenshot pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51818678910, снимки success, 40 файлов в артефакте shots-build-42: карточка источника и окно полей, 390 и 1440 px, обе темы, uk и ru, данные выдуманные · linux dev · eaa75b46b740ce299beff171bb4acf6d14e8daf7
+  - evidence: review pass · PR #557 · - - · c91c50d7b0770ab047b9e6a0e6d3731e2327ffff
 - [ ] Малый прогон обновления базы с 6de299d2 на итоговом коммите main зелёный.
+  - evidence: review pass · PR #557 · - - · c91c50d7b0770ab047b9e6a0e6d3731e2327ffff
 - [ ] `pnpm verify` зелёный (CI).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51820880166 · ci - · c91c50d7b0770ab047b9e6a0e6d3731e2327ffff
 
 ## Результат
 
