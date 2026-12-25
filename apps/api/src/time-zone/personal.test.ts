@@ -694,6 +694,10 @@ describe('день смотрящего', () => {
         const none = await commands(path, plain)
         const same = await commands(path, viewer)
         expect(texts(none), path).toEqual(texts(same))
+        // Списку задач без фильтра пояс проекта отдельно не нужен, остальным — одно чтение, как прежде.
+        const reads = none.filter((command) => PROJECT_ZONE.test(command.sql)).length
+        const plainTasks = path.startsWith('/v1/tasks') && !path.includes('filter=')
+        expect(reads, path).toBe(plainTasks ? 0 : 1)
         expect(
           zonesIn(none).filter((name) => name !== KYIV),
           path,
