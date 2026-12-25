@@ -44,6 +44,8 @@ export interface PipedriveSyncEnv {
    * по умолчанию 50 — решение владельца по В5). Её читают тикеты 19 и 20.
    */
   backgroundShare: number
+  /** Сколько места ночная сверка оставляет на диске, МБ (PIPEDRIVE_SYNC_MIN_FREE_MB). */
+  minFreeMb: number
 }
 
 /** Опрос Pipedrive по умолчанию — каждые 10 минут (spec.md, «Поток изменений»). */
@@ -52,6 +54,8 @@ export const DEFAULT_PIPEDRIVE_POLL_MINUTES = 10
 export const DEFAULT_PIPEDRIVE_RECONCILE_CRON = '0 2 * * *'
 /** Доля фоновой загрузки по умолчанию, % (В5). */
 export const DEFAULT_PIPEDRIVE_BACKGROUND_SHARE = 50
+/** Сколько места ночная сверка оставляет на диске по умолчанию, МБ (тикет crm-pipedrive-sync/40). */
+export const DEFAULT_PIPEDRIVE_MIN_FREE_MB = 2048
 
 /** Короче ключ подписи cookie и шифрования секретов 2FA не принимаем. */
 const MIN_SECRET_LENGTH = 32
@@ -124,6 +128,12 @@ function readInteger(value: string | undefined, min: number, max: number, fallba
   const n = Number(text)
   return n >= min && n <= max ? n : undefined
 }
+
+/** PIPEDRIVE_SYNC_MIN_FREE_MB; не число в границах — undefined. */
+export const readMinFreeMb = (env: NodeJS.ProcessEnv) =>
+  readInteger(env.PIPEDRIVE_SYNC_MIN_FREE_MB, 1, 9999, DEFAULT_PIPEDRIVE_MIN_FREE_MB)
+export const MIN_FREE_MB_WRONG =
+  'PIPEDRIVE_SYNC_MIN_FREE_MB: ожидается целое число мегабайт от 1 до 9999'
 
 /** Часть поля cron: `*`, число или диапазон, с шагом или без (`*\/15`, `1-5`, `30`). */
 const CRON_PART = /^(?:\*|(\d{1,2})(?:-(\d{1,2}))?)(?:\/(\d{1,2}))?$/
@@ -200,11 +210,14 @@ function readPipedriveSync(env: NodeJS.ProcessEnv, problems: string[]): Pipedriv
   if (backgroundShare === undefined) {
     problems.push('PIPEDRIVE_SYNC_BACKGROUND_SHARE: ожидается целое число процентов от 1 до 100')
   }
+  const minFreeMb = readMinFreeMb(env)
+  if (minFreeMb === undefined) problems.push(MIN_FREE_MB_WRONG)
   return {
     token: token === '' ? null : token,
     pollMinutes: pollMinutes ?? DEFAULT_PIPEDRIVE_POLL_MINUTES,
     reconcileCron,
     backgroundShare: backgroundShare ?? DEFAULT_PIPEDRIVE_BACKGROUND_SHARE,
+    minFreeMb: minFreeMb ?? DEFAULT_PIPEDRIVE_MIN_FREE_MB,
   }
 }
 

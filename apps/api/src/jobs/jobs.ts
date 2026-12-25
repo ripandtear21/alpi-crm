@@ -252,6 +252,8 @@ export interface PipedriveJobsOptions {
    * (PIPEDRIVE_SYNC_BACKGROUND_SHARE; тикет crm-pipedrive-sync/19). Не задана — 50 (В5).
    */
   backgroundShare?: number
+  /** Сколько места ночная сверка оставляет на диске, МБ (PIPEDRIVE_SYNC_MIN_FREE_MB). Не задано — 2048. */
+  minFreeMb?: number
   /**
    * Хранилище содержимого файлов — то же, что у маршрутов файлов: перенос файлов Pipedrive
    * (тикет crm-pipedrive-sync/20) кладёт в него скачанное. Не задано — файлы не переносятся.
@@ -495,7 +497,7 @@ export async function startJobs(options: JobsOptions): Promise<Jobs> {
     await boss.send(QUEUES.fieldIndex, message, { singletonKey: message.fieldId })
   }
   if (options.pipedrive)
-    await startPipedriveJobs(boss, options.db, options.pipedrive, polling, schedule)
+    await startPipedriveJobs(boss, options, options.pipedrive, polling, schedule)
   if (schedule) {
     await boss.schedule(QUEUES.trashPurge, TRASH_PURGE_CRON, null, { tz: TIMEZONE })
     await boss.schedule(QUEUES.signInPurge, SIGN_IN_PURGE_CRON, null, { tz: TIMEZONE })
@@ -591,7 +593,7 @@ async function refuseInMirror(db: Kysely<Database>, projectId: string): Promise<
  */
 async function startPipedriveJobs(
   boss: PgBoss,
-  db: Kysely<Database>,
+  { db, connectionString }: Pick<JobsOptions, 'db' | 'connectionString'>,
   pd: PipedriveJobsOptions,
   polling: { pollingIntervalSeconds?: number },
   schedule: boolean,
@@ -622,7 +624,12 @@ async function startPipedriveJobs(
     await runSyncJob('pipedrive-poll', () => runPoll({ ...sync(), fieldCache }), pd.token, log)
   })
   await boss.work(PIPEDRIVE_QUEUES.reconcile, polling, async () => {
-    await runSyncJob('pipedrive-reconcile', () => runReconcile(sync()), pd.token, log)
+    await runSyncJob(
+      'pipedrive-reconcile',
+      () => runReconcile({ ...sync(), minFreeMb: pd.minFreeMb, databaseUrl: connectionString }),
+      pd.token,
+      log,
+    )
   })
   await boss.work<RefreshMessage>(PIPEDRIVE_QUEUES.refresh, polling, async (batch) => {
     for (const job of batch) {

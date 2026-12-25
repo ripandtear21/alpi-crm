@@ -57,6 +57,7 @@ services:
       PIPEDRIVE_SYNC_POLL_MINUTES: ${PIPEDRIVE_SYNC_POLL_MINUTES:-}
       PIPEDRIVE_SYNC_RECONCILE_CRON: ${PIPEDRIVE_SYNC_RECONCILE_CRON:-}
       PIPEDRIVE_SYNC_BACKGROUND_SHARE: ${PIPEDRIVE_SYNC_BACKGROUND_SHARE:-}
+      PIPEDRIVE_SYNC_MIN_FREE_MB: ${PIPEDRIVE_SYNC_MIN_FREE_MB:-}
       # Файлы пользователей — на своём томе: переживают пересборку образа.
       STORAGE_DIR: /data/files
     volumes:

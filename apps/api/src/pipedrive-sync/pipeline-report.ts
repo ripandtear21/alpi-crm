@@ -55,7 +55,7 @@ export async function pipelineRows(ctx: LoadContext): Promise<PipelineRow[]> {
     number,
     { stage: number; currency: string; pipeline: number | null; cents: number } | null
   >()
-  for await (const raw of ctx.items('deals')) {
+  for await (const raw of ctx.brief('deals')) {
     const id = recordId(raw)
     if (!id) continue
     const deal = raw as Record<string, unknown>
