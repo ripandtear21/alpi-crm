@@ -39,24 +39,32 @@ Source: пункт 30 решения владельца 2026-12-24 (`.scratch/cr
 
 - [ ] Тест: Киев, Мадрид, Нью-Йорк и Токио; граница суток; обе даты перевода часов, в том числе разные недели перевода у Европы и США. Общий модуль сверен с PostgreSQL.
   - evidence: test-run pass · `pnpm vitest run` exit 0, GitHub Actions, прогон 51689500677, в нём packages/shared/src/time-zone/index.test.ts, apps/api/src/time-zone/postgres.test.ts, apps/api/src/time-zone/personal.test.ts · linux - · 944f37ac59d33b6a1785bcbb04f7eaee0fac9e8b
+  - evidence: test-run pass · `pnpm vitest run` exit 0, GitHub Actions, прогон 51694891668, в нём packages/shared/src/time-zone/index.test.ts, apps/api/src/time-zone/postgres.test.ts, apps/api/src/time-zone/personal.test.ts · linux - · 669149dcfc3f1b646e4d6f2f0f0729d40e7d00ab
 - [ ] Тест: человек без настройки — ответы, текст запроса и число запросов прежние; ключ API — прежние.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/time-zone/personal.test.ts` exit 0, GitHub Actions, прогон 51691132735 · linux - · 3691d2f72c4ba4ee9450e17dfdb34ce1551b0597
+  - evidence: test-run pass · `pnpm vitest run` exit 0, GitHub Actions, прогон 51694891668, в нём apps/api/src/time-zone/personal.test.ts · linux - · 669149dcfc3f1b646e4d6f2f0f0729d40e7d00ab
 - [ ] Тест: одна задача со временем у двух людей — один момент; задача на день — одна дата.
   - evidence: test-run pass · `pnpm vitest run` exit 0, GitHub Actions, прогон 51689500677, в нём apps/api/src/time-zone/personal.test.ts · linux - · 944f37ac59d33b6a1785bcbb04f7eaee0fac9e8b
+  - evidence: test-run pass · `pnpm vitest run` exit 0, GitHub Actions, прогон 51694891668, в нём apps/api/src/time-zone/personal.test.ts · linux - · 669149dcfc3f1b646e4d6f2f0f0729d40e7d00ab
 - [ ] Тест: напоминание и утренний список по одному разу при смене пояса в тот же день.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/notifications/morning-reminders.test.ts` exit 0, GitHub Actions, прогон 51691132735; напоминание к часу — reminders.test.ts, прогон 51689500677 · linux - · 3691d2f72c4ba4ee9450e17dfdb34ce1551b0597
+  - evidence: test-run pass · `pnpm vitest run` exit 0, GitHub Actions, прогон 51694891668, в нём apps/api/src/notifications/morning-reminders.test.ts, apps/api/src/notifications/reminders.test.ts · linux - · 669149dcfc3f1b646e4d6f2f0f0729d40e7d00ab
 - [ ] Тест: сервер считает «сегодня» и «просрочено» тем же общим модулем, что и экран; пояс процесса сервера день не решает.
   - evidence: test-run pass · `pnpm vitest run` exit 0, GitHub Actions, прогон 51689500677, в нём apps/api/src/time-zone/postgres.test.ts, apps/api/src/time-zone/personal.test.ts · linux - · 944f37ac59d33b6a1785bcbb04f7eaee0fac9e8b
+  - evidence: test-run pass · `pnpm vitest run` exit 0, GitHub Actions, прогон 51694891668, в нём apps/api/src/time-zone/postgres.test.ts, apps/api/src/time-zone/personal.test.ts · linux - · 669149dcfc3f1b646e4d6f2f0f0729d40e7d00ab
 - [ ] Тест: пояс сменили между страницами — строки не потеряны и не повторены.
   - evidence: test-run pass · `pnpm vitest run` exit 0, GitHub Actions, прогон 51689500677, в нём apps/api/src/time-zone/personal.test.ts · linux - · 944f37ac59d33b6a1785bcbb04f7eaee0fac9e8b
+  - evidence: test-run pass · `pnpm vitest run` exit 0, GitHub Actions, прогон 51694891668, в нём apps/api/src/time-zone/personal.test.ts · linux - · 669149dcfc3f1b646e4d6f2f0f0729d40e7d00ab
 - [ ] Тест: массовая операция и выгрузка считают в поясе запуска, когда настройку сменили после него.
   - evidence: test-run pass · `pnpm vitest run` exit 0, GitHub Actions, прогон 51689500677, в нём apps/api/src/time-zone/personal.test.ts · linux - · 944f37ac59d33b6a1785bcbb04f7eaee0fac9e8b
+  - evidence: test-run pass · `pnpm vitest run` exit 0, GitHub Actions, прогон 51694891668, в нём apps/api/src/time-zone/personal.test.ts · linux - · 669149dcfc3f1b646e4d6f2f0f0729d40e7d00ab
 - [ ] Перечень мест сервера, где пояс берётся, — в «Результате»; место без явного пояса не собирается.
   - evidence: commit pass · crm-build/34: Результат — где берётся пояс, скорость, решения; место без пояса не собирается — typecheck, прогон 51685816503 · - - · 5d2cbff810b0da0f591e56878dc9a1442a6edf3f
 - [ ] Таблица скорости до и после.
   - evidence: test-run pass · `pnpm vitest run apps/api/src/time-zone/speed.test.ts` exit 0, GitHub Actions, прогон 51689495131 · linux - · 944f37ac59d33b6a1785bcbb04f7eaee0fac9e8b
 - [ ] `pnpm verify` зелёный (CI).
   - evidence: test-run pass · `pnpm verify` по частям exit 0, GitHub Actions, прогон 51689500677; итоговый коммит проверяет CI этого PR · linux - · 944f37ac59d33b6a1785bcbb04f7eaee0fac9e8b
+  - evidence: test-run pass · `pnpm verify` по частям exit 0, GitHub Actions, прогон 51694891668; итоговый коммит проверяет CI этого PR · linux - · 669149dcfc3f1b646e4d6f2f0f0729d40e7d00ab
 
 Проверка: линзы `correctness` и `simplification`, полное ревью ветки (риск высокий: сроки задач).
 
@@ -136,17 +144,17 @@ Source: пункт 30 решения владельца 2026-12-24 (`.scratch/cr
 
   Причина — форма условия. Без настройки понедельник вычисляет сама база прямо в условии. При выборе плана она его не знает: ждёт 200 000 строк по дате начала, получает 445 680 и идёт через индекс, который отсекает лишь четверть таблицы. С личным поясом понедельник приходит готовой датой, и база читает таблицу подряд. Проверка по `explain (analyze, buffers)`: в запросе без настройки заменили только понедельник на готовую дату — 245 → 51 мс, у Мадрида 60, у Нью-Йорка 54. Прежний запрос в этом тикете не менялся; ускорить его так же можно отдельно.
 
-**Скорость исправлений проверки #530** (незнакомый базе пояс). Тот же объём, пояс — Мадрид у всех; до исправлений (`71821e21`) и после, по 60 запросов. Прогон 51694072503, `d1bdb307`; потом код сервера не менялся.
+**Скорость исправлений проверки #530** (незнакомый базе пояс). Тот же объём, пояс — Мадрид у всех; до исправлений (`71821e21`) и после, по 60 запросов. Прогон 51694900474, `95980e8d`: код сервера — как в этом PR.
 
 | Запрос | до: 50 % / 95 %, мс | после: 50 % / 95 %, мс | к прежнему на 95 % |
 |---|---|---|---|
-| задачи: мои открытые | 26 / 29 | 25 / 28 | -1 % |
-| задачи: фильтр «сегодня» | 146 / 159 | 149 / 163 | 3 % |
-| сделки: по следующей задаче | 453 / 469 | 460 / 486 | 4 % |
-| контакты: «створено», дата задачи | 9 / 18 | 10 / 20 | 15 % |
-| напоминания: утро, первый запуск дня | 4 / 4 | 4 / 4 | 2 % |
-| напоминания: утро, обычная минута | 2 / 2 | 2 / 2 | 10 % |
-| напоминания: к часу | 48 / 49 | 48 / 53 | 8 % |
+| задачи: мои открытые | 25 / 28 | 26 / 29 | 1 % |
+| задачи: фильтр «сегодня» | 112 / 123 | 113 / 122 | -0 % |
+| сделки: по следующей задаче | 388 / 409 | 386 / 404 | -1 % |
+| контакты: «створено», дата задачи | 9 / 12 | 8 / 11 | -9 % |
+| напоминания: утро, первый запуск дня | 4 / 5 | 4 / 5 | -2 % |
+| напоминания: утро, обычная минута | 2 / 3 | 2 / 3 | -4 % |
+| напоминания: к часу | 48 / 52 | 48 / 51 | -2 % |
 
 **Решения исполнителя**
 
@@ -166,6 +174,7 @@ Source: пункт 30 решения владельца 2026-12-24 (`.scratch/cr
   - «день продажи — в поясе смотрящего»: момент в тесте попадал в 3 декабря в обоих поясах. Взят тот, где дни разные; добавлены проигрыш и товар.
   - «утреннее — день идёт назад»: правило стоит дважды, при выборе людей и при отметке дня, и поломка одного места ничего не меняла. Теперь ломаются оба, а в тесте есть вчерашняя задача.
 - Повтор этих трёх и три новые поломки — 51691132735: все шесть пойманы, `131d1c09`; исходные тесты, формат и typecheck там же зелёные.
+- Исправления проверки #530: полный CI — 51694891668, зелёный: 9 164 теста vitest (2 пропущены), 68 e2e, `47b8767f`. Поломки — 51694891731: 17 (10 новых на незнакомый пояс, регистр имён, лишние чтения и порцию, 7 прежних), пойманы все; формат и typecheck там же зелёные. После этого менялись только документы.
 
 **Возможные продолжения**, в этом тикете не делали:
 
