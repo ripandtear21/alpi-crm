@@ -30,13 +30,21 @@ Source: пункт 34 списка, который владелец одобри
 ## Done when
 
 - [ ] Одна миграция вперёд и назад. Откат отказывает, если в данных есть валюта вне трёх.
+  - evidence: test-run pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51784408227, тесты 1–6 success: packages/db/src/project-currencies.test.ts · linux - · e4c10d02b43c2ed7b98a2c01375b909bbd7c4abc
 - [ ] Замер миграции на 220 тыс. сделок, загруженных кодом 6de299d2: сколько ждёт таблица сделок. Дольше минуты — сообщить до слияния.
+  - evidence: test-run pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51783687050, «обновление, полный объём» success: запись сделки ждала не дольше 421 мс, чтение — 8 мс · linux - · 025584dfff289338e28d65a1a3554dfe710f0dfa
 - [ ] Отпечатки до и после обновления той же базы равны: суммы и валюты сделок, отборы, итоги, файл выгрузки, ответы API.
+  - evidence: test-run pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51783687050, «обновление, полный объём» success: отпечаток, 909 ответов API, 70 запросов по валютам, итогам и выгрузке · linux - · 025584dfff289338e28d65a1a3554dfe710f0dfa
 - [ ] Тест: архивная валюта в старой сделке, отборе, копии, слиянии, отмене; в новой сделке — отказ; валюта другого проекта — отказ.
+  - evidence: test-run pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51784408227, тесты 1–6 success: apps/api/src/currencies/currencies.test.ts · linux - · e4c10d02b43c2ed7b98a2c01375b909bbd7c4abc
 - [ ] Тест: переезд сделки между проектами, где в другом проекте этой валюты нет или она в архиве: сумма и валюта не меняются.
+  - evidence: test-run pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51784408227, тесты 1–6 success: apps/api/src/pipedrive-sync/deals.test.ts, describe «валюты проекта» · linux - · e4c10d02b43c2ed7b98a2c01375b909bbd7c4abc
 - [ ] Тест: права на экран и API, ключ API, проект-зеркало.
+  - evidence: test-run pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51784408227, тесты 1–6 success: currencies.test.ts, currencies-page.test.tsx · linux - · e4c10d02b43c2ed7b98a2c01375b909bbd7c4abc
 - [ ] Списки и канбан не медленнее прежнего больше чем на 20 %, замер в одном прогоне.
+  - evidence: test-run pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51783687050, «обновление, полный объём» success: сумма медиан 24 адресов 3923 → 3897 мс · linux - · 025584dfff289338e28d65a1a3554dfe710f0dfa
 - [ ] Снимки экрана настроек: 390 и 1440 px, обе темы, uk и ru.
+  - evidence: screenshot pass · .scratch/crm-build/evidence/38-currencies-{390,1440}-{light,dark}-{uk,ru}.png, прогон 51781007406 · linux dev · 095db9c44ec8e685b5e658afe8acf0f8143fa570
 - [ ] `pnpm verify` зелёный (CI).
 
 ## Результат
