@@ -1,7 +1,8 @@
 # Файл сделок: телефон с добавочным без апострофа, все номера и email контакта
 
 Type: task
-Status: open 2026-12-25T05:30Z
+Status: done 2026-12-25T14:32Z
+PR: #551
 Blocked by: None
 Risk: high
 Source: пункт 20 списка, который владелец одобрил целиком 2026-12-24 (`.scratch/crm-mvp/spec.md`, 13.0.5); остаток нашла сверка с кодом 2026-12-25. Способ — решение управляющей сессии, не слова владельца
@@ -29,15 +30,20 @@ Source: пункт 20 списка, который владелец одобри
 - [ ] Тест: добавочный, точки, скобки — без апострофа; `=1+1`, `+1+cmd|'/c calc'!A1`, `+380 доб. =1`, `@SUM(1)`, `-2+3` в колонке телефона и вне её — с апострофом.
   - evidence: test-run pass · GitHub Actions 51767960773: vitest csv.test.ts, код 0; без трёх примеров вне колонок телефонов, они добавлены позже · linux - · fa2769c6
   - evidence: test-run pass · GitHub Actions 51771810894: vitest csv.test.ts, все примеры, код 0 · linux - · b279a781
+  - evidence: review pass · PR #551 · - - · 6f46789effba402794879bcc4a63a8e424d175b8
 - [ ] Тест: контакт с тремя номерами и двумя email; без контакта; контакт, закрытый для роли; поле, закрытое для роли.
   - evidence: test-run pass · GitHub Actions 51767960773: vitest list-columns, related-columns, trashed-contact-columns, код 0 · linux - · fa2769c6
   - evidence: test-run pass · GitHub Actions 51771810894: vitest list-columns, related-columns, trashed-contact-columns, код 0 · linux - · b279a781
+  - evidence: review pass · PR #551 · - - · 6f46789effba402794879bcc4a63a8e424d175b8
 - [ ] Замер выгрузки на 220 тыс. сделок в одном прогоне с прежней версией: не медленнее чем на 15 %.
   - evidence: test-run pass · GitHub Actions 51791092207: медианы восьми заданий от −0,6 до +2,2 % при пороге 15 %; шесть заданий красные не из-за скорости, а из-за отличия столбцов, его разбирает сверка 51795625442 · linux - · b279a781
+  - evidence: review pass · PR #551 · - - · 6f46789effba402794879bcc4a63a8e424d175b8
 - [ ] Поломка кода к каждому правилу роняет тест. Данные выдуманные.
   - evidence: test-run pass · GitHub Actions 51767960773: 64 поломки из 64 красные · linux - · fa2769c6
   - evidence: test-run pass · GitHub Actions 51771810894: 70 поломок из 70 красные, исходные тесты зелёные · linux - · b279a781
+  - evidence: review pass · PR #551 · - - · 6f46789effba402794879bcc4a63a8e424d175b8
 - [ ] `pnpm verify` зелёный (CI).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51798696078 · ci - · 6f46789effba402794879bcc4a63a8e424d175b8
 
 ## Результат
 
