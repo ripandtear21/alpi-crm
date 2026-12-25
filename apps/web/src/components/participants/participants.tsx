@@ -14,7 +14,7 @@ import './participants.css'
 // уже известными именами и вызывает действия; отказ действия показывает текстом errorText.
 
 /** Наибольшая длина роли — как в API (MAX_ROLE_LENGTH в apps/api/src/deals/deals.ts). */
-const MAX_ROLE_LENGTH = 100
+export const MAX_ROLE_LENGTH = 100
 
 export interface ParticipantRow {
   contactId: string
