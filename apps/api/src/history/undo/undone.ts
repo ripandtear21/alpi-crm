@@ -1,0 +1,245 @@
+import { isDeepStrictEqual } from 'node:util'
+import type { Database } from '@alpi/db'
+import { type Kysely, sql, type Transaction } from 'kysely'
+import type { RecordRef } from './engine.ts'
+import type { UndoContext, UndoEntityHandler, UndoInspectRecord, UndoRegistry } from './registry.ts'
+
+// Операции, отменённые после отменяемых (тикет crm-history/17). А сменила этап 1 → 2, Б — 2 → 3, Б
+// отменили: строки Б и её отмены есть в истории, но сделка снова там, где её оставила А, и отмене А
+// они не мешают. Остальные чужие строки — человека, ключа, заявки, другой операции — мешают, как
+// прежде.
+//
+// Строки пары «операция и её отмена» не считаются чужой правкой поля записи, только если верно всё:
+// - операция помечена этой отменой (`undone_by`): остановленная отмена пометку снимает, и операция
+//   снова мешает — даже там, где отмена успела вернуть запись;
+// - отчёт отмены говорит «повернуто» именно об этой записи и этом поле: пропущенное и то, о чём
+//   отчёт молчит (задачи, перешедшие со сделкой; строки товаров в истории сделки), мешает;
+// - между строками пары нет строк самих отменяемых операций по этому полю: иначе отмена вернула
+//   значение, которое было до них, а не то, что оставили они;
+// - значение сейчас — то, что оставили отменяемые операции (или уже прежнее, до них). Разошлось —
+//   его записали мимо истории (синхронизация Pipedrive), и оно остаётся: CHANGED_AFTER.
+//
+// Поле, значение которого прочитать нечем, считается разошедшимся. Отчёт отмены — без индекса по
+// записи, поэтому читается один раз на порцию записей, а не на каждую (action.ts, engine.ts).
+
+/** id строк истории (`change_log`), которые отменяемым операциям не мешают. */
+export type UndoneRows = ReadonlySet<string>
+
+/** Поля-состояния: значение — время, но важно только, есть ли оно (в корзине, в архиве). */
+export const STATE_FIELDS: readonly string[] = ['deletedAt', 'archivedAt']
+
+/** Списки, у которых порядок ничего не значит: возвращённый участник встаёт в конец. */
+const SET_FIELDS: readonly string[] = ['labels', 'participants']
+
+/** id записи → поле → значение сейчас, в том же виде, что в истории. */
+export type CurrentValues = ReadonlyMap<string, ReadonlyMap<string, unknown>>
+
+export interface UndoneQuery {
+  type: string
+  ids: readonly string[]
+  /** Отменяемые операции. */
+  operationIds: readonly string[]
+  /** Только эти поля; не названы — все. */
+  fields?: readonly string[]
+  /** Значения сейчас полей записей; `value` — то, что оставили отменяемые операции. */
+  current: (records: readonly UndoInspectRecord[]) => Promise<CurrentValues>
+}
+
+interface HistoryRow {
+  id: string
+  entity_id: string
+  field: string
+  before: unknown
+  after: unknown
+  /** Значения в истории нет (SQL NULL, а не null в JSON). */
+  no_before: boolean
+  no_after: boolean
+  /** Отмена, которой принадлежит строка: сама отмена или та, что отменила операцию строки. */
+  undo_id: string
+  /** Строка отменённой операции, а не самой отмены. */
+  undone: boolean
+  /** Строка отменяемых операций. */
+  own: boolean
+  /** Строка уже идущей отмены этих операций. */
+  self: boolean
+}
+
+/** Поле записи, чужие строки которого не мешают, если значение сейчас — одно из `expected`. */
+interface Claim {
+  entityId: string
+  field: string
+  rowIds: string[]
+  expected: unknown[]
+  /** Первая строка идущей отмены: значение, каким она его нашла, — «было» этой строки. */
+  self: HistoryRow | undefined
+}
+
+const placeOf = (undoId: string, entityId: string, field: string) =>
+  `${undoId}/${entityId}/${field}`
+
+/** Строки истории записей `ids`, которые не мешают отмене операций `operationIds`. */
+export async function undoneRows(db: Kysely<Database>, query: UndoneQuery): Promise<Set<string>> {
+  const { type, ids, operationIds, fields, current } = query
+  if (ids.length === 0 || operationIds.length === 0) return new Set()
+  const ops = sql`${[...operationIds]}::uuid[]`
+  const { rows } = await sql<HistoryRow>`
+    select c.id, c.entity_id, c.field, c.before, c.after,
+      c.before is null as no_before, c.after is null as no_after,
+      coalesce(o.undone_by, o.id) as undo_id, o.undone_by is not null as undone,
+      o.id = any(${ops}) as own,
+      o.id = any(array(
+        select s.undone_by from history_operation s
+        where s.id = any(${ops}) and s.undone_by is not null
+      )) as self
+    from change_log c
+    join history_operation o on o.project_id = c.project_id and o.id = c.operation_id
+    where c.entity_type = ${type} and c.entity_id = any(${[...ids]}::uuid[]) and c.source is null
+      and ${fields ? sql`c.field = any(${[...fields]}::text[])` : sql`true`}
+      and (o.id = any(${ops}) or o.undone_by is not null or o.kind = 'undo')
+    order by coalesce(c.recorded_at, c.occurred_at), c.id
+  `.execute(db)
+
+  const reverted = await revertedPlaces(
+    db,
+    type,
+    rows.filter((row) => row.undone && !row.own),
+  )
+  if (reverted.size === 0) return new Set()
+
+  const places = new Map<string, HistoryRow[]>()
+  for (const row of rows) {
+    const place = `${row.entity_id}/${row.field}`
+    places.set(place, [...(places.get(place) ?? []), row])
+  }
+  const claims = [...places.values()].flatMap((history) => claimOf(history, reverted) ?? [])
+
+  const values = new Map<string, { field: string; value: unknown }[]>()
+  for (const { entityId, field, expected, self } of claims) {
+    if (self) continue
+    values.set(entityId, [...(values.get(entityId) ?? []), { field, value: expected[0] }])
+  }
+  const now: CurrentValues =
+    values.size > 0
+      ? await current([...values].map(([id, own]) => ({ id, values: own })))
+      : new Map()
+
+  const undone = new Set<string>()
+  for (const { entityId, field, rowIds, expected, self } of claims) {
+    const found = self ? self.before : now.get(entityId)?.get(field)
+    if (found === undefined || !expected.some((value) => sameValue(field, value, found))) continue
+    for (const id of rowIds) undone.add(id)
+  }
+  return undone
+}
+
+/** Поля записей, о которых отчёты отмен строк `rows` говорят «повернуто» (placeOf). */
+async function revertedPlaces(
+  db: Kysely<Database>,
+  type: string,
+  rows: readonly HistoryRow[],
+): Promise<Set<string>> {
+  if (rows.length === 0) return new Set()
+  const undoIds = [...new Set(rows.map((row) => row.undo_id))]
+  const entityIds = [...new Set(rows.map((row) => row.entity_id))]
+  const items = await sql<{ undo_id: string; entity_id: string; field: string }>`
+    select undo_id, entity_id, field from history_undo_item
+    where undo_id = any(${undoIds}::uuid[]) and entity_type = ${type}
+      and entity_id = any(${entityIds}::uuid[]) and field is not null and outcome = 'reverted'
+  `.execute(db)
+  return new Set(items.rows.map((item) => placeOf(item.undo_id, item.entity_id, item.field)))
+}
+
+/** Что из истории одного поля записи (по порядку) отменено после отменяемых операций; null — ничего. */
+function claimOf(history: readonly HistoryRow[], reverted: ReadonlySet<string>): Claim | null {
+  const others = history.filter((row) => !row.own && !row.self)
+  const ignored = new Set<HistoryRow>()
+  for (const undoId of new Set(others.flatMap((row) => (row.undone ? [row.undo_id] : [])))) {
+    const pair = others.filter((row) => row.undo_id === undoId)
+    const [first] = pair
+    const last = pair.at(-1)
+    if (!first || !last || !reverted.has(placeOf(undoId, first.entity_id, first.field))) continue
+    const between = history.slice(history.indexOf(first), history.indexOf(last))
+    if (between.some((row) => row.own)) continue
+    for (const row of pair) ignored.add(row)
+  }
+  const [first] = ignored.size > 0 ? history.filter((row) => ignored.has(row)) : []
+  if (!first) return null
+
+  // Поля, которого отменяемые операции не меняли (созданная запись, второе поле пары), они оставили
+  // таким, каким его застала первая из отменённых операций.
+  const own = history.filter((row) => row.own)
+  const [firstOwn] = own
+  const lastOwn = own.at(-1)
+  const expected: unknown[] = []
+  if (!lastOwn) {
+    if (!first.no_before) expected.push(first.before)
+  } else if (!lastOwn.no_after) {
+    expected.push(lastOwn.after)
+    if (firstOwn && !firstOwn.no_before) expected.push(firstOwn.before)
+  }
+  if (expected.length === 0) return null
+  return {
+    entityId: first.entity_id,
+    field: first.field,
+    rowIds: [...ignored].map((row) => row.id),
+    expected,
+    self: history.find((row) => row.self),
+  }
+}
+
+function sameValue(field: string, a: unknown, b: unknown): boolean {
+  if (STATE_FIELDS.includes(field)) return (a === null) === (b === null)
+  if (SET_FIELDS.includes(field) && Array.isArray(a) && Array.isArray(b)) {
+    return a.length === b.length && a.every((x) => b.some((y) => isDeepStrictEqual(x, y)))
+  }
+  return isDeepStrictEqual(a, b)
+}
+
+/**
+ * То же для записей `refs` всех видов: значения сейчас дают обработчики `registry`. Считается один
+ * раз на порцию — и в предпросмотре, и в отмене (под блокировками порции).
+ */
+export async function undoneEdits(
+  trx: Transaction<Database>,
+  registry: UndoRegistry,
+  ctx: UndoContext,
+  operationIds: readonly string[],
+  refs: readonly RecordRef[],
+): Promise<Set<string>> {
+  const undone = new Set<string>()
+  for (const type of new Set(refs.map((ref) => ref.entityType))) {
+    const handler = registry.get(type)
+    if (!handler) continue
+    const ids = refs.flatMap((ref) => (ref.entityType === type ? [ref.entityId] : []))
+    const rows = await undoneRows(trx, {
+      type,
+      ids,
+      operationIds,
+      current: (records) => valuesNow(trx, handler, ctx, operationIds, records),
+    })
+    for (const id of rows) undone.add(id)
+  }
+  return undone
+}
+
+/** Значения сейчас: сверяемые поля читает `inspect`, остальные — `current` обработчика. */
+async function valuesNow(
+  trx: Transaction<Database>,
+  handler: UndoEntityHandler,
+  ctx: UndoContext,
+  operationIds: readonly string[],
+  records: readonly UndoInspectRecord[],
+): Promise<CurrentValues> {
+  const inspected = await handler.inspect?.(trx, records, ctx, operationIds, { lock: false })
+  const others = await handler.current?.(
+    trx,
+    records.map((record) => record.id),
+  )
+  return new Map(
+    records.map(({ id }): [string, Map<string, unknown>] => {
+      const own = new Map<string, unknown>(others?.get(id) ?? [])
+      for (const [field, { current }] of inspected?.get(id) ?? []) own.set(field, current)
+      return [id, own]
+    }),
+  )
+}

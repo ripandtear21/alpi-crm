@@ -628,8 +628,8 @@ describe('массовые действия с задачами', () => {
     const second = await ops.bulk(admin, 'tasks.shift', [id], { days: 1 })
     await ops.undo(admin, second.id)
     expect((await rowOf(id)).start).toBe('2026-12-11')
-    expect((await ops.undo(admin, first.id)).counts.records.reverted).toBe(0)
-    expect((await rowOf(id)).start).toBe('2026-12-11')
+    expect((await ops.undo(admin, first.id)).counts.records.reverted).toBe(1)
+    expect((await rowOf(id)).start).toBe('2026-12-10')
   })
 
   // ---- Обрыв и повтор -------------------------------------------------------------------------

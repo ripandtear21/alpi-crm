@@ -12,6 +12,7 @@ import {
   restoreOrganization,
   trashOrganization,
 } from '../../organizations/organizations.ts'
+import { isoOrNull } from '../../pipelines/directory.ts'
 import { taskWritePredicate } from '../../tasks/scope.ts'
 import { ENTITY_RESOURCE } from '../../timeline/entity.ts'
 import {
@@ -47,6 +48,20 @@ function stateOf(row: {
 }): UndoRecordState {
   if (row.merged_into_id) return { kind: 'merged', intoId: row.merged_into_id }
   return row.deleted_at === null ? { kind: 'live' } : { kind: 'trashed' }
+}
+
+type ReadCurrent = NonNullable<UndoHandlerPart['current']>
+
+/** Корзина записей таблицы `table` сейчас — полем истории `deletedAt` (registry.ts, `current`). */
+export function currentTrash(table: 'deal' | 'contact' | 'organization' | 'file'): ReadCurrent {
+  return async (trx, ids) => {
+    const rows = await trx
+      .selectFrom(table as 'deal')
+      .select(['id', 'deleted_at'])
+      .where('id', 'in', [...ids])
+      .execute()
+    return new Map(rows.map((row) => [row.id, new Map([['deletedAt', isoOrNull(row.deleted_at)]])]))
+  }
 }
 
 /** Действие части системы, которое нужно для `purpose`: вернуть поля — изменять, убрать — удалять. */
@@ -211,6 +226,7 @@ export const DEAL_UNDO_BASE: UndoHandlerPart = {
       .execute()
     return new Set(rows.map((row) => row.id))
   },
+  current: currentTrash('deal'),
   revert: (trx, id, values, ctx) =>
     revertTrash(trx, 'deal', id, values, ctx, {
       restore: async () => refused(await restoreDeal(dealContextOf(trx, ctx), id)),
@@ -246,6 +262,7 @@ export const CONTACT_UNDO_BASE: UndoHandlerPart = {
       .execute()
     return new Set(rows.map((row) => row.id))
   },
+  current: currentTrash('contact'),
   revert: (trx, id, values, ctx) =>
     revertTrash(trx, 'contact', id, values, ctx, {
       // Вместе с контактом возвращаются сделки, которые ключ убрал с ним или оставил без него.
@@ -289,6 +306,7 @@ export const ORGANIZATION_UNDO_BASE: UndoHandlerPart = {
       .execute()
     return new Set(rows.map((row) => row.id))
   },
+  current: currentTrash('organization'),
   revert: (trx, id, values, ctx) =>
     revertTrash(trx, 'organization', id, values, ctx, {
       restore: async () => refused(await restoreOrganization(organizationContext(trx, ctx), id)),

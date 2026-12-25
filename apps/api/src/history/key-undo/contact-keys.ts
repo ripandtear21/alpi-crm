@@ -8,6 +8,7 @@ import type { RecordPlan } from '../undo/engine.ts'
 import { contactContext, refused } from '../undo/records.ts'
 import type { UndoFieldState, UndoHandlerPart } from '../undo/registry.ts'
 import { returningFromTrash } from '../undo/returning.ts'
+import { type UndoneRows, undoneRows } from '../undo/undone.ts'
 
 // Телефоны и email контакта, которые возвращает отмена изменений ключа API (тикет crm-history/16).
 //
@@ -80,27 +81,59 @@ interface KeyMoves {
   placed: Slots
 }
 
-/** Телефоны и email контактов `ids` по их истории: что операции `operationIds` забрали и поставили. */
+/**
+ * Строки истории телефонов и email контактов `ids`, которые отмене операций `operationIds` не мешают:
+ * их операцию саму потом отменили (undone.ts).
+ */
+const undoneKeys = (
+  trx: Transaction<Database>,
+  ids: readonly string[],
+  operationIds: readonly string[],
+) =>
+  undoneRows(trx, {
+    type: 'contact',
+    ids,
+    operationIds,
+    fields: KEY_FIELDS,
+    async current() {
+      const keys = await keysOfContacts(trx, ids)
+      return new Map(ids.map((id) => [id, new Map(Object.entries(plainKeys(keys.get(id))))]))
+    },
+  })
+
+/**
+ * Телефоны и email контактов `ids` по их истории: что операции `operationIds` забрали и поставили.
+ * Строки `undone` пропускаются: номер, который убрала и вернула отменённая позже операция, остаётся за
+ * `operationIds`. Вызывающий их не нашёл — ищет сама.
+ */
 async function keyMoves(
   trx: Transaction<Database>,
   ids: readonly string[],
   operationIds: readonly string[],
+  undone?: UndoneRows,
 ): Promise<KeyMoves> {
   const moves: KeyMoves = { taken: new Map(), placed: new Map() }
   const ops = sql`${[...operationIds]}::uuid[]`
-  const { rows } = await sql<{
+  const history = await sql<{
+    id: string
     entity_id: string
     field: KeyField
     before: unknown
     after: unknown
     own: boolean
+    in_operation: boolean
   }>`
-    select entity_id, field, before, after, coalesce(operation_id = any(${ops}), false) as own
+    select id, entity_id, field, before, after, operation_id is not null as in_operation,
+      coalesce(operation_id = any(${ops}), false) as own
     from change_log
     where entity_type = 'contact' and entity_id = any(${[...ids]}::uuid[])
       and field in ('phones', 'emails') and source is null
     order by entity_id, coalesce(recorded_at, occurred_at), id
   `.execute(trx)
+  const edited = history.rows.filter((row) => row.in_operation && !row.own)
+  const editedIds = [...new Set(edited.map((row) => row.entity_id))]
+  const skipped = undone ?? (await undoneKeys(trx, editedIds, operationIds))
+  const rows = history.rows.filter((row) => !skipped.has(row.id))
   const created = await sql<{ id: string }>`
     select entity_id as id from history_operation_created
     where entity_type = 'contact' and entity_id = any(${[...ids]}::uuid[])
@@ -307,14 +340,14 @@ export const CONTACT_KEYS_UNDO_PART: UndoHandlerPart = {
     }
     return [...new Set(ids.map(groupOf))].map((group) => [...group].sort())
   },
-  async settle(trx, plans, operationIds) {
+  async settle(trx, plans, operationIds, undone) {
     let drafts = new Map(plans.map((plan) => [plan.ref.entityId, draftOf(plan)]))
     const active = [...drafts.values()].some(
       ({ back, leaves }) => back.size > 0 || leaves !== undefined,
     )
     if (!active) return [...plans]
 
-    const { taken } = await keyMoves(trx, [...drafts.keys()], operationIds)
+    const { taken } = await keyMoves(trx, [...drafts.keys()], operationIds, undone)
     /** Телефон или email → кому он возвращается. */
     const wanted: Slots = new Map()
     for (const [id, { back }] of drafts) {
