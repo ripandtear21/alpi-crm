@@ -449,7 +449,10 @@ describe('запросы менеджера не растут как «конт�
     await check(`${deals}&sort=contact:asc`, deals)
     for (const path of ['/v1/deals/count', '/v1/deals/totals']) {
       const plain = `${path}?status=any&archived=any`
-      for (const tree of [LINKED['имя контакта не содержит'], LINKED['имя контакта або выиграна']]) {
+      for (const tree of [
+        LINKED['имя контакта не содержит'],
+        LINKED['имя контакта або выиграна'],
+      ]) {
         await check(`${plain}&filter=${encodeURIComponent(JSON.stringify(tree))}`, plain)
       }
     }

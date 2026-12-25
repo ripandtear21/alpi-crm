@@ -572,9 +572,9 @@ const sortContact = (ctx: DealContext) =>
     .selectFrom('contact')
     .select([
       'contact.id',
-      sortableContactName(sql`concat_ws(' ', contact.first_name, nullif(contact.last_name, ''))`).as(
-        'name',
-      ),
+      sortableContactName(
+        sql`concat_ws(' ', contact.first_name, nullif(contact.last_name, ''))`,
+      ).as('name'),
     ])
     .where((eb) => contactScopePredicate(eb, ctx.permissions.scopes.contacts.read, ctx.viewer))
     .as('sort_contact')
