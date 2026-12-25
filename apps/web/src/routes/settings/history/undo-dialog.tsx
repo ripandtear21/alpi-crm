@@ -1,5 +1,6 @@
 import {
   type FieldEntity,
+  productPriceCurrency,
   UNDO_SKIP_REASONS,
   type UndoLaterEdit,
   type UndoPreview,
@@ -444,7 +445,7 @@ function keyed(items: Row[]): { key: string; item: Row }[] {
 
 /**
  * Поле строки отчёта — как на экране записи: у сделки — подписи её карточки, у контакта и
- * организации — подписи их ленты, у пользовательского — название из настроек полей (тикет
+ * организации — подписи их ленты, у цены товара — её валюта, у пользовательского — название из настроек полей (тикет
  * crm-pipedrive-look/87). Имени нет (поле удалено или скрыто) — «інше поле», а не код.
  */
 function FieldName({
@@ -468,6 +469,8 @@ function FieldName({
       />
     )
   }
+  const currency = entityType === 'product' ? productPriceCurrency(field) : null
+  if (currency !== null) return t('dialog.fields.price', { currency })
   if (entityType === 'contact' || entityType === 'organization') {
     return t(`timeline:fields.${field}` as 'timeline:fields.name', { defaultValue: unknown })
   }

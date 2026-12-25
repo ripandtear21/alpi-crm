@@ -20,6 +20,7 @@ import {
   type Target,
 } from '../testing/api-harness.ts'
 import { problemOf } from '../testing/problem.ts'
+import { insertProduct } from '../testing/products.ts'
 import type { TimelinePage } from '../timeline/timeline.ts'
 import { CONTACT_PURGER, DEAL_PURGER } from '../trash/purgers.ts'
 import type { DealMergeResult, DealUndoResult } from './deal-core.ts'
@@ -108,13 +109,11 @@ describe('слияние сделок', () => {
       }),
       201,
     )
-    product = (
-      await h.owner
-        .insertInto('product')
-        .values({ project_id: projectA, name: 'Курс', price_eur: 10, price_usd: 12 })
-        .returning('id')
-        .executeTakeFirstOrThrow()
-    ).id
+    product = await insertProduct(
+      h.owner,
+      { project_id: projectA, name: 'Курс' },
+      { EUR: 10, USD: 12 },
+    )
   })
 
   afterAll(async () => {

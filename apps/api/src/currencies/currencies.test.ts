@@ -372,6 +372,16 @@ describe('валюты проекта', () => {
             await json(await patchDeal(deal.id, { custom: { budget: null } }))
           },
         ],
+        [
+          'HUF',
+          async () => {
+            const { id } = await send<ProductSummary>('/products', {
+              name: 'Ціна у форинтах',
+              prices: { HUF: 5 },
+            })
+            await json(await call(admin, 'PUT', `/products/${id}`, { prices: { HUF: null } }))
+          },
+        ],
         ['RON', () => setFields(source.source, [{ key: 'a', target: 'amount', currency: 'RON' }])],
       ]
       for (const [code, use] of uses) {
@@ -390,7 +400,7 @@ describe('валюты проекта', () => {
       await setFields((await sourceView(source.source.id)) as IntakeSourceSummary, [])
       await sql`
         delete from project_currency
-        where project_id = ${project}::uuid and code in ('CHF', 'GBP', 'RON')
+        where project_id = ${project}::uuid and code in ('CHF', 'GBP', 'HUF', 'RON')
       `.execute(h.owner)
     })
 
@@ -400,7 +410,7 @@ describe('валюты проекта', () => {
       await refused(res, 409, {
         code: 'CURRENCY_ADD_CLOSED',
         detail:
-          'Добавлять валюты пока нельзя: цены товаров и итоги в гривне считаются только по EUR, UAH и USD.',
+          'Добавлять валюты пока нельзя: итоги в гривне считаются только по EUR, UAH и USD.',
       })
       expect(await all()).toEqual(before)
     })

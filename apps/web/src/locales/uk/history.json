@@ -177,9 +177,7 @@
       "nameUk": "назва українською",
       "nameRu": "назва російською",
       "color": "колір",
-      "priceEur": "ціна в EUR",
-      "priceUah": "ціна в UAH",
-      "priceUsd": "ціна в USD"
+      "price": "ціна в {{currency}}"
     },
     "errors": {
       "unknown": "Не вдалося виконати дію. Спробуйте ще раз.",

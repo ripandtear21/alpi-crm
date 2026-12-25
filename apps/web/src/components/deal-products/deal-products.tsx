@@ -74,13 +74,9 @@ function readNumber(value: string, decimals: number, max: number): number | unde
   return rounded <= max ? rounded : undefined
 }
 
-/**
- * Цена каталога в валюте сделки; null — не указана.
- * shortcut: у товара цены только в EUR, UAH и USD, у прочих валют цены нет, пока цены не вынесены в
- * свою таблицу (тикет crm-build/39).
- */
+/** Цена каталога в валюте сделки; null — не указана. */
 export const catalogPrice = ({ prices }: ProductSummary, currency: CurrencyCode): number | null =>
-  (prices as Partial<Record<CurrencyCode, number | null>>)[currency] ?? null
+  prices[currency] ?? null
 
 const readPrice = (value: string) => readNumber(value, 2, Number.MAX_VALUE)
 const readPercent = (value: string) => readNumber(value, LINE_PERCENT_DECIMALS, 100)

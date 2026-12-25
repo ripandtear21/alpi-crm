@@ -1,6 +1,8 @@
-import { sql } from 'kysely'
+import { type Kysely, sql } from 'kysely'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { down, up } from '../../../../packages/db/migrations/0097_product_prices.ts'
 import { createPipedriveClient } from '../pipedrive-filters/client.ts'
+import { storedPrices } from '../testing/products.ts'
 import { withSyncProject } from './context.ts'
 import {
   DELETED_IN_USE,
@@ -189,6 +191,7 @@ async function counts() {
     'lost_reason',
     'task_type',
     'product',
+    'product_price',
     'external_link',
   ] as const
   const out: Record<string, number> = {}
@@ -358,15 +361,20 @@ describe('справочники Pipedrive', () => {
     for (const project of [sync.projects.a, sync.projects.b]) {
       const rows = await sync.owner
         .selectFrom('product')
-        .select(['name', 'price_eur', 'price_uah', 'price_usd', 'archived_at'])
+        .select(['id', 'name', 'archived_at'])
         .where('project_id', '=', project.id)
         .orderBy('name')
         .execute()
-      expect(
-        rows.map((r) => [r.name, r.price_eur, r.price_uah, r.price_usd, r.archived_at !== null]),
-      ).toEqual([
-        ['PRO', null, '1000.00', null, false],
-        ['Старий пакет', null, null, null, true],
+      const seen = await Promise.all(
+        rows.map(async (r) => [
+          r.name,
+          await storedPrices(sync.owner, r.id),
+          r.archived_at !== null,
+        ]),
+      )
+      expect(seen).toEqual([
+        ['PRO', { UAH: '1000.00' }, false],
+        ['Старий пакет', {}, true],
       ])
     }
   })
@@ -496,10 +504,94 @@ describe('справочники Pipedrive', () => {
     )
     const rows = await sync.owner
       .selectFrom('product')
-      .select(['project_id', 'price_eur'])
+      .select(['project_id', 'id'])
       .where('name', '=', 'Новий товар')
       .execute()
-    expect(rows).toEqual([{ project_id: sync.projects.a.id, price_eur: '9.50' }])
+    expect(rows.map((row) => row.project_id)).toEqual([sync.projects.a.id])
+    expect(await storedPrices(sync.owner, rows[0]?.id ?? '')).toEqual({ EUR: '9.50' })
+  })
+
+  /** Товары проекта `sync-a` с ценами, по названию — служебной ролью. */
+  async function catalog() {
+    const rows = await sync.owner
+      .selectFrom('product')
+      .select(['id', 'name', 'archived_at', 'updated_at'])
+      .where('project_id', '=', sync.projects.a.id)
+      .orderBy('name')
+      .execute()
+    return Promise.all(
+      rows.map(async (row) => ({ ...row, prices: await storedPrices(sync.owner, row.id) })),
+    )
+  }
+  const onlyA = () => input({ productProjectIds: new Set([sync.projects.a.id]) })
+
+  it('цены, перенесённые миграцией 0097: повтор загрузки ничего не удваивает, не стирает и товар не трогает', async () => {
+    products.push({
+      id: 504,
+      name: 'Безкоштовний',
+      is_deleted: false,
+      prices: [
+        { currency: 'UAH', price: 0 },
+        { currency: 'USD', price: 12.3 },
+      ],
+    })
+    await syncDictionaries(sync.appDb, await onlyA())
+    const before = await catalog()
+    expect(Object.fromEntries(before.map((row) => [row.name, row.prices]))).toEqual({
+      PRO: { UAH: '1000.00' },
+      Безкоштовний: { UAH: '0.00', USD: '12.30' },
+      'Новий товар': { EUR: '9.50' },
+      'Старий пакет': {},
+    })
+    const rows = await counts()
+    // Цены — снова столбцами, как их загрузил прежний код, и перенесены миграцией ещё раз.
+    for (const step of [down, up]) {
+      await sync.owner
+        .transaction()
+        .execute((trx) => step(trx as unknown as Kysely<unknown>))
+    }
+    expect(await catalog()).toEqual(before)
+    await syncDictionaries(sync.appDb, await onlyA())
+    expect(await catalog()).toEqual(before)
+    expect(await counts()).toEqual(rows)
+  })
+
+  it('цены — в валютах списка проекта, и архивной тоже: сменилась — обновлена, убрали — стёрта; незнакомая не переносится', async () => {
+    const pro = async () => (await catalog()).find((row) => row.name === 'PRO')
+    const setPrices = (prices: { currency: string; price: number }[]) => {
+      const index = products.findIndex((product) => product.id === 501)
+      products[index] = { id: 501, name: 'PRO', is_deleted: false, prices }
+    }
+    // Злотых в списке ещё нет: цена 5 PLN из Pipedrive не перенесена и список не меняет.
+    expect((await pro())?.prices).toEqual({ UAH: '1000.00' })
+    await sync.owner
+      .insertInto('project_currency')
+      .values({
+        project_id: sync.projects.a.id,
+        code: 'PLN',
+        position: 4,
+        archived_at: new Date(),
+      })
+      .execute()
+    await syncDictionaries(sync.appDb, await onlyA())
+    expect((await pro())?.prices).toEqual({ PLN: '5.00', UAH: '1000.00' })
+
+    setPrices([{ currency: 'pln', price: 6 }])
+    await syncDictionaries(sync.appDb, await onlyA())
+    expect((await pro())?.prices).toEqual({ PLN: '6.00' })
+    setPrices([
+      { currency: 'UAH', price: 1000 },
+      { currency: 'GBP', price: 1 },
+    ])
+    await syncDictionaries(sync.appDb, await onlyA())
+    expect((await pro())?.prices).toEqual({ UAH: '1000.00' })
+    const codes = await sync.owner
+      .selectFrom('project_currency')
+      .select('code')
+      .where('project_id', '=', sync.projects.a.id)
+      .orderBy('position')
+      .execute()
+    expect(codes.map((row) => row.code)).toEqual(['EUR', 'UAH', 'USD', 'PLN'])
   })
 
   it('исходящих событий CRM нет: webhook_event пуст', async () => {

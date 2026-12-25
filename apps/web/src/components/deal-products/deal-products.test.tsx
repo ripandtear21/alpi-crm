@@ -37,11 +37,13 @@ async function show(
   {
     canEdit = true,
     language = 'uk',
+    currency = 'EUR',
     onUpdate = vi.fn(async () => undefined),
     onAdd = vi.fn(async () => undefined),
   }: {
     canEdit?: boolean
     language?: Language
+    currency?: string
     onUpdate?: ReturnType<typeof vi.fn<(id: string, change: object) => Promise<unknown>>>
     onAdd?: ReturnType<typeof vi.fn<(input: object) => Promise<unknown>>>
   } = {},
@@ -53,13 +55,13 @@ async function show(
         lines={lines}
         productsTotal={lines.reduce((sum, item) => sum + item.total, 0)}
         amount={777}
-        currency="EUR"
+        currency={currency}
         canEdit={canEdit}
         catalogue={[
           {
             id: 'course',
             name: 'Курс',
-            prices: { EUR: 100, UAH: null, USD: null },
+            prices: { EUR: 100, UAH: null, USD: null, PLN: 0 },
             archivedAt: null,
             createdAt: '2026-11-01T10:00:00.000Z',
           },
@@ -85,6 +87,19 @@ const plain = (element: Element | null) => element?.textContent?.replaceAll(' '
 const sum = () => plain(document.querySelector('.deal-products__sum'))
 
 describe('строка товара', () => {
+  it.each([
+    ['EUR', '100', 'Порожньо — ціна з каталогу.'],
+    ['PLN', '0', 'Порожньо — ціна з каталогу.'],
+    ['UAH', '', 'У каталозі немає ціни в UAH — введіть ціну.'],
+    ['CZK', '', 'У каталозі немає ціни в CZK — введіть ціну.'],
+  ])('новая строка сделки в %s: цена каталога «%s»', async (currency, price, hint) => {
+    await show([], { currency })
+    const added = within(screen.getByRole('form', { name: 'Новий рядок товару' }))
+    fireEvent.change(added.getByRole('combobox'), { target: { value: 'course' } })
+    expect(added.getByLabelText('Ціна').getAttribute('placeholder')).toBe(price)
+    expect(added.getByText(hint)).toBeTruthy()
+  })
+
   it('простая строка: пустых скидки, налога и примечания не видно, открываются кнопкой', async () => {
     await show([line()])
     expect(form().queryByLabelText('Знижка')).toBeNull()
