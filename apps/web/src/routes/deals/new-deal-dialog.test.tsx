@@ -1571,7 +1571,10 @@ describe('«Показати всі поля» (тикет crm-deals/31)', { tim
       expect(field.getAttribute('aria-invalid')).toBe('true')
       submit()
       await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
-      expect((sent(api) as { contact: object }).contact).not.toHaveProperty('language')
+      // Первый запрос — тот, что отказан.
+      const requests = api.calls.filter((call) => call.action === 'create')
+      expect(requests).toHaveLength(2)
+      expect((requests[1]?.value as { contact: object }).contact).not.toHaveProperty('language')
     })
 
     it('основной контакт и уже выбранный не предлагаются; участника убирают до сохранения', async () => {
