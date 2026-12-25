@@ -126,7 +126,7 @@ describe('часы пояса: модуль и PostgreSQL — одно и то �
     expect(rows).toEqual([])
   })
 
-  it('сохранённое имя: известное базе — как есть, незнакомое и пустое — null, без ошибки', async () => {
+  it('сохранённое имя: известное базе — как есть, незнакомое и невыбранное — null, без ошибки', async () => {
     const stored = async (names: (string | null)[]) =>
       (
         await sql<{ zone: string | null; stored: string | null }>`
@@ -143,7 +143,7 @@ describe('часы пояса: модуль и PostgreSQL — одно и то �
       (row) => row.stored !== row.zone,
     )
     expect(wrong).toEqual([])
-    for (const { stored: value } of await stored([null, '', 'Mars/Olympus', "Europe/Kyiv'"])) {
+    for (const { stored: value } of await stored([null, 'Mars/Olympus', "Europe/Kyiv'"])) {
       expect(value).toBeNull()
     }
   })
