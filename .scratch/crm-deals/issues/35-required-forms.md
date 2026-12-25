@@ -35,15 +35,18 @@ Source: решение управляющей сессии 2026-12-25 после
 - [ ] Тест: смена этапа и выигрыш заполняют только пустое; товары; права; отказ до запуска; отмена; сделка с тех пор изменена.
   - evidence: test-run pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51812874671, все тесты success: apps/api/src/deals/stage-record-requirements.test.ts, apps/web/src/routes/deals/list/bulk-dialog.test.tsx; три случая отмены, найденные проверкой, — пункт 3 · linux - · 4f49da47c34fde2e586f065425a95d0efa271e1b
 - [ ] Тест: после операции сменили этап, воронку или статус — отмена оставляет заполненное, даже если операция этого поля не писала; обычная отмена и отмена других операций (сумма, ответственный) — как раньше.
+  - evidence: test-run pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51816265612, исходный прогон зелёный, 91 тест: apps/api/src/deals/stage-record-requirements.test.ts, «после операции сменили этап, воронку или статус: отмена оставляет заполненное» · linux - · 5947fbad224450ecfdd5ba1e6f162a4f478b8d2e
 - [ ] Тест: выигрыш сделок двух воронок — каждой только своё.
   - evidence: test-run pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51812874671, все тесты success: apps/api/src/deals/stage-record-requirements.test.ts, «выигрыш: сделки разных воронок и этапов» · linux - · 4f49da47c34fde2e586f065425a95d0efa271e1b
 - [ ] Тест: запросы без `fill` и `custom` работают как раньше.
   - evidence: test-run pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51812874671, все тесты success: apps/api/src/deals/stage-record-requirements.test.ts, «без `fill` — как раньше» у смены этапа и у выигрыша · linux - · 4f49da47c34fde2e586f065425a95d0efa271e1b
 - [ ] Намеренные поломки каждого правила роняют именно его тест.
-  - evidence: test-run pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51812874671, поломки 1–4 success, 36 из 36, исходные тесты зелёные; поломки правил, добавленных после проверки, — в прогоне 51815318063 · linux - · 4f49da47c34fde2e586f065425a95d0efa271e1b
+  - evidence: test-run pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51812874671, поломки 1–4 success, 36 из 36, исходные тесты зелёные · linux - · 4f49da47c34fde2e586f065425a95d0efa271e1b
+  - evidence: test-run pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51816265612, поломки 1–5 success, 53 из 53, исходные тесты зелёные · linux - · 5947fbad224450ecfdd5ba1e6f162a4f478b8d2e
 - [ ] Замер: смена этапа и выигрыш без `fill` не медленнее main больше чем на 20 %.
   - evidence: test-run pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51812874671, скорость без fill success, 1000 сделок, медиана main → тикет: смена этапа 4555 → 4486 мс, выигрыш 3853 → 3797 мс · linux - · 4f49da47c34fde2e586f065425a95d0efa271e1b
 - [ ] Снимки: окно «Нова угода» и обе массовые формы с обязательными полями, 390 и 1440 px, обе темы, uk и ru.
+  - evidence: screenshot pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51815318063, снимки success, 40 файлов в артефакте shots-deals-35: окно новой сделки, смена этапа и выигрыш (начало и конец формы), 390 и 1440 px, обе темы, uk и ru, данные выдуманные · linux dev · e2ced1c49df2d3f3994348a2c93ab2f5a2e6e992
 - [ ] `pnpm verify` зелёный (CI).
 
 ## Результат
@@ -80,8 +83,8 @@ Source: решение управляющей сессии 2026-12-25 после
 Локально тесты не запускались: всё шло на GitHub, на ветке `bench/crm-deals-35-required-forms`; в main она не вливается.
 
 - Прогон [51812874671](https://github.com/ripandtear21/alpi-crm/actions/runs/51812874671), код `4f49da47` (до правок после проверки), зелёный целиком: формат, типы, все тесты в шести частях, намеренные поломки 36 из 36, замер, снимки. Замер — 1000 сделок без `fill`, медиана main → тикет: смена этапа 4555 → 4486 мс, выигрыш 3853 → 3797 мс.
-- Прогон [51815318063](https://github.com/ripandtear21/alpi-crm/actions/runs/51815318063), код `e2ced1c4` (с правками после проверки), идёт. В нём новые правила отмены и форм, 52 поломки и снимок окна выигрыша, прокрученный до конца: в прошлом прогоне на 390 px он до конца не доходил.
-- Прогон [51816265612](https://github.com/ripandtear21/alpi-crm/actions/runs/51816265612), код `5947fbad` (добавлен тест отмены массовой смены ответственного), идёт: только поломки, 53. В прогоне 51815318063 три задания поломок из пяти красные, в каждом по одной поломке. Нужный тест падал, но скрипт его не узнал: Vitest сокращает до 40 знаков имя, которое `it.each` собирает из `$name`. На ветке bench предел снят, имена берутся из отчёта JSON.
+- Прогон [51815318063](https://github.com/ripandtear21/alpi-crm/actions/runs/51815318063), код `e2ced1c4` (с правками после проверки): формат, типы, все тесты в шести частях, замер и снимки зелёные. Замер на 1000 сделок без `fill`, main → тикет: смена этапа 3217 → 3374 мс (+4,9 %), выигрыш 2828 → 2873 мс (+1,6 %). Три задания поломок из пяти красные, в каждом по одной поломке: нужный тест падал, но скрипт его не узнал. Vitest сокращает до 40 знаков имя, которое `it.each` собирает из `$name`. Окно выигрыша на снимках прокручено до конца и на 390 px.
+- Прогон [51816265612](https://github.com/ripandtear21/alpi-crm/actions/runs/51816265612), код `5947fbad` (добавлен тест отмены массовой смены ответственного), зелёный: только поломки, 53 из 53 пойманы. Предел длины имён на ветке bench снят, имена берутся из отчёта JSON.
 
 **Границы**
 
