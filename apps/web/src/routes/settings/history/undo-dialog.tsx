@@ -417,7 +417,14 @@ function RowList({ projectId, title, items }: { projectId: string; title: string
       <h3 className="undo-dialog__subtitle">{title}</h3>
       <ul className="undo-dialog__report">
         {keyed(items).map(({ key, item }) => (
-          <ReportRow key={key} projectId={projectId} item={item} name={name} when={when} />
+          <ReportRow
+            key={key}
+            projectId={projectId}
+            item={item}
+            record={items.filter((row) => row.entityId === item.entityId)}
+            name={name}
+            when={when}
+          />
         ))}
       </ul>
     </section>
@@ -487,11 +494,14 @@ function CustomName({
 function ReportRow({
   projectId,
   item,
+  record,
   name,
   when,
 }: {
   projectId: string
   item: Row
+  /** Строки той же записи в этом списке. */
+  record: Row[]
   name: (id: string | null) => string | null
   when: (iso: string) => string
 }) {
@@ -526,7 +536,12 @@ function ReportRow({
       {item.reason === null && item.change !== undefined && (
         <span>
           {' — '}
-          <ChangeText projectId={projectId} item={{ ...item, change: item.change }} name={name} />
+          <ChangeText
+            projectId={projectId}
+            item={{ ...item, change: item.change }}
+            record={record}
+            name={name}
+          />
         </span>
       )}
       {item.reason !== null && (

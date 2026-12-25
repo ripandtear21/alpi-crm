@@ -89,7 +89,8 @@ const locale = (language: string): 'uk' | 'ru' => (language === 'ru' ? 'ru' : 'u
 
 function formatDate(value: unknown, formatter: Format): string {
   if (typeof value !== 'string') return ''
-  if (Number.isNaN(new Date(`${value}T00:00:00`).getTime())) return value
+  // Не календарный день — как есть.
+  if (!Number.isFinite(Date.parse(`${value}T00:00:00Z`))) return value
   return formatter.formatDate(value)
 }
 

@@ -1,9 +1,15 @@
-import type { FilterCondition, SavedFilterResponse, SavedFilterVisibility } from '@alpi/shared'
+import {
+  dayStart,
+  type FilterCondition,
+  type SavedFilterResponse,
+  type SavedFilterVisibility,
+} from '@alpi/shared'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { useState } from 'react'
 import { I18nextProvider } from 'react-i18next'
 import { describe, expect, it, vi } from 'vitest'
+import { browserZone } from '../../format/zones.ts'
 import { createI18n } from '../../i18n/index.ts'
 import { typePart, typeWhole } from '../date-input/type-date.ts'
 import type { FilterOptions } from './condition-row.tsx'
@@ -118,7 +124,7 @@ describe('строка «Додати умову»', () => {
     fireEvent.change(within(row).getByLabelText('Поле'), { target: { value: 'createdAt' } })
     fireEvent.change(within(row).getByLabelText('Умова'), { target: { value: 'gt' } })
     const date = within(row).getByLabelText('Значення')
-    const at = (day: string) => new Date(`${day}T00:00:00`).toISOString()
+    const at = (day: string) => dayStart(day, browserZone()).toISOString()
     const quick = (day: string) => [{ field: 'createdAt', op: 'gt', value: at(day) }]
     typeWhole(date, '2026-03-10')
     expect(values.at(-1)?.quick).toEqual(quick('2026-03-10'))

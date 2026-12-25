@@ -380,6 +380,27 @@ describe('список сделок', () => {
     await waitFor(async () => expect(await titles()).toEqual(['Велика', 'Середня', 'Мала']))
   }, 15_000)
 
+  // Тикет crm-build/35: день продажи — проекта, у всех один; остальные даты — часами смотрящего.
+  it('личный пояс: «Виграно» и «Програно» — день проекта с подписью, «Створено» — свой день', async () => {
+    const zoneKey = 'alpi.time-zone.user-1'
+    window.localStorage.setItem(zoneKey, 'America/New_York')
+    try {
+      const at = '2026-11-05T23:30:00.000Z'
+      const api = fakeListsApi({
+        deals: [fakeDealRow({ title: 'Виграна', status: 'won', wonAt: at, createdAt: at })],
+      })
+      api.savedColumns.deals = ['title', 'wonAt', 'createdAt']
+      await renderAt('/deals/list?closed=1', api)
+      await waitFor(async () => expect(await titles()).toEqual(['Виграна']))
+      const [, row] = within(await table()).getAllByRole('row')
+      expect(row?.textContent).toContain('06.11.2026 GMT+2')
+      expect(row?.textContent).toContain('05.11.2026')
+      expect(row?.textContent?.match(/GMT/g)).toHaveLength(1)
+    } finally {
+      window.localStorage.removeItem(zoneKey)
+    }
+  })
+
   it('сортировка по любой колонке: заголовок каждой колонки, кроме меток, товаров и последней заявки, — кнопка, «Виграно» и «Програно» в обе стороны, пустые в конце (тикет crm-filters/24)', async () => {
     // Закрытые — по ссылке «Показати закриті угоди» (тикет crm-pipedrive-look/37).
     const api = await renderAt(

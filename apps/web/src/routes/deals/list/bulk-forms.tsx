@@ -5,6 +5,7 @@ import {
   MAX_TASK_SUBJECT_LENGTH,
   type PipelineSummary,
   type RolePermissions,
+  todayIn,
 } from '@alpi/shared'
 import { useQuery } from '@tanstack/react-query'
 import { type FormEvent, type ReactNode, useId, useState } from 'react'
@@ -30,10 +31,13 @@ import {
 import { RequiredFieldInputs } from '../../../components/custom-fields/required-fields-form.tsx'
 import { DateInput, useDateProblem } from '../../../components/date-input/date-input.tsx'
 import { useDealLabels } from '../../../components/deal-labels/deal-labels-api.tsx'
-import { newDraft, todayIso, toInput } from '../../../components/task-form/task-draft.ts'
+import { newDraft, toInput } from '../../../components/task-form/task-draft.ts'
 import type { TaskOwner, TaskTypeSummary } from '../../../components/task-form/tasks-api.ts'
 import { tasksQueryKey, useTasksApi } from '../../../components/task-form/tasks-api-context.tsx'
 import { TaskTypeChips } from '../../../components/task-type-chips/task-type-chips.tsx'
+import { useZones } from '../../../format/format-provider.tsx'
+import { useZoneHint } from '../../../format/zone-mark.tsx'
+import { toProject, typedInstant } from '../../../format/zones.ts'
 import { Button } from '../../../ui/button.tsx'
 import { Checkbox } from '../../../ui/checkbox.tsx'
 import { DialogActions } from '../../../ui/dialog.tsx'
@@ -207,7 +211,7 @@ export function StageForm({ sources, ...form }: BulkFormProps) {
 
 export function WinForm({ sources: _, ...form }: BulkFormProps) {
   const { t } = useTranslation('deal-card')
-  const wonAt = useMomentField()
+  const wonAt = useMomentField('project')
   const read = () => {
     const at = wonAt.read()
     return at === null ? null : at === '' ? {} : { wonAt: at }
@@ -481,7 +485,10 @@ function TaskTemplateInputs({
   const dateProblem = useDateProblem()
   const [chosenType, setChosenType] = useState<string | null>(null)
   const [subject, setSubject] = useState('')
-  const [date, setDate] = useState(() => todayIso())
+  // Дата и время — часами смотрящего, с которыми окно открылось (тикет crm-build/35).
+  const [zones] = useState(useZones())
+  const zoneHint = useZoneHint(zones)
+  const [date, setDate] = useState(() => todayIn(zones.viewer))
   const [time, setTime] = useState('')
   const [note, setNote] = useState('')
   const [owner, setOwner] = useState('')
@@ -498,27 +505,27 @@ function TaskTemplateInputs({
     })
     if (wrongDate !== null || wrongTime !== null) return null
     // Конец задачи на время — через полчаса, как в форме задачи.
-    const input = toInput({
+    const typed = toInput({
       ...newDraft({
+        today: date,
         typeId,
         ownerId: owner,
         links: { deal: null, contacts: [], organization: null },
-        startDate: date,
         startTime: date === '' ? '' : time,
       }),
       subject,
       note,
     })
-    const { startDate, startTime, endDate, endTime } = input
+    const { startDate, startTime, endDate, endTime } = toProject(typed, zones)
     return Object.fromEntries(
       Object.entries({
         typeId,
-        subject: input.subject,
+        subject: typed.subject,
         startDate,
         startTime,
         endDate,
         endTime,
-        note: input.note,
+        note: typed.note,
         ownerId: owner === '' ? null : owner,
       }).filter(([, value]) => value !== null),
     )
@@ -545,7 +552,11 @@ function TaskTemplateInputs({
         <Field label={tTasks('form.startDate')} error={problems.date}>
           <DateInput type="date" value={date} onValue={setDate} />
         </Field>
-        <Field label={tTasks('form.startTime')} error={problems.time}>
+        <Field
+          label={tTasks('form.startTime')}
+          hint={zoneHint('viewer', typedInstant(`${date}T${time}`, zones.viewer))}
+          error={problems.time}
+        >
           <DateInput type="time" disabled={date === ''} value={time} onValue={setTime} />
         </Field>
       </div>

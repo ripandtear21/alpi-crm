@@ -52,7 +52,8 @@ import {
   useProjectCode,
 } from '../../../components/project-switcher/current-project.tsx'
 import { RecordFields } from '../../../components/record-fields/record-fields.tsx'
-import { useFormat } from '../../../format/format-provider.tsx'
+import { useFormat, useProjectFormat } from '../../../format/format-provider.tsx'
+import { ProjectZoneMark } from '../../../format/zone-mark.tsx'
 import { ContactsIcon, OrganizationsIcon } from '../../../layout/nav-icons.tsx'
 import { Badge } from '../../../ui/badge.tsx'
 import { Button } from '../../../ui/button.tsx'
@@ -669,6 +670,8 @@ export interface ValueEditor {
   input: (value: string, set: (value: string) => void) => ReactNode
   /** Текст ошибки ввода: форма остаётся открытой с введённым. Без проверки — решает onSave. */
   check?: ((value: string) => string | null) | undefined
+  /** Пояс, часами которого вводят дату и время: сменился — открытая форма остаётся в прежнем. */
+  zone?: string | undefined
   /** true — сохранено (форма закрывается); false — ввод не годится или отказ уже показан. */
   onSave: (value: string) => Promise<boolean>
 }
@@ -773,13 +776,25 @@ export function dealValueEditors(
   return { title, amount, currency, expectedCloseDate }
 }
 
+type DealMoment = 'createdAt' | 'wonAt' | 'lostAt'
+
+/**
+ * Чьими часами показаны и вводятся даты сделки: выигрыш и проигрыш — проекта, день продажи у всех
+ * один; создание — смотрящего (тикет crm-build/35).
+ */
+function useMomentFormat() {
+  const viewer = useFormat()
+  const project = useProjectFormat()
+  return (field: DealMoment) => (field === 'createdAt' ? viewer : project)
+}
+
 /**
  * Редакторы стандартных полей сделки — одни и те же в «Деталях» и «Заповніть». Отказ API —
  * `error`: у каждого блока свой экземпляр и своя ошибка.
  */
 function useDealEditors(card: DealCardModel) {
   const { t } = useTranslation('deal-card')
-  const format = useFormat()
+  const formatOf = useMomentFormat()
   const { deal } = card
   const dateProblem = useDateProblem()
   const [error, setError] = useState<unknown>(null)
@@ -792,23 +807,30 @@ function useDealEditors(card: DealCardModel) {
   const label = (field: DealValueField) => t(`fields.${field}`)
   const checkDate = (value: string) => dateProblem('date', value, deal.expectedCloseDate)
   /** Дата создания, выигрыша или проигрыша (тикет crm-deals/28): очистить её нельзя. */
-  const moment = (field: 'createdAt' | 'wonAt' | 'lostAt', value: string): ValueEditor => ({
-    label: t(`fields.${field}`),
-    initial: format.toLocalInput(value),
-    input: (draft, set) => (
-      <DateInput
-        size="sm"
-        type="datetime-local"
-        className="deal-card__moment"
-        aria-label={t(`fields.${field}`)}
-        value={draft}
-        onValue={set}
-      />
-    ),
-    check: (draft) =>
-      draft === '' ? t('details.dateRequired') : dateProblem('datetime-local', draft),
-    onSave: (draft) => save({ [field]: format.fromLocalInput(draft) }),
-  })
+  const moment = (field: DealMoment, value: string): ValueEditor => {
+    const format = formatOf(field)
+    return {
+      label: t(`fields.${field}`),
+      initial: format.toLocalInput(value),
+      zone: format.settings.timeZone,
+      input: (draft, set) => (
+        <>
+          <DateInput
+            size="sm"
+            type="datetime-local"
+            className="deal-card__moment"
+            aria-label={t(`fields.${field}`)}
+            value={draft}
+            onValue={set}
+          />
+          {field !== 'createdAt' && <ProjectZoneMark at={value} />}
+        </>
+      ),
+      check: (draft) =>
+        draft === '' ? t('details.dateRequired') : dateProblem('datetime-local', draft),
+      onSave: (draft) => save({ [field]: format.fromLocalInput(draft) }),
+    }
+  }
   return { ...dealValueEditors(deal, label, save, checkDate), moment, error }
 }
 
@@ -827,14 +849,20 @@ function Details({
   const { t } = useTranslation('deal-card')
   const format = useFormat()
   const { deal, rights } = card
+  const formatOf = useMomentFormat()
   const editors = useDealEditors(card)
-  const momentRow = (field: 'createdAt' | 'wonAt' | 'lostAt') => {
+  const momentRow = (field: DealMoment) => {
     const value = deal[field]
     if (value === null) return []
     const node = (
       <EditableValue
         editor={editors.moment(field, value)}
-        shown={format.formatDateTime(value)}
+        shown={
+          <>
+            {formatOf(field).formatDateTime(value)}
+            {field !== 'createdAt' && <ProjectZoneMark at={value} />}
+          </>
+        }
         canEdit={rights.edit}
       />
     )
@@ -933,8 +961,11 @@ function EditableValue({
 }
 
 /** Открытая правка стандартного поля: поле ввода, «Зберегти» и «Скасувати». */
-function ValueForm({ editor, onClose }: { editor: ValueEditor; onClose: () => void }) {
+function ValueForm({ editor: latest, onClose }: { editor: ValueEditor; onClose: () => void }) {
   const { t } = useTranslation('deal-card')
+  // Пояс сменили, пока поле открыто: введённое понимается прежними часами (тикет crm-build/35).
+  const [opened] = useState(latest)
+  const editor = opened.zone === latest.zone ? latest : opened
   const [draft, setDraft] = useState(editor.initial)
   const [problem, setProblem] = useState<string | null>(null)
   const submit = async (event: FormEvent) => {

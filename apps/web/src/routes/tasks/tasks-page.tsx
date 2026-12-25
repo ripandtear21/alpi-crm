@@ -41,7 +41,9 @@ import { TaskTypeChips } from '../../components/task-type-chips/task-type-chips.
 import { useTaskTypeChoice } from '../../components/task-type-chips/task-type-choice.ts'
 import { TaskTypeIcon } from '../../components/task-type-icon/task-type-icon.tsx'
 import { useValueList } from '../../components/value-lists/value-lists-api.tsx'
-import { useFormat } from '../../format/format-provider.tsx'
+import { useFormat, useZones } from '../../format/format-provider.tsx'
+import { TaskZoneMark } from '../../format/zone-mark.tsx'
+import { toViewer } from '../../format/zones.ts'
 import { useReadFailureText } from '../../query-timeout.ts'
 import { Badge } from '../../ui/badge.tsx'
 import { Button } from '../../ui/button.tsx'
@@ -102,8 +104,9 @@ import './tasks-page.css'
 // `tel:` и `mailto:`; у просроченной открытой задачи тема, сделка и люди — цветом опасности, у
 // темы — доступное описание «Прострочено»; у созданной за последние 24 часа — метка «Нове».
 //
-// - «Сьогодні», «Тиждень», «Прострочено» считает API в часовом поясе проекта (`period`,
-//   `overdue`): пояс проекта у клиента — только для показа дат (тикет crm-pipedrive-look/48).
+// - «Сьогодні», «Тиждень», «Прострочено» считает API по дню смотрящего (`period`, `overdue`, тикет
+//   crm-build/34); время задач приходит часами проекта, а показано и отсортировано — его часами
+//   (тикет crm-build/35).
 // - Задачи без даты (тикет crm-tasks/16) при сортировке по дате — всегда последней группой «Без дати»,
 //   в обе стороны; кнопка «Без дати» показывает только их.
 // - Экран загружает все задачи отбора (до MAX_SCREEN_TASKS) и сортирует их сам: по началу, теме
@@ -212,6 +215,7 @@ export function TasksPage({
   const errorText = useTaskErrorText()
   const completeTask = useCompleteTask(projectId)
   const format = useFormat()
+  const zones = useZones()
 
   const [quick, setQuick] = useState<QuickFilter>('todo')
   const [range, setRange] = useState({ from: '', to: '' })
@@ -420,7 +424,7 @@ export function TasksPage({
       headers: keys.map(columnLabel),
       rows: found.tasks.slice(0, PREVIEW_ROWS).map((task) => ({
         id: task.id,
-        cells: [task.subject, cells.start(task), cells.owner(task)],
+        cells: [task.subject, cells.start(toViewer(task, zones)), cells.owner(task)],
       })),
       count: found.tasks.length,
       approximate: found.truncated,
@@ -460,7 +464,7 @@ export function TasksPage({
     if (chosenId === filter.id) changeMenu({ ...menu, selection: ALL_SELECTION })
   }
 
-  const rows = list.data?.tasks ?? []
+  const rows = (list.data?.tasks ?? []).map((task) => toViewer(task, zones))
   const ownerNames = new Map((filterOwners.data ?? []).map((o) => [o.id, o.name] as const))
   const typeNames = new Map((taskTypes.data ?? []).map((type) => [type.id, type.name] as const))
   const typeIcons = new Map((taskTypes.data ?? []).map((type) => [type.id, type.icon] as const))
@@ -570,15 +574,20 @@ export function TasksPage({
     organization: (task) => clip(task.organizationId ? linkName(task.names.organization) : ''),
     start: (task) => {
       if (task.startDate === null || task.endDate === null) return t('screen.undated')
-      // Дата — календарный день проекта, время — на часах: модуль формата не сдвигает их поясом
-      // (тикет crm-pipedrive-look/39). Между ними — как в formatDateTime: «08.12.2026 15:13»,
+      // Дата и время — уже часами смотрящего: модуль формата не сдвигает их поясом (тикет
+      // crm-pipedrive-look/39). Между ними — как в formatDateTime: «08.12.2026 15:13»,
       // «Dec 8, 2026, 3:13 PM».
       const date = format.formatDate(task.startDate)
       const gap = format.settings.dateFormat === 'us' ? ', ' : ' '
       const start = task.startTime ? `${date}${gap}${format.formatTime(task.startTime)}` : date
-      return task.endDate === task.startDate
-        ? start
-        : `${start} – ${format.formatDate(task.endDate)}`
+      return (
+        <>
+          {task.endDate === task.startDate
+            ? start
+            : `${start} – ${format.formatDate(task.endDate)}`}
+          <TaskZoneMark task={task} />
+        </>
+      )
     },
     duration: (task) => {
       const minutes = durationMinutes(task)

@@ -11,7 +11,9 @@ import { useCustomFieldsApi } from '../../../components/custom-fields/custom-fie
 import { projectQueryKey } from '../../../components/project-switcher/current-project.tsx'
 import { rawValue } from '../../../components/timeline/raw-value.ts'
 import { useValueList } from '../../../components/value-lists/value-lists-api.tsx'
-import { useFormat } from '../../../format/format-provider.tsx'
+import { useFormat, useProjectFormat, useZones } from '../../../format/format-provider.tsx'
+import { useZoneText } from '../../../format/zone-mark.tsx'
+import { ownClock, typedInstant } from '../../../format/zones.ts'
 import { formatCustomValue } from '../../deals/list/custom-values.ts'
 import { useHistoryApi } from './history-api.tsx'
 
@@ -22,9 +24,18 @@ import { useHistoryApi } from './history-api.tsx'
 
 export const CUSTOM = 'custom.'
 
+/** Дата задачи и её время — отдельные поля: где искать вторую половину. */
+const TIMES_OF = { startDate: ['startTime'], endDate: ['endTime', 'startTime'] }
+const DATE_OF = { startTime: 'startDate', endTime: 'endDate' }
+
+type Side = 'from' | 'to'
+type FieldChange = Pick<UndoPreviewField, 'field'> & Partial<Pick<UndoPreviewField, 'change'>>
+
 interface ChangeProps {
   projectId: string
   item: Pick<UndoPreviewField, 'entityType' | 'change'> & { field: string | null }
+  /** Строки той же записи: дата задачи для подписи её времени и наоборот. */
+  record: readonly FieldChange[]
   /** Имя участника по id. */
   name: (id: string | null) => string | null
 }
@@ -41,9 +52,23 @@ const isEmpty = (value: unknown) =>
 const phone = (value: unknown) => formatPhone(String(value)).replaceAll(' ', ' ')
 
 /** «було — стане»; `change` null — значений смотрящему не показывают. */
-export function ChangeText({ projectId, item, name }: ChangeProps) {
+export function ChangeText({ projectId, item, record, name }: ChangeProps) {
   const { t } = useTranslation(['history', 'timeline', 'deal-card', 'settings'])
   const format = useFormat()
+  const projectFormat = useProjectFormat()
+  const zoneText = useZoneText()
+  const zones = useZones()
+  // Выигрыш, проигрыш и время задачи — часами проекта, с подписью (тикет crm-build/35): дата задачи
+  // приходит отдельным полем, а если она не менялась — не приходит вовсе. Сдвиг летом и зимой
+  // разный, поэтому без даты (`at` — null) подпись словами.
+  const inProject = (value: string, at: Date | null) => {
+    if (at !== null) return `${value} ${zoneText('project', at)}`.trimEnd()
+    return ownClock(zones) ? t('dialog.projectTime', { value }) : value
+  }
+  const half = (name: string, side: Side) => {
+    const value = record.find((row) => row.field === name)?.change?.[side]
+    return typeof value === 'string' ? value : ''
+  }
   const { change } = item
   const field = item.field ?? ''
   if (change === null) return t('dialog.changeHidden')
@@ -67,7 +92,7 @@ export function ChangeText({ projectId, item, name }: ChangeProps) {
     const list = field === 'result' ? 'taskResults' : 'contactLanguages'
     return <ListChange projectId={projectId} change={change} list={list} />
   }
-  const text = (value: unknown): string => {
+  const text = (value: unknown, side: Side): string => {
     // Имён участников предпросмотр не присылает: сколько их и какие у них роли.
     if (field === 'participants' && Array.isArray(value)) {
       const roles = value.flatMap((p: { role: string | null }) => (p.role ? [`«${p.role}»`] : []))
@@ -78,10 +103,21 @@ export function ChangeText({ projectId, item, name }: ChangeProps) {
       return value.map((key) => (field === 'phones' ? phone(key) : String(key))).join(', ')
     }
     if (typeof value === 'number') return format.formatNumber(value, { maximumFractionDigits: 2 })
-    if (['expectedCloseDate', 'birthday', 'startDate', 'endDate'].includes(field))
+    if (field === 'expectedCloseDate' || field === 'birthday')
       return format.formatDate(String(value))
-    if (field === 'startTime' || field === 'endTime') return format.formatTime(String(value))
-    if (['createdAt', 'wonAt', 'lostAt', 'doneAt', 'archivedAt'].includes(field))
+    if (field === 'startDate' || field === 'endDate') {
+      const date = format.formatDate(String(value))
+      const time = TIMES_OF[field].map((name) => half(name, side)).find((found) => found !== '')
+      // Времени нет или в предпросмотре его не видно: день задачи на день — у всех один.
+      return time ? inProject(date, typedInstant(`${value}T${time}`, zones.project)) : date
+    }
+    if (field === 'startTime' || field === 'endTime') {
+      const at = typedInstant(`${half(DATE_OF[field], side)}T${value}`, zones.project)
+      return inProject(format.formatTime(String(value)), at)
+    }
+    if (field === 'wonAt' || field === 'lostAt')
+      return inProject(projectFormat.formatDateTime(String(value)), new Date(String(value)))
+    if (['createdAt', 'doneAt', 'archivedAt'].includes(field))
       return format.formatDateTime(String(value))
     // Название причины проигрыша предпросмотр не присылает.
     if (field === 'lostReasonId') return t('timeline:values.lostReason')
@@ -99,10 +135,17 @@ export function ChangeText({ projectId, item, name }: ChangeProps) {
   return <Change change={change} text={text} />
 }
 
-function Change({ change, text }: { change: Values; text: (value: unknown) => string }) {
+function Change({
+  change,
+  text,
+}: {
+  change: Values
+  text: (value: unknown, side: Side) => string
+}) {
   const { t } = useTranslation('history')
-  const shown = (value: unknown) => (isEmpty(value) ? t('dialog.emptyValue') : text(value))
-  return t('dialog.change', { from: shown(change.from), to: shown(change.to) })
+  const shown = (side: Side) =>
+    isEmpty(change[side]) ? t('dialog.emptyValue') : text(change[side], side)
+  return t('dialog.change', { from: shown('from'), to: shown('to') })
 }
 
 /** Результат задачи и язык контакта — названиями из справочника проекта (тикет crm-tasks/19). */

@@ -8,14 +8,16 @@ import {
   type UserPreferencesUpdate,
 } from '@alpi/shared'
 import { Link } from '@tanstack/react-router'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
   useFormat,
   useLatestNextTask,
   usePreferences,
   useSavePreferences,
+  useZones,
 } from '../../format/format-provider.tsx'
+import { allZones, computerZone, zoneName, zoneTitle } from '../../format/zones.ts'
 import { DEFAULT_LANGUAGE, isLanguage, LANGUAGES } from '../../i18n/index.ts'
 import { Checkbox } from '../../ui/checkbox.tsx'
 import { Notice } from '../../ui/feedback.tsx'
@@ -24,10 +26,10 @@ import { readThemeChoice, storeThemeChoice, THEME_CHOICES } from './theme-choice
 import './profile.css'
 
 // Страница «Особисті налаштування» (тикет crm-pipedrive-look/06; spec.md, «Профиль и личные
-// настройки»): имя и email только для чтения, язык, формат дат и чисел, формат времени, тема, окно
-// «Запланувати наступну задачу» и срок в нём (тикет crm-tasks/20), ссылки на смену пароля и настройку
-// 2FA. Изменение сохраняется сразу (`PUT /api/me/preferences`)
-// и применяется без перезагрузки; тема — в этом браузере (layout/theme.ts).
+// настройки»): имя и email только для чтения, язык, формат дат и чисел, формат времени, часовой пояс
+// (тикет crm-build/35), тема, окно «Запланувати наступну задачу» и срок в нём (тикет crm-tasks/20),
+// ссылки на смену пароля и настройку 2FA. Изменение сохраняется сразу (`PUT /api/me/preferences`) и
+// применяется без перезагрузки; тема — в этом браузере (layout/theme.ts).
 
 export interface ProfileUser {
   name: string
@@ -65,12 +67,14 @@ export function ProfilePage({ user }: { user: ProfileUser }) {
     void latestNextTask()
   }, [latestNextTask])
 
-  async function save(change: UserPreferencesUpdate) {
+  /** `reduced` — что сохранить, если сервер не принял `change` целиком. */
+  async function save(change: UserPreferencesUpdate, reduced?: UserPreferencesUpdate) {
     saves.current += 1
     const id = saves.current
     const fields = Object.keys(change)
     for (const field of fields) lastSave.current.set(field, id)
-    const saved = await savePreferences(change)
+    const saved =
+      (await savePreferences(change)) || (reduced !== undefined && (await savePreferences(reduced)))
     const latest = fields.filter((field) => lastSave.current.get(field) === id)
     if (latest.length === 0) return
     setFailed((previous) => {
@@ -155,6 +159,15 @@ export function ProfilePage({ user }: { user: ProfileUser }) {
             ))}
           </Select>
         </Field>
+        <TimeZoneField
+          failed={failed.has('timeZone')}
+          onSave={(timeZone) => {
+            const timeZoneOffered = computerZone()
+            if (timeZoneOffered === null) return save({ timeZone })
+            // Пояс компьютера может быть незнаком серверу: выбранному это не помеха.
+            return save({ timeZone, timeZoneOffered }, { timeZone })
+          }}
+        />
         <Field label={t('theme.label')} hint={t('theme.hint')}>
           <Select
             value={theme}
@@ -219,5 +232,73 @@ export function ProfilePage({ user }: { user: ProfileUser }) {
         </ul>
       </section>
     </section>
+  )
+}
+
+/** Пояса по областям — первой части имени: Europe, America. */
+function zonesByArea(zones: readonly string[]): [string, string[]][] {
+  const areas = new Map<string, string[]>()
+  for (const zone of zones) {
+    const area = zone.split('/')[0] ?? zone
+    areas.set(area, [...(areas.get(area) ?? []), zone])
+  }
+  return [...areas]
+}
+
+/**
+ * Часовой пояс: проекта или свой. Новый действует, когда сервер его сохранил: до ответа выбор виден
+ * в списке, а время на экранах — прежнее. Выбрали сами — предложение пояса компьютера не нужно.
+ */
+function TimeZoneField({
+  failed,
+  onSave,
+}: {
+  failed: boolean
+  onSave: (timeZone: string | null) => Promise<void>
+}) {
+  const { t } = useTranslation('profile')
+  const { timeZone } = usePreferences()
+  const { project, viewer } = useZones()
+  const [saving, setSaving] = useState<string | null>(null)
+  const [now] = useState(() => new Date())
+  const computer = computerZone()
+  const zones = useMemo(
+    () => allZones(computer ? [computer, viewer] : [viewer]),
+    [computer, viewer],
+  )
+  const chosen = saving ?? timeZone ?? ''
+  const option = (zone: string) => (
+    <option key={zone} value={zone}>
+      {zoneTitle(zone, now)}
+    </option>
+  )
+  const choose = async (value: string) => {
+    setSaving(value)
+    await onSave(value === '' ? null : value)
+    setSaving(null)
+  }
+  return (
+    <>
+      <Field label={t('timeZone.label')} hint={t('timeZone.hint')}>
+        <Select
+          value={chosen}
+          disabled={timeZone === undefined || saving !== null}
+          onChange={(event) => void choose(event.target.value)}
+        >
+          <option value="">{t('timeZone.project', { zone: zoneTitle(project, now) })}</option>
+          {/* Сохранён пояс, которого этот браузер не знает: сдвиг не посчитать, имя — показать. */}
+          {chosen !== '' && !zones.includes(chosen) && (
+            <option value={chosen}>{zoneName(chosen)}</option>
+          )}
+          {computer && <optgroup label={t('timeZone.computer')}>{option(computer)}</optgroup>}
+          {zonesByArea(zones.filter((zone) => zone !== computer)).map(([area, names]) => (
+            <optgroup key={area} label={area}>
+              {names.map(option)}
+            </optgroup>
+          ))}
+        </Select>
+      </Field>
+      {failed && <Notice kind="alert">{t('timeZone.saveFailed')}</Notice>}
+    </>
   )
 }

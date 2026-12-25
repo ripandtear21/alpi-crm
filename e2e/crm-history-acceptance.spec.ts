@@ -7,6 +7,7 @@ import {
   keyAutomation,
 } from '../apps/api/src/acceptance/history-automation.ts'
 import { fakePerson, testSource } from '../apps/api/src/acceptance/intake-source.ts'
+import { localDate, localTime } from '../apps/api/src/acceptance/task-clock.ts'
 import { applyFilter, expect, listCount, newContext, signIn } from './support/app.ts'
 import { type StackInfo, seedUser } from './support/env.ts'
 import { startStack } from './support/stack-process.ts'
@@ -38,11 +39,10 @@ const SECOND_KEY_NAME = 'Інша автоматизація (e2e)'
 const SOURCE_NAME = 'Реєстрації відкату (e2e)'
 const MINUTE = 60_000
 
-/** Значение поля `datetime-local` по местному времени, с точностью до минуты (как на экране). */
+/** Значение поля `datetime-local` часами проекта, с точностью до минуты (как на экране). */
 function localInput(ms: number): string {
-  const d = new Date(ms)
-  const two = (n: number) => String(n).padStart(2, '0')
-  return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}T${two(d.getHours())}:${two(d.getMinutes())}`
+  const at = new Date(ms)
+  return `${localDate(at)}T${localTime(at)}`
 }
 
 const test = base.extend<object, { crmHistoryStack: StackInfo }>({

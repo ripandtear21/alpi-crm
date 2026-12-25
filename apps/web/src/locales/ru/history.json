@@ -68,6 +68,7 @@
     "keptTitle": "Что останется как есть",
     "change": "было: {{from}}, станет: {{to}}",
     "changeHidden": "вернётся прежнее значение (оно скрыто)",
+    "projectTime": "{{value}} (время проекта)",
     "emptyValue": "пусто",
     "participants": "людей: {{total}}",
     "changesShown": "Показаны первые {{shown}} полей из {{total}}.",

@@ -2,7 +2,9 @@ import type { NextTaskState } from '@alpi/shared'
 import { type QueryClient, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { useFormat } from '../../format/format-provider.tsx'
+import { useFormat, useZones } from '../../format/format-provider.tsx'
+import { TaskZoneMark } from '../../format/zone-mark.tsx'
+import { startForViewer } from '../../format/zones.ts'
 import { useOfflineText } from '../../offline.ts'
 import { TaskTypeIcon } from '../../routes/settings/task-types-page.tsx'
 import { Button } from '../../ui/button.tsx'
@@ -183,6 +185,7 @@ function NearestTask({
 }) {
   const { t } = useTranslation('deals')
   const format = useFormat()
+  const zones = useZones()
   const api = useTasksApi()
   const queryClient = useQueryClient()
   const offlineText = useOfflineText()
@@ -200,11 +203,13 @@ function NearestTask({
       </p>
     )
   }
-  const date = nextTask.startDate === undefined ? task.data.startDate : nextTask.startDate
-  const time = nextTask.startDate === undefined ? task.data.startTime : nextTask.startTime
-  // Дата — календарный день проекта, время — на часах: модуль формата (тикет
-  // crm-pipedrive-look/39) не сдвигает их поясом браузера. «01.12.2026, 09:30» / «Dec 1, 2026,
-  // 9:30 AM».
+  const start =
+    nextTask.startDate === undefined
+      ? task.data
+      : { startDate: nextTask.startDate, startTime: nextTask.startTime ?? null }
+  // Часами смотрящего (тикет crm-build/35). «01.12.2026, 09:30» / «Dec 1, 2026, 9:30 AM».
+  const seen = startForViewer(start, zones)
+  const { startDate: date, startTime: time } = seen
   const when =
     date === null
       ? t('nextTask.undated')
@@ -212,7 +217,10 @@ function NearestTask({
   return (
     <div className="next-task-dialog__task">
       <p className="next-task-dialog__subject">{task.data.subject}</p>
-      <p className="next-task-dialog__when">{when}</p>
+      <p className="next-task-dialog__when">
+        {when}
+        <TaskZoneMark task={seen} />
+      </p>
       <Checkbox
         label={t('nextTask.done')}
         checked={task.data.doneAt !== null}

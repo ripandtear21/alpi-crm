@@ -1,9 +1,11 @@
 import type { TaskBusy, TaskPriority } from '@alpi/shared'
+import { toProject, toViewer, type Zones } from '../../format/zones.ts'
 import type { Task, TaskChange, TaskInput, TaskLinkRef, TaskLinks } from './tasks-api.ts'
 
-// Черновик формы задачи и его перевод в тело запроса. Дата — YYYY-MM-DD, время — HH:MM в часовом
-// поясе проекта, как в API: считаем их «наивными» (через UTC), без поясов браузера — иначе
-// переход на летнее время сдвигал бы конец задачи на час. Пустое время — задача на день:
+// Черновик формы задачи и его перевод в тело запроса. Дата — YYYY-MM-DD, время — HH:MM часами того,
+// кто вводит (тикет crm-build/35); в запрос они уходят часами проекта (`requestOf`). Длительность
+// считаем «наивно» (через UTC), без поясов — иначе переход на летнее время сдвигал бы конец задачи
+// на час. Пустое время — задача на день:
 // в запрос уходит null, а не 00:00. Пустая дата начала — задача без даты (тикет crm-tasks/16): в
 // запрос уходят null и конец, и время, а в черновике они остаются — вернули дату, вернулись и они.
 
@@ -37,11 +39,6 @@ export interface TaskDraft {
 }
 
 const pad = (value: number, digits = 2) => String(value).padStart(digits, '0')
-
-/** Сегодня по часам браузера, YYYY-MM-DD. */
-export function todayIso(now: Date = new Date()): string {
-  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`
-}
 
 /** Дата YYYY-MM-DD как полночь UTC; кривая — null. */
 function parseDay(date: string): Date | null {
@@ -160,7 +157,7 @@ export function endsBeforeStart(draft: TaskDraft): boolean {
 
 const textOrNull = (value: string) => (value.trim() === '' ? null : value.trim())
 
-/** Тело запроса из черновика. */
+/** Тело запроса из черновика; дата и время — как введены. */
 export function toInput(draft: TaskDraft): TaskInput {
   const startDate = draft.startDate === '' ? null : draft.startDate
   const startTime = startDate === null || draft.startTime === '' ? null : draft.startTime
@@ -180,6 +177,29 @@ export function toInput(draft: TaskDraft): TaskInput {
     organizationId: draft.organization?.id ?? null,
     contactIds: draft.contacts.map((contact) => contact.id),
   }
+}
+
+/**
+ * Тело запроса из черновика: дата и время — часами проекта. `zones` — пояса, с которыми форма
+ * открылась. Начало или конец, которых не трогали, — как в сохранённой задаче `stored`, без перевода
+ * туда и обратно: иначе повторное сохранение в повторный час осени сдвигало бы время.
+ */
+export function requestOf(draft: TaskDraft, stored: Task | undefined, zones: Zones): TaskInput {
+  const typed = toInput(draft)
+  const sent = toProject(typed, zones)
+  if (!stored) return sent
+  const seen = toViewer(stored, zones)
+  const sameStart = typed.startDate === seen.startDate && typed.startTime === seen.startTime
+  // Без времени конца его момент задаёт время начала.
+  const sameEnd =
+    typed.endDate === seen.endDate &&
+    typed.endTime === seen.endTime &&
+    (typed.endTime !== null || sameStart)
+  const { startDate, startTime } = sameStart ? stored : sent
+  const { endDate, endTime } = sameEnd ? stored : sent
+  // Тронутое и прежнее могли попасть в разные половины повторного часа.
+  const reversed = `${endDate}T${endTime ?? startTime}` < `${startDate}T${startTime}`
+  return reversed ? sent : { ...sent, startDate, startTime, endDate, endTime }
 }
 
 /** Тело запроса, равное сохранённой задаче: с ним сравнивается черновик при изменении. */
@@ -235,6 +255,8 @@ export function draftOf(task: Task, links: TaskLinks): TaskDraft {
 
 /** Черновик новой задачи: на день, сегодня, «зайнято». */
 export function newDraft(fields: {
+  /** «Сегодня» смотрящего, YYYY-MM-DD: день новой задачи, если `startDate` не задан. */
+  today: string
   typeId: string
   ownerId: string
   links: TaskLinks
@@ -243,7 +265,7 @@ export function newDraft(fields: {
   endDate?: string | undefined
   endTime?: string | null | undefined
 }): TaskDraft {
-  const startDate = fields.startDate ?? todayIso()
+  const startDate = fields.startDate ?? fields.today
   const base: TaskDraft = {
     typeId: fields.typeId,
     subject: '',

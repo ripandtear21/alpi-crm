@@ -2,6 +2,7 @@ import { cleanup, render, screen, within } from '@testing-library/react'
 import { I18nextProvider } from 'react-i18next'
 import { describe, expect, it } from 'vitest'
 import { createFormat } from '../../format/format.ts'
+import { browserZone } from '../../format/zones.ts'
 import { createI18n } from '../../i18n/index.ts'
 import type { BoardDeal } from '../../routes/deals/deals-api.ts'
 import { fakeDeal } from '../../routes/deals/fake-deals-api.ts'
@@ -17,8 +18,13 @@ import { DealCard, type DealCardProps } from './deal-card.tsx'
 const AFTER_MEETING = dealLabel({ name: 'Після зустрічі', color: 'green', position: 1 })
 const HOT = dealLabel({ name: 'Гаряча', color: 'red', position: 2 })
 
-/** Формат по умолчанию для uk: dmy и 24 часа (format/format-provider.tsx). */
-const format = createFormat({ language: 'uk', dateFormat: 'dmy', timeFormat: '24h' })
+/** Формат по умолчанию для uk: dmy и 24 часа; без поставщика — пояс компьютера. */
+const format = createFormat({
+  language: 'uk',
+  dateFormat: 'dmy',
+  timeFormat: '24h',
+  timeZone: browserZone(),
+})
 
 function renderCard(
   fields: Partial<BoardDeal> = {},

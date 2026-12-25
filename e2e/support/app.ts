@@ -1,4 +1,5 @@
 import { type Browser, test as base, expect, type Locator, type Page } from '@playwright/test'
+import { localDate, PROJECT_TIMEZONE } from '../../apps/api/src/acceptance/task-clock.ts'
 import { totp } from '../../apps/api/src/testing/totp.ts'
 import { type SeedUser, stackInfo } from './env.ts'
 
@@ -24,7 +25,12 @@ export { expect }
  * или идут под другим пользователем. Настройки — как у проекта desktop в playwright.config.ts.
  */
 export function newContext(browser: Browser, baseURL = stackInfo().baseURL) {
-  return browser.newContext({ baseURL, locale: 'uk-UA', viewport: { width: 1440, height: 900 } })
+  return browser.newContext({
+    baseURL,
+    locale: 'uk-UA',
+    timezoneId: PROJECT_TIMEZONE,
+    viewport: { width: 1440, height: 900 },
+  })
 }
 
 /** Вкладка телефона 375 px — как у проекта phone-375 в playwright.config.ts. */
@@ -32,6 +38,7 @@ export function newPhoneContext(browser: Browser, baseURL = stackInfo().baseURL)
   return browser.newContext({
     baseURL,
     locale: 'uk-UA',
+    timezoneId: PROJECT_TIMEZONE,
     viewport: { width: 375, height: 812 },
     hasTouch: true,
   })
@@ -228,9 +235,5 @@ export async function listCount(page: Page): Promise<number> {
   return Number(digits)
 }
 
-/** Сегодняшняя дата в часовом поясе браузера — значение поля type="date". */
-export function todayInput(): string {
-  const now = new Date()
-  const pad = (n: number) => String(n).padStart(2, '0')
-  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`
-}
+/** Сегодняшняя дата в часовом поясе проекта — значение поля type="date". */
+export const todayInput = (): string => localDate(new Date())

@@ -4,6 +4,7 @@ import { addMonths, newDraft, nextWorkingDay, withDuration } from './task-draft.
 // Тикет crm-pipedrive-look/87: Date.UTC читает год 26 как 1926 — расчёт дней век не подменяет.
 describe('дни задачи со старым годом 0026', () => {
   const draft = newDraft({
+    today: '2026-12-10',
     typeId: 'type',
     ownerId: 'me',
     links: { deal: null, contacts: [], organization: null },

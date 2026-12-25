@@ -36,6 +36,15 @@
   margin-bottom: 6px;
 }
 
+/* Чьими часами введённое время; часы те же, что у проекта, — подписи и места под неё нет. */
+.task-form__zone {
+  margin: 0;
+}
+
+.task-form__zone:empty {
+  display: none;
+}
+
 /* Ряд типов в колонке формы: высота — по чипам (в шапке «Задач» ряд тянется по ширине). */
 .task-form .task-type-chips {
   flex: none;

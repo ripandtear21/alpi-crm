@@ -599,6 +599,28 @@ describe('календарь «Задачі»: перетаскивание', ()
     expect(subjectsIn(timedOf(tuesday))).toEqual([])
   })
 
+  // Тикет crm-build/35: время в этой строке видно, и перенос внутри неё меняет только дни.
+  it('задача через полночь: перенос строки «без часу» на другой день время не снимает', async () => {
+    add('Нічне чергування', {
+      startDate: '2026-12-08',
+      startTime: '23:00',
+      endDate: '2026-12-09',
+      endTime: '01:00',
+    })
+    renderPage()
+    const strip = allDayOf(await day('вівторок, 8 грудня 2026'))
+    const night = taskItem(strip, 'Нічне чергування')
+    expect(night.textContent).toBe('23:00–01:00 Нічне чергування')
+    drag(night, allDayOf(await day('четвер, 10 грудня 2026')))
+    await waitFor(() => expect(tasks.calls.update).toHaveLength(1))
+    expect(tasks.calls.update[0]?.change).toEqual({
+      startDate: '2026-12-10',
+      startTime: '23:00',
+      endDate: '2026-12-11',
+      endTime: '01:00',
+    })
+  })
+
   it('перенос в строку «без часу» снимает время', async () => {
     renderPage()
     const tuesday = await day('вівторок, 8 грудня 2026')

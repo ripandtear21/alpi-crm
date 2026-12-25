@@ -11,7 +11,8 @@ import {
 import { rawValue } from '../../../components/timeline/raw-value.ts'
 import { type RecordNameSource, useRecordNames } from '../../../components/timeline/record-name.tsx'
 import type { TimelineItem } from '../../../components/timeline/timeline-api.ts'
-import { useFormat } from '../../../format/format-provider.tsx'
+import { useFormat, useProjectFormat } from '../../../format/format-provider.tsx'
+import { ProjectZoneMark } from '../../../format/zone-mark.tsx'
 import { type ChangeCurrencies, ProductsChange } from './deal-products-change.tsx'
 
 // Строка «було → стало» в ленте сделки: поле — подписью карточки, id этапа, воронки, причины и
@@ -82,6 +83,7 @@ export function useDescribeChange({
 }): (change: Change, currencies: ChangeCurrencies) => ReactNode {
   const { t } = useTranslation('deal-card')
   const format = useFormat()
+  const projectFormat = useProjectFormat()
   const recordName = useRecordNames(records)
   const stages = new Map(
     pipelines.flatMap((pipeline) => pipeline.stages.map((stage) => [stage.id, stage.name])),
@@ -111,6 +113,13 @@ export function useDescribeChange({
         return format.formatDate(text)
       case 'wonAt':
       case 'lostAt':
+        // День продажи — проекта, как в карточке (тикет crm-build/35).
+        return (
+          <>
+            {projectFormat.formatDateTime(text)}
+            <ProjectZoneMark at={text} />
+          </>
+        )
       case 'createdAt':
       case 'archivedAt':
       case 'deletedAt':

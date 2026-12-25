@@ -6,7 +6,6 @@ import {
   type UserPreferencesUpdate,
 } from '@alpi/shared'
 import {
-  keepPreviousData,
   type QueryClient,
   type QueryKey,
   skipToken,
@@ -24,9 +23,17 @@ import {
   useState,
 } from 'react'
 import { useTranslation } from 'react-i18next'
+import { PROJECT_QUERY_ROOT } from '../components/project-switcher/current-project.tsx'
 import { applyServerLanguage, DEFAULT_LANGUAGE, isLanguage } from '../i18n/index.ts'
 import { createFormat, type Format } from './format.ts'
-import type { PreferencesApi } from './preferences-api.ts'
+import { type PreferencesApi, PreferencesApiError } from './preferences-api.ts'
+import {
+  rememberedZone,
+  rememberRefusedZone,
+  rememberZone,
+  watchRememberedZone,
+} from './remembered-zone.ts'
+import { type Zones, zonesOf } from './zones.ts'
 
 // Поставщик личных настроек в каркасе (тикет crm-pipedrive-look/04): `GET /api/me/preferences`
 // при входе в каркас (AppShell в router.tsx), формат дат и денег — хук `useFormat()`, язык
@@ -41,8 +48,21 @@ import type { PreferencesApi } from './preferences-api.ts'
 // Окно «Запланувати наступну задачу» и срок в нём (тикет crm-tasks/20) — ещё и общие для всех
 // устройств: их спрашивают у сервера заново, когда они нужны (latestNextTask), а выбор в этом окне
 // главнее ответа, только пока сервер его не сохранил.
+//
+// Часовые пояса экрана — отсюда же (тикет crm-build/35, хук `useZones()`): пояс проекта и личный. Все
+// моменты `useFormat()` — в поясе смотрящего; день проекта (дата продажи, окно отката) —
+// `useProjectFormat()`.
+//
+// Личный пояс — не как формат: по нему сервер считает «сегодня» и понимает введённое время, поэтому
+// выбор действует, только когда сервер его сохранил. До ответа сервера — пояс, запомненный в этом
+// браузере (remembered-zone.ts). Другая вкладка узнаёт о смене по записи в localStorage, другое
+// устройство — при возврате в окно; спрашивает сервер только тот, кто пояс уже выбирал. Сменился
+// пояс — списки проекта перечитываются: их отбирал и считал сервер.
 
 const NEXT_TASK_FIELDS = ['nextTaskPrompt', 'nextTaskDays'] as const
+const ZONE_FIELDS = ['timeZone', 'timeZoneOffered'] as const
+/** Поля, которые меняют и на другом устройстве: после сохранения главнее ответ сервера. */
+const SHARED_FIELDS = [...NEXT_TASK_FIELDS, ...ZONE_FIELDS] as const
 
 export type NextTaskPreferences = Pick<UserPreferences, (typeof NEXT_TASK_FIELDS)[number]>
 
@@ -54,12 +74,15 @@ const NEXT_TASK_DEFAULTS: NextTaskPreferences = {
 /** Сколько «виконано» ждёт ответа сервера, прежде чем решить по известным значениям. */
 const LATEST_TIMEOUT_MS = 3000
 
-/** Только поля окна следующей задачи; нет ни одного — пусто. */
-function nextTaskOf(source: Partial<UserPreferences> | undefined): Partial<NextTaskPreferences> {
-  return {
-    ...(source?.nextTaskPrompt === undefined ? {} : { nextTaskPrompt: source.nextTaskPrompt }),
-    ...(source?.nextTaskDays === undefined ? {} : { nextTaskDays: source.nextTaskDays }),
-  }
+/** Только поля `fields`, и только заданные; нет ни одного — пусто. */
+function picked<K extends keyof UserPreferences>(
+  source: Partial<UserPreferences> | undefined,
+  fields: readonly K[],
+): Partial<Pick<UserPreferences, K>> {
+  const given = fields.filter((field) => source?.[field] !== undefined)
+  return Object.fromEntries(given.map((field) => [field, source?.[field]])) as Partial<
+    Pick<UserPreferences, K>
+  >
 }
 
 /** Настройки пользователя `userId`, прочитанные последними, — в любом его проекте. */
@@ -89,9 +112,9 @@ interface PreferencesContextValue {
   /** Настройки с сервера и поверх них выбор в этом окне; до ответа и выбора — пусто. */
   preferences: Partial<UserPreferences>
   /**
-   * Выбор действует в окне сразу; `PUT` — в фоне. Обещание: `true` — сохранено или сохранять
-   * некуда (нет клиента настроек), `false` — сервер отказал (выбор действует в окне до
-   * перезагрузки). Не отклоняется.
+   * Выбор действует в окне сразу (часовой пояс — когда сервер его сохранил); `PUT` — в фоне.
+   * Обещание: `true` — сохранено или сохранять некуда (нет клиента настроек), `false` — сервер
+   * отказал (выбор, кроме пояса, действует в окне до перезагрузки). Не отклоняется.
    */
   save(change: UserPreferencesUpdate): Promise<boolean>
   /**
@@ -100,16 +123,19 @@ interface PreferencesContextValue {
    * пользователя. Не отклоняется.
    */
   latestNextTask(): Promise<NextTaskPreferences>
-  /** Часовой пояс текущего проекта; нет — пояс браузера. */
-  timeZone: string | undefined
+  /** Пояс проекта и пояс смотрящего. */
+  zones: Zones
 }
 
-/** Выбор пользователя в этом окне: поля, которые он менял сам. `language: null` — снять выбор. */
+/**
+ * Выбор пользователя в этом окне: поля, которые он менял сам. `language: null` — снять выбор.
+ * Часового пояса здесь нет: он действует после ответа сервера.
+ */
 function withChange(
   chosen: Partial<UserPreferences>,
   change: UserPreferencesUpdate,
 ): Partial<UserPreferences> {
-  const { language, ...formats } = change
+  const { language, timeZone: _zone, timeZoneOffered: _offered, ...formats } = change
   const next: Partial<UserPreferences> = { ...chosen, ...formats }
   if (language === null) delete next.language
   else if (language !== undefined) next.language = language
@@ -135,12 +161,11 @@ async function storeSaved(
   await queryClient.cancelQueries({ queryKey: ['preferences', userId] })
   queryClient.setQueryData(current, saved)
   const others = (key: QueryKey) => JSON.stringify(key) !== JSON.stringify(current)
-  const changed: Partial<UserPreferences> = {}
+  const shared = SHARED_FIELDS.filter((field) => change[field] !== undefined)
+  const changed: Partial<UserPreferences> = picked(saved, shared)
   if (change.language) changed.language = saved.language
   if (change.dateFormat) changed.dateFormat = saved.dateFormat
   if (change.timeFormat) changed.timeFormat = saved.timeFormat
-  if (change.nextTaskPrompt !== undefined) changed.nextTaskPrompt = saved.nextTaskPrompt
-  if (change.nextTaskDays !== undefined) changed.nextTaskDays = saved.nextTaskDays
   queryClient.setQueriesData<UserPreferences>(
     { queryKey: ['preferences', userId], predicate: (query) => others(query.queryKey) },
     (old) => old && { ...old, ...changed },
@@ -175,8 +200,8 @@ export interface FormatProviderProps {
   /** Текущий проект: его язык — язык того, кто свой не выбирал. */
   projectId: string | undefined
   /**
-   * Часовой пояс текущего проекта (IANA, тикет crm-pipedrive-look/48): моменты времени экранов —
-   * в нём. Нет (адрес без проекта, тесты экранов) — пояс браузера.
+   * Часовой пояс текущего проекта (IANA, тикет crm-pipedrive-look/48). Нет (адрес без проекта,
+   * тесты экранов) — пояс компьютера.
    */
   timeZone?: string | undefined
   children: ReactNode
@@ -192,11 +217,15 @@ export function FormatProvider({
   const { i18n } = useTranslation()
   const queryClient = useQueryClient()
   const queryKey = useMemo(() => ['preferences', userId, projectId ?? null], [userId, projectId])
-  const { data } = useQuery({
+  const remembered = useMemo(() => rememberedZone(userId), [userId])
+  const { data, isPlaceholderData } = useQuery({
     queryKey,
     queryFn: api ? () => api.get(projectId) : skipToken,
     // Смена проекта не сбрасывает формат на значения по умолчанию, пока идёт новый запрос.
-    placeholderData: keepPreviousData,
+    placeholderData: (before, query) => (query?.queryKey[1] === userId ? before : undefined),
+    // Пояс могли сменить на другом устройстве. Кто его не выбирал, лишних запросов не шлёт.
+    refetchOnWindowFocus: ({ state }) =>
+      (state.data ? state.data.timeZone : remembered) === null ? true : 'always',
     // Формат и язык меняет этот клиент (save), повторно спрашивать сервер незачем; окно следующей
     // задачи перечитывает latestNextTask.
     staleTime: Number.POSITIVE_INFINITY,
@@ -210,7 +239,7 @@ export function FormatProvider({
     choiceNow.current = next
     setChoice(next)
   }, [])
-  // Номер последнего сохранения каждого поля окна следующей задачи и сколько их уже сохранено.
+  // Номер последнего сохранения каждого общего поля и сколько их уже сохранено.
   const saves = useRef(0)
   const lastSave = useRef(new Map<string, number>())
   const stored = useRef(0)
@@ -231,7 +260,7 @@ export function FormatProvider({
         userId,
         chosen: withChange(previous.userId === userId ? previous.chosen : {}, change),
       })
-      const fields = NEXT_TASK_FIELDS.filter((field) => change[field] !== undefined)
+      const fields = SHARED_FIELDS.filter((field) => change[field] !== undefined)
       saves.current += 1
       const id = saves.current
       for (const field of fields) lastSave.current.set(field, id)
@@ -239,14 +268,14 @@ export function FormatProvider({
       // Показывает его тот, кто сохранял (страница «Особисті налаштування», тикет 06).
       return api.update(change, projectId).then(
         async (answer) => {
-          // Окно следующей задачи берём из ответа, только если позже его поля не меняли: ответы
-          // двух PUT могут прийти в обратном порядке. Иначе — то, что уже в кэше.
+          // Общие поля берём из ответа, только если позже их не меняли: ответы двух PUT могут
+          // прийти в обратном порядке. Иначе — то, что уже в кэше.
           const cached = queryClient.getQueryData<UserPreferences>(queryKey)
           const own = fields.filter((field) => lastSave.current.get(field) === id)
           const saved: UserPreferences = {
             ...answer,
-            ...nextTaskOf(cached),
-            ...Object.fromEntries(own.map((field) => [field, answer[field]])),
+            ...picked(cached, SHARED_FIELDS),
+            ...picked(answer, own),
           }
           if (own.length > 0) stored.current += 1
           await storeSaved(queryClient, userId, queryKey, change, saved)
@@ -260,7 +289,15 @@ export function FormatProvider({
           }
           return true
         },
-        () => false,
+        (error) => {
+          const { timeZone: zone, timeZoneOffered: offered } = change
+          // 400 на один этот пояс — сервер его не знает; другой пояс в запросе мог подвести и сам.
+          const refused = error instanceof PreferencesApiError && error.status === 400
+          if (refused && offered && (zone === undefined || zone === offered)) {
+            rememberRefusedZone(offered)
+          }
+          return false
+        },
       )
     },
     [api, userId, projectId, queryClient, queryKey, choose],
@@ -270,7 +307,7 @@ export function FormatProvider({
     const before = stored.current
     const answer = api && (await within(api.get(projectId), LATEST_TIMEOUT_MS))
     // Пока ждали, здесь сохранили своё: ответ мог прочитать настройки до записи.
-    const fresh = answer && stored.current === before ? nextTaskOf(answer) : undefined
+    const fresh = answer && stored.current === before ? picked(answer, SHARED_FIELDS) : undefined
     if (answer && fresh) {
       // Первое чтение этого проекта не удалось — есть это: его и берём, если сервер замолчит.
       queryClient.setQueryData<UserPreferences>(queryKey, (old) => old ?? answer)
@@ -282,28 +319,84 @@ export function FormatProvider({
     const { userId: chooser, chosen } = choiceNow.current
     return {
       ...NEXT_TASK_DEFAULTS,
-      ...(fresh ?? nextTaskOf(lastRead(queryClient, userId))),
-      ...(chooser === userId ? nextTaskOf(chosen) : {}),
+      ...picked(fresh ?? lastRead(queryClient, userId), NEXT_TASK_FIELDS),
+      ...(chooser === userId ? picked(chosen, NEXT_TASK_FIELDS) : {}),
     }
   }, [api, userId, projectId, queryClient, queryKey])
 
+  // Пояс из ответа сервера: undefined — ответа ещё нет, null — личный не выбран.
+  const answered = isPlaceholderData ? undefined : data?.timeZone
+  const previous = useRef(answered)
+  useEffect(() => {
+    if (answered === undefined) return
+    rememberZone(userId, answered)
+    const changed = previous.current !== undefined && previous.current !== answered
+    previous.current = answered
+    if (!changed) return
+    // Другие проекты этого человека — с тем же поясом; списки сервер считал по прежнему.
+    queryClient.setQueriesData<UserPreferences>(
+      {
+        queryKey: ['preferences', userId],
+        predicate: ({ state }) =>
+          (state.data as UserPreferences | undefined)?.timeZone !== answered,
+      },
+      (old) => old && { ...old, timeZone: answered },
+    )
+    void queryClient.invalidateQueries({ queryKey: [PROJECT_QUERY_ROOT] })
+  }, [answered, userId, queryClient])
+
+  useEffect(
+    () =>
+      watchRememberedZone(userId, (zone) => {
+        const shown = previous.current === undefined ? remembered : previous.current
+        if (shown === zone) return
+        // Первый ответ ещё в пути: и он, и списки могли прочитать прежний пояс. Ответ отбрасываем —
+        // сам запрос без данных не повторяется, — а новый сравним с показанным.
+        previous.current = shown
+        const filter = { queryKey: ['preferences', userId] }
+        void queryClient.cancelQueries(filter).then(() => queryClient.invalidateQueries(filter))
+      }),
+    [userId, queryClient, remembered],
+  )
+
+  const personal = preferences.timeZone === undefined ? remembered : preferences.timeZone
+  const zones = useMemo(() => zonesOf(timeZone, personal), [timeZone, personal])
   const value = useMemo(
-    () => ({ preferences, save, latestNextTask, timeZone }),
-    [preferences, save, latestNextTask, timeZone],
+    () => ({ preferences, save, latestNextTask, zones }),
+    [preferences, save, latestNextTask, zones],
   )
   return <PreferencesContext.Provider value={value}>{children}</PreferencesContext.Provider>
 }
 
 /**
+ * Пояса экрана: проекта и смотрящего. Личный не выбран — это один пояс. Вне FormatProvider (экраны
+ * входа, тесты) — пояс компьютера.
+ */
+export function useZones(): Zones {
+  const zones = useContext(PreferencesContext)?.zones
+  return useMemo(() => zones ?? zonesOf(undefined, null), [zones])
+}
+
+/**
  * Формат дат, времени, чисел и денег по личным настройкам и языку интерфейса. Вне FormatProvider
- * и до ответа сервера — dmy и 24h. Моменты времени — в часовом поясе проекта (тикет
- * crm-pipedrive-look/48); вне FormatProvider и без проекта — в поясе браузера.
+ * и до ответа сервера — dmy и 24h. Моменты времени — в поясе смотрящего: личном, а без него —
+ * проекта (тикеты crm-pipedrive-look/48, crm-build/35).
  */
 export function useFormat(): Format {
+  return useFormatIn(useZones().viewer)
+}
+
+/**
+ * Тот же формат в поясе проекта: дата продажи, выигрыша, проигрыша и товара — день проекта для всех,
+ * окно отката — тоже (решения 2 и 5 тикета crm-build/34). Рядом — подпись пояса (zone-mark.tsx).
+ */
+export function useProjectFormat(): Format {
+  return useFormatIn(useZones().project)
+}
+
+function useFormatIn(timeZone: string): Format {
   const { i18n } = useTranslation()
-  const context = useContext(PreferencesContext)
-  const preferences = context?.preferences
-  const timeZone = context?.timeZone
+  const preferences = useContext(PreferencesContext)?.preferences
   const language = isLanguage(i18n.language) ? i18n.language : DEFAULT_LANGUAGE
   const dateFormat = preferences?.dateFormat ?? DEFAULT_DATE_FORMAT
   const timeFormat = preferences?.timeFormat ?? DEFAULT_TIME_FORMAT
