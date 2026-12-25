@@ -71,6 +71,27 @@
   min-width: 0;
 }
 
+/* Подсказки о телефоне (тикет crm-deals/33) — в потоке под номером: строка становится выше, а
+   соседние не закрыты. Ширина ограничена: длинный текст переносится и колонку не растягивает. */
+.list-cell__phone {
+  display: grid;
+  gap: 2px;
+}
+
+.list-cell__phone > .ui-field__hint,
+.list-cell__note {
+  max-width: 220px;
+  white-space: normal;
+}
+
+.list-cell__note {
+  display: grid;
+  gap: 2px;
+  margin-top: var(--s-1);
+  color: var(--ink-2);
+  font: 400 var(--fs-meta) / var(--lh-meta) var(--ff-text);
+}
+
 /* Как сохранить выбранную запись: в узкой колонке переносится. */
 .list-cell__hint {
   margin: 0;
