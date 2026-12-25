@@ -3,7 +3,7 @@ import type { DayColumnTask } from './day-column.tsx'
 import { addDays, coversDay, mondayOf, taskMove } from './task-move.ts'
 
 // Перенос задачи перетаскиванием (тикет crm-tasks/10): длительность сохраняется, строка
-// «без часу» снимает время, клетка месяца меняет только день.
+// «без часу» снимает время у задачи из сетки, клетка месяца меняет только день.
 
 function task(fields: Partial<DayColumnTask> = {}): DayColumnTask {
   return {
@@ -84,6 +84,17 @@ describe('taskMove', () => {
         time: null,
       }),
     ).toEqual({ startDate: '2026-12-11', startTime: null, endDate: '2026-12-13', endTime: null })
+  })
+
+  // Тикет crm-build/35: звонок 16:30–17:30 в Киеве у человека в Токио идёт через полночь.
+  it('из строки «без часу» в неё же — тот же час, обе даты сдвигаются', () => {
+    const overnight = task({ startTime: '23:30', endDate: '2026-12-09', endTime: '00:30' })
+    expect(taskMove(overnight, { date: '2026-12-10', time: null })).toEqual({
+      startDate: '2026-12-10',
+      startTime: '23:30',
+      endDate: '2026-12-11',
+      endTime: '00:30',
+    })
   })
 
   it('задача без даты получает день, куда её бросили; на сетку — ещё и 30 минут', () => {

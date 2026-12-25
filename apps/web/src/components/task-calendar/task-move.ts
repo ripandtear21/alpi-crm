@@ -1,6 +1,6 @@
 import type { TaskTimes } from '../../format/zones.ts'
 import { DEFAULT_DURATION_MINUTES } from '../task-form/task-draft.ts'
-import type { DayColumnTask } from './day-column.tsx'
+import { type DayColumnTask, isAllDay } from './day-column.tsx'
 
 // Даты календаря задач и перенос задачи перетаскиванием (тикет crm-tasks/10). Дата — YYYY-MM-DD,
 // время — HH:MM часами смотрящего (тикет crm-build/35): считаем их «наивными» (через UTC), как
@@ -8,8 +8,8 @@ import type { DayColumnTask } from './day-column.tsx'
 // бы конец задачи на час. В часы проекта результат переводит календарь перед отправкой.
 
 /**
- * Куда бросили задачу: `time` — новое начало HH:MM (сетка часов); `null` — строка «без часу»
- * (время снимается); без поля — тот же час, другой день (клетка месяца).
+ * Куда бросили задачу: `time` — новое начало HH:MM (сетка часов); `null` — строка «без часу»; без
+ * поля — тот же час, другой день (клетка месяца).
  */
 export interface TaskDropTarget {
   date: string
@@ -61,7 +61,7 @@ export function coversDay(
 }
 
 /** Период после переноса: дни в нём есть всегда. */
-export type MovedTimes = TaskTimes & { startDate: string; endDate: string }
+type MovedTimes = TaskTimes & { startDate: string; endDate: string }
 
 /** Понедельник недели дня `date` (неделя — с понедельника). */
 export function mondayOf(date: string): string {
@@ -73,15 +73,18 @@ export function mondayOf(date: string): string {
  * Период задачи после переноса: всегда четыре поля.
  * - на время: начало — там, конец — через ту же длительность (была без конца — без конца;
  *   была без времени — через DEFAULT_DURATION_MINUTES формы);
- * - в строку «без часу»: время снимается, число дней задачи то же;
- * - в клетку месяца: тот же час, обе даты сдвигаются на одно число дней.
+ * - из сетки в строку «без часу»: время снимается, число дней задачи то же;
+ * - из строки «без часу» в неё же (там и задачи через полночь — у человека с другим поясом это
+ *   может быть обычный звонок) и в клетку месяца: тот же час, обе даты сдвигаются на одно число
+ *   дней.
  * Задача без даты получает день, куда её бросили, как задача на этот день.
  */
 export function taskMove(task: DayColumnTask, target: TaskDropTarget): MovedTimes {
   const from = task.startDate ?? target.date
   const to = task.endDate ?? from
   const span = Math.max(daysBetween(from, to), 0)
-  if (target.time === undefined) {
+  const inAllDay = target.time === null && task.startTime !== null && isAllDay(task)
+  if (target.time === undefined || inAllDay) {
     const shift = daysBetween(from, target.date)
     return {
       startDate: target.date,

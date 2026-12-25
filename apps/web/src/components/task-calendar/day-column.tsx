@@ -225,9 +225,15 @@ function dropProps(
   }
 }
 
-/** Строка «без часу»: задачи без времени и на несколько дней. Календарь кладёт её над прокруткой. */
+/**
+ * Строка «без часу»: задачи без времени и на несколько дней; у вторых время — перед темой.
+ * Календарь кладёт её над прокруткой.
+ */
 export function DayAllDay({ date, tasks, highlightId, actions }: DayPartProps) {
   const { t } = useTranslation('tasks')
+  const format = useFormat()
+  const content = (task: DayColumnTask) =>
+    task.startTime === null ? task.subject : <TimedSubject task={task} format={format} />
   return (
     <ul
       className={cx('day-column__all-day', actions && 'day-column__all-day--target')}
@@ -243,7 +249,7 @@ export function DayAllDay({ date, tasks, highlightId, actions }: DayPartProps) {
             className={itemClass(task, highlightId)}
             current={task.id === highlightId}
           >
-            {task.subject}
+            {content(task)}
           </DraggableTask>
         ) : (
           <li
@@ -252,11 +258,20 @@ export function DayAllDay({ date, tasks, highlightId, actions }: DayPartProps) {
             title={task.subject}
             aria-current={task.id === highlightId ? 'true' : undefined}
           >
-            {task.subject}
+            {content(task)}
           </li>
         ),
       )}
     </ul>
+  )
+}
+
+/** «10:00–11:30 Дзвінок». */
+function TimedSubject({ task, format }: { task: DayColumnTask; format: Format }) {
+  return (
+    <>
+      <span className="day-column__time">{timeText(task, format)}</span> {task.subject}
+    </>
   )
 }
 
@@ -344,11 +359,7 @@ export function DayHours({
         )}
         <ul className="day-column__timed" aria-label={t('day.timed')}>
           {timed.map((task) => {
-            const content = (
-              <>
-                <span className="day-column__time">{timeText(task, format)}</span> {task.subject}
-              </>
-            )
+            const content = <TimedSubject task={task} format={format} />
             return actions ? (
               <DraggableTask
                 key={task.id}
