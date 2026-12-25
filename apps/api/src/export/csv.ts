@@ -56,10 +56,18 @@ const NOT_COMPUTED = /\d +\d|\d *\(|\) *[\d(]|\.\d*\./
 /** Точки только между тысячами или датой: где-то это число, где-то — дата. */
 const DOTTED_NUMBER = /^\+?(?:\d{1,3}(?:\.\d{3})+|\d{1,2}\.\d{1,2}\.\d{2,4})$/
 
+/**
+ * Международный номер с точками (тикет crm-build/41): от 10 до 15 цифр, после первых — только тройки. Где
+ * точка отделяет тысячи, программа покажет число без «+», как и у «+380671234567»: ни формулой, ни датой
+ * запись не станет. Короче — «+1.234», «+380.671.234» — это уже обычное число, не номер.
+ */
+const DOTTED_PHONE = /^\+[1-9]\d{0,2}(?:\.\d{3}){3,4}$/
+
 /** Телефон, который и с «+» в начале можно вывести без апострофа: ни формула, ни выражение. */
 const isPlainPhone = (value: string): boolean =>
   PHONE_EXTENSION.test(value) ||
   /^\+?\d+$/.test(value) ||
+  DOTTED_PHONE.test(value) ||
   (PHONE_SHAPE.test(value) && NOT_COMPUTED.test(value) && !DOTTED_NUMBER.test(value))
 
 const guarded = (text: string): string => (FORMULA.test(text) ? `'${text}` : text)

@@ -10,8 +10,10 @@ import {
   isCurrencyCode,
   normalizeEmail,
   type ParsedRegistration,
+  type ProjectCurrencies,
 } from '@alpi/shared'
 import type { Kysely } from 'kysely'
+import { projectCurrencies } from '../currencies/store.ts'
 import {
   type CustomValues,
   type CustomWrite,
@@ -144,29 +146,81 @@ function numberOf(text: string): number | null {
   return Math.abs(value) <= Number.MAX_SAFE_INTEGER ? value : null
 }
 
-const CURRENCY_SIGNS: Record<string, string> = {
-  eur: 'EUR',
-  '€': 'EUR',
-  uah: 'UAH',
-  '₴': 'UAH',
-  грн: 'UAH',
-  usd: 'USD',
-  $: 'USD',
+/** Знак или код валюты для сравнения: без регистра, пробелов по краям и точки в конце («грн.»). */
+const signKey = (sign: string) => sign.normalize('NFC').trim().toLowerCase().replace(/\.$/, '')
+
+/** Знаки со своей валютой: другую они не называют, даже если этой в списке проекта нет. */
+const OWN_SIGNS = new Map([
+  ['eur', 'EUR'],
+  ['€', 'EUR'],
+  ['uah', 'UAH'],
+  ['₴', 'UAH'],
+  ['грн', 'UAH'],
+  ['usd', 'USD'],
+  ['$', 'USD'],
+  ['£', 'GBP'],
+  ['¥', 'JPY'],
+])
+
+/** Знаки, которыми валюту пишут, а `Intl` этого не знает: без них общий знак достался бы соседней валюте. */
+const MORE_SIGNS = new Map([
+  ['CAD', ['c$']],
+  ['EGP', ['£']],
+  ['INR', ['rs']],
+  ['LBP', ['£']],
+  ['MDL', ['lei', 'l']],
+  ['SDG', ['£']],
+])
+
+const signsByCode = new Map<string, ReadonlySet<string>>()
+
+/** Знаки валюты `code` по `Intl` на языках CRM и на английском: у PLN — «pln» и «zł». */
+function currencySigns(code: string): ReadonlySet<string> {
+  const known = signsByCode.get(code)
+  if (known) return known
+  const signs = new Set(MORE_SIGNS.get(code))
+  for (const language of ['uk', 'ru', 'en']) {
+    for (const currencyDisplay of ['symbol', 'narrowSymbol'] as const) {
+      const format = new Intl.NumberFormat(language, {
+        style: 'currency',
+        currency: code,
+        currencyDisplay,
+      })
+      const sign = format.formatToParts(1).find(({ type }) => type === 'currency')?.value
+      if (sign !== undefined) signs.add(signKey(sign))
+    }
+  }
+  signsByCode.set(code, signs)
+  return signs
 }
 
 /**
- * Деньги: «1500 UAH», «€ 20,50», «100 pln». Валюта не названа — `unnamed`, не узнана — пустая:
- * проверка поля ответит `currency`, как и про код не из списка валют проекта. «1.500» и «1,500» не угадываются: в одних странах это полторы тысячи, в других — полтора.
+ * Валюта, которую называет «zł», «pln» или «грн.», по списку проекта `currencies` вместе с архивными:
+ * про архивную скажет проверка поля. Знак подходит двум валютам списка («kr» шведской и норвежской
+ * кроны, «$» рядом с CAD) — пустая: сумма в чужой валюте хуже незаписанной (тикет crm-build/41).
  */
-function moneyOf(text: string, unnamed: string): unknown {
+function namedCurrency(sign: string, currencies: ProjectCurrencies): string {
+  const code = sign.toUpperCase()
+  const own = OWN_SIGNS.get(sign)
+  if (own === undefined && currencies.has(code)) return code
+  const fits = [...currencies.keys()].filter((listed) => currencySigns(listed).has(sign))
+  if (own !== undefined) return fits.every((listed) => listed === own) ? own : ''
+  if (fits.length > 0) return fits.length === 1 ? (fits[0] ?? '') : ''
+  return isCurrencyCode(code) ? code : ''
+}
+
+/**
+ * Деньги: «1500 UAH», «€ 20,50», «100 zł». Валюта не названа — `unnamed`, не узнана — пустая: проверка
+ * поля ответит `currency`, как и про код не из списка валют проекта. «1.500» и «1,500» не угадываются: в
+ * одних странах это полторы тысячи, в других — полтора.
+ */
+function moneyOf(text: string, unnamed: string, currencies: ProjectCurrencies): unknown {
   const parts = /^([^\d-]*)(-?\d[\d\s.,]*)(\D*)$/.exec(text.trim())
   const sum = parts?.[2]?.trim()
   const amount = sum === undefined || /^-?[1-9]\d{0,2}[.,]\d{3}$/.test(sum) ? null : numberOf(sum)
   if (amount === null) return text
-  const sign = `${parts?.[1] ?? ''}${parts?.[3] ?? ''}`.trim().toLowerCase().replace(/\.$/, '')
-  const code = sign.toUpperCase()
-  const named = CURRENCY_SIGNS[sign] ?? (isCurrencyCode(code) ? code : '')
-  return { amount, currency: sign === '' ? unnamed : named }
+  const sign = signKey(`${parts?.[1] ?? ''}${parts?.[3] ?? ''}`)
+  return { amount, currency: sign === '' ? unnamed : namedCurrency(sign, currencies) }
 }
 
 const YES = ['true', '1', 'yes', 'on', 'так', 'да', '+']
@@ -252,7 +306,7 @@ const MAX_PARSED_LENGTH = 200
 
 /**
  * Значение `value` заявки в том виде, который ждёт поле типа `type`; не привелось — как есть.
- * `currency` — валюта денег, в которых она не названа.
+ * `currency` — валюта денег, в которых она не названа; по `currencies`, списку проекта, узнаётся знак.
  */
 export function fieldInput(
   type: FieldType,
@@ -261,7 +315,13 @@ export function fieldInput(
     options = new Map(),
     timezone,
     currency = '',
-  }: { options?: OptionIds; timezone: string; currency?: string },
+    currencies = new Map(),
+  }: {
+    options?: OptionIds
+    timezone: string
+    currency?: string
+    currencies?: ProjectCurrencies
+  },
 ): unknown {
   if (type === 'multi_option') return optionsOf(options, value)
   const text = asText(value)
@@ -273,7 +333,7 @@ export function fieldInput(
     case 'number':
       return typeof value === 'number' ? value : (numberOf(text) ?? text)
     case 'money':
-      return moneyOf(text, currency)
+      return moneyOf(text, currency, currencies)
     case 'date':
       return dateOf(text, timezone)
     case 'time':
@@ -340,6 +400,9 @@ export async function prepareDealFields(
     }
   }
   const timezone = await projectTimezone(trx, source.projectId)
+  const currencies: ProjectCurrencies = sent.some(({ type }) => type === 'money')
+    ? await projectCurrencies(trx)
+    : new Map()
 
   const candidates: { key: string; fieldId: string | null; code: string; input: CustomValues }[] =
     []
@@ -357,6 +420,7 @@ export async function prepareDealFields(
         : fieldInput(type as FieldType, value, {
             options: optionIds.get(fieldId ?? '') ?? new Map(),
             timezone,
+            currencies,
           })
     candidates.push({ key, fieldId, code, input: { [code]: input } })
   }

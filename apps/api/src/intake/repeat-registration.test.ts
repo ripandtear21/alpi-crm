@@ -1,8 +1,10 @@
 import { randomInt } from 'node:crypto'
+import { withProject } from '@alpi/db'
 import {
   fullPermissions,
   type IntakeDealMode,
   type IntakeSourceWithKey,
+  parseRegistration,
   type RegistrationAccepted,
   type RolePermissions,
 } from '@alpi/shared'
@@ -15,10 +17,12 @@ import {
   startApiHarness,
 } from '../testing/api-harness.ts'
 import { createRole } from '../testing/api-key.ts'
+import { processRegistration } from './process.ts'
 
 // Уведомление «повторная заявка» (тикет crm-intake/17) на настоящем PostgreSQL: заявка легла в
 // открытую сделку — её ответственному одно уведомление; что в нём видно, решают права читающего.
-// Заявка создала новую сделку — ответственным открытых сделок клиента (тикет crm-intake/18).
+// Заявка создала новую сделку — ответственным открытых сделок клиента (тикет crm-intake/18); легла в
+// одну из нескольких — ответственному каждой (тикет crm-build/41).
 // Имена, телефоны и email — выдуманные.
 
 const fakePhone = () => `+38050${randomInt(1_000_000, 9_999_999)}`
@@ -451,6 +455,162 @@ describe('уведомление о повторной заявке', () => {
       expect((await stored([registration_id])).map((row) => row.user_id).sort()).toEqual(
         [owner.id, colleague.id].sort(),
       )
+    })
+  })
+
+  describe('заявка легла в открытую сделку, а у клиента их несколько (тикет crm-build/41)', () => {
+    let colleague: SignedInUser
+
+    beforeEach(async () => {
+      colleague = await h.signIn()
+      await h.addMember(project, colleague.id, 'manager')
+      await setRole(colleague, () => {})
+    })
+
+    /** Открытая сделка клиента `phone` в своей новой воронке; ответственный — `user`. */
+    async function dealElsewhere(phone: string, user: SignedInUser | null) {
+      const pipelineId = await createPipeline()
+      const { key } = await createSource('open_deal', pipelineId)
+      const { deal_id, deal_created } = await register({ phone, form: 'Інша форма' }, 201, key)
+      expect(deal_created).toBe(true)
+      await setOwner(deal_id, user?.id ?? null)
+      return { id: deal_id, pipelineId }
+    }
+
+    /** Сделка клиента в воронке `source`: в неё ляжет следующая заявка. */
+    async function landing(user: SignedInUser) {
+      const phone = fakePhone()
+      const { deal_id } = await register({ phone, form: 'Стара форма' })
+      await setOwner(deal_id, user.id)
+      return { phone, id: deal_id }
+    }
+
+    const recipients = async (registrationId: string) =>
+      (await stored([registrationId])).map((row) => row.user_id).sort()
+
+    const dealsOf = async (user: SignedInUser) => (await list(user)).map(({ deal }) => deal?.id)
+
+    it('каждому ответственному — одно, со ссылкой на его сделку; повтор заявки второго не даёт', async () => {
+      const { phone, id } = await landing(owner)
+      await dealElsewhere(phone, colleague)
+      const last = await dealElsewhere(phone, colleague)
+      await dealElsewhere(phone, owner)
+      for (const user of [owner, colleague]) await markAllRead(user)
+
+      const body = { event_id: eventId(), phone, name: 'Таємне Ім’я', form: 'Таємна форма' }
+      const again = await register(body)
+      expect(again).toMatchObject({ deal_id: id, deal_created: false })
+      expect((await register(body, 200)).registration_id).toBe(again.registration_id)
+
+      const both = [owner.id, colleague.id].sort()
+      expect(await recipients(again.registration_id)).toEqual(both)
+      for (const user of [owner, colleague]) expect(await unread(user)).toBe(1)
+      expect((await list(owner))[0]).toMatchObject({ deal: { id }, form: 'Таємна форма' })
+      // Коллега видит обе, но ведут его в свою — последнюю изменённую; о чужой не сказано ничего.
+      const [item] = await list(colleague)
+      expect(item).toMatchObject({ deal: { id: last.id }, form: null })
+      expect(JSON.stringify(item)).not.toContain(id)
+    })
+
+    it('закрытая, архивная, удалённая и ничья сделка, отключённый и тот, кто своей не видит, — никому', async () => {
+      const { phone } = await landing(owner)
+      const gone = [
+        { status: 'won', won_at: new Date() },
+        { archived_at: new Date() },
+        { deleted_at: new Date() },
+      ]
+      for (const values of gone) {
+        const { id } = await dealElsewhere(phone, colleague)
+        await h.owner.updateTable('deal').set(values as never).where('id', '=', id).execute()
+      }
+      await dealElsewhere(phone, null)
+      const [disabled, blind, outside] = [await h.signIn(), await h.signIn(), await h.signIn()]
+      for (const user of [disabled, blind, outside]) {
+        await h.addMember(project, user.id, 'manager')
+        await dealElsewhere(phone, user)
+      }
+      await h.owner
+        .updateTable('project_member')
+        .set({ disabled_at: new Date() })
+        .where('project_id', '=', project)
+        .where('user_id', '=', disabled.id)
+        .execute()
+      await setRole(blind, (p) => {
+        p.actions.deals = []
+      })
+      await setRole(outside, (p) => {
+        p.pipelines = [pipeline]
+      })
+      const { registration_id } = await register({ phone })
+      expect(await recipients(registration_id)).toEqual([owner.id])
+    })
+
+    it('из своих сделок — та, чья воронка открыта роли, хотя закрытую меняли позже', async () => {
+      const { phone, id } = await landing(owner)
+      const open = await dealElsewhere(phone, colleague)
+      await dealElsewhere(phone, colleague)
+      const mine = await dealElsewhere(phone, owner)
+      await setRole(colleague, (p) => {
+        p.pipelines = [pipeline, open.pipelineId]
+      })
+      // Сама сделка заявки её ответственному закрыта, а другая его — нет.
+      await setRole(owner, (p) => {
+        p.pipelines = [mine.pipelineId]
+      })
+      for (const user of [owner, colleague]) await markAllRead(user)
+      expect((await register({ phone })).deal_id).toBe(id)
+      expect((await dealsOf(colleague))[0]).toBe(open.id)
+      expect((await dealsOf(owner))[0]).toBe(mine.id)
+      for (const user of [owner, colleague]) expect(await unread(user)).toBe(1)
+    })
+
+    it('воронку своей сделки закрыли потом — уведомления нет, хотя сделка заявки видна; открыли — вернулось', async () => {
+      const { phone, id } = await landing(owner)
+      const mine = await dealElsewhere(phone, colleague)
+      await markAllRead(colleague)
+      expect((await register({ phone })).deal_id).toBe(id)
+      await setRole(colleague, (p) => {
+        p.pipelines = [pipeline]
+      })
+      expect(await dealsOf(colleague)).toEqual([])
+      expect(await unread(colleague)).toBe(0)
+      expect(await markAllRead(colleague)).toBe(0)
+      await setRole(colleague, () => {})
+      expect((await dealsOf(colleague))[0]).toBe(mine.id)
+      expect(await unread(colleague)).toBe(1)
+      // Свою убрали в корзину — чужая вместо неё не подставляется.
+      expect((await admin.api('DELETE', `/v1/deals/${mine.id}`, { project })).status).toBe(204)
+      expect((await list(colleague))[0]).toMatchObject({ deal: null, form: null })
+    })
+
+    it('запросов к базе столько же, сколько бы сделок и ответственных ни было', async () => {
+      let queries = 0
+      const counting = h.appDb.withPlugin({
+        transformQuery: (args) => {
+          queries += 1
+          return args.node
+        },
+        transformResult: async (args) => args.result,
+      })
+      const countFor = async (others: number) => {
+        const { phone } = await landing(owner)
+        for (let i = 0; i < others; i++) {
+          const user = await h.signIn()
+          await h.addMember(project, user.id, 'manager')
+          await dealElsewhere(phone, user)
+        }
+        const parsed = parseRegistration({ event_id: eventId(), phone })
+        if (!parsed.ok) throw new Error('заявка не разобрана')
+        queries = 0
+        const done = await withProject(counting, project, (trx) =>
+          processRegistration(trx, { id: source.source.id, projectId: project }, parsed.value),
+        )
+        const spent = queries
+        if (!done.ok) throw new Error(done.code)
+        expect(await recipients(done.body.registration_id ?? '')).toHaveLength(others + 1)
+        return spent
+      }
+      expect(await countFor(4)).toBe(await countFor(1))
     })
   })
 })

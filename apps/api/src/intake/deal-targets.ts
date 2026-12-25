@@ -158,7 +158,11 @@ export async function prepareDealTargets(
       case 'amount': {
         if (amountTaken || fill.amount !== undefined) break
         const currency = mapping.currency ?? ''
-        const input = fieldInput('money', moneyInput(value, currency), { timezone, currency })
+        const input = fieldInput('money', moneyInput(value, currency), {
+          timezone,
+          currency,
+          currencies,
+        })
         const money = checked('money', input, currencies)
         if (money.ok) fill.amount = money.value as FieldMoney
         else refuse(mapping, money.reason)

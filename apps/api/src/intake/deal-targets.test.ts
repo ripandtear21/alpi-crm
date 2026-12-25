@@ -622,4 +622,58 @@ describe('поля самой сделки из заявки', () => {
       }),
     ])
   })
+
+  // Последним: список валют проекта дальше другой.
+  it('знак валюты из списка проекта — в сумму и своё поле; неоднозначный — отказ с причиной в журнале (тикет crm-build/41)', async () => {
+    const group = await json<{ id: string }>(
+      await call('POST', '/field-groups', { entity: 'deal', nameUk: 'Гроші' }),
+      201,
+    )
+    const field = await json<{ id: string; code: string }>(
+      await call('POST', '/fields', { groupId: group.id, nameUk: 'Внесок', type: 'money' }),
+      201,
+    )
+    const source = await createSource([
+      { key: 'budget', target: 'amount', currency: 'UAH' },
+      { key: 'fee', fieldId: field.id },
+    ])
+    /** Сумма, своё поле и причины отказов заявки с деньгами `text`. */
+    const sent = async (text: string) => {
+      const { deal_id } = await register(source, { budget: text, fee: text })
+      const { amount, currency, custom } = await dealOf(deal_id)
+      const [row] = await journal(source)
+      const reasons = row?.fieldIssues.map((issue) => issue.reason)
+      return { amount: `${amount} ${currency}`, custom, reasons }
+    }
+    const written = (amount: number, currency: string) => ({
+      amount: `${amount} ${currency}`,
+      custom: { [field.code]: { amount, currency } },
+      reasons: [],
+    })
+    const refusedAs = (reason: string) => ({
+      amount: '0 EUR',
+      custom: {},
+      reasons: [reason, reason],
+    })
+    const list = (code: string, archived = false) =>
+      h.owner
+        .insertInto('project_currency')
+        .values({
+          project_id: project,
+          code,
+          position: 9,
+          archived_at: archived ? new Date() : null,
+        })
+        .execute()
+
+    expect(await sent('100 zł')).toEqual(refusedAs('currency'))
+    await list('PLN')
+    expect(await sent('100 zł')).toEqual(written(100, 'PLN'))
+    expect(await sent('$ 100')).toEqual(written(100, 'USD'))
+    await list('CAD')
+    expect(await sent('$ 100')).toEqual(refusedAs('currency'))
+    expect(await sent('100 USD')).toEqual(written(100, 'USD'))
+    await list('CZK', true)
+    expect(await sent('100 Kč')).toEqual(refusedAs('archived_currency'))
+  })
 })

@@ -27,6 +27,7 @@ import {
   recordId,
   updateTime,
 } from './entities.ts'
+import { fillAddedCurrencies } from './fields.ts'
 import { queueDealHistory } from './history-state.ts'
 import { DEAL_PRODUCT_ENTITY, INCOMPLETE_LIST, LIST_ENTITY, PARTICIPANT_ENTITY } from './issues.ts'
 import { trashLinked as trashLead } from './leads.ts'
@@ -98,6 +99,9 @@ import { type CopyEntity, comesBack, projectIds, trashedBySync } from './trash-l
 //   один раз только запоминается — сразу, а список прошлой сверки стирается в начале: сверка,
 //   оборвавшаяся до лидов, не оставляет устаревшего списка. Затем все лиды пишутся по версии: лид, ждавший контакт
 //   (PENDING_LINK), дописывается, лид из списка с копией в корзине возвращается (leads.ts).
+// - Деньги своих полей в валюте, которой не было в списке проекта (тикет crm-build/41), сверка дописывает,
+//   когда список стал другим, чем в прошлую сверку (fillNewCurrencies). Список прежний — служебная таблица
+//   не просматривается. Запросов к Pipedrive ради них нет.
 // - Итог — числа и суммы сделок по воронкам и этапам в обеих системах (pipeline-report.ts) —
 //   в `pipedrive_cursor.backfill_state` строки `reconcile` для отчёта тикета 21; у курсоров
 //   сущностей — `last_full_at`.
@@ -261,6 +265,7 @@ async function reconcileFiles(
   entities.push(report('user', (await ctx.users()).result, (await ctx.list('users')).length))
   entities.push(report('dictionary', await entityDef('dictionary').write(ctx)))
   entities.push(report('field', await entityDef('field').write(ctx)))
+  const currencies = await fillNewCurrencies(db, ctx)
 
   // Лиды, которых нет ни в активных, ни в архивных две сверки подряд (удалены, в том числе
   // превращены в сделку), — в корзину до записи сделок: сделка из превращённого лида пишется этой
@@ -306,7 +311,7 @@ async function reconcileFiles(
   }
 
   const rows = pipelines ?? (await pipelineRows(ctx))
-  await saveReport(opts.db, startedAt, entities, rows, leads.missing, failed)
+  await saveReport(opts.db, startedAt, entities, rows, leads.missing, failed, currencies)
   logUnwritten(opts.log, 'Сверка Pipedrive', entities, failed, '')
   return { status: 'done', entities, pipelines: rows, failed }
 }
@@ -913,6 +918,40 @@ async function mergeState(db: Kysely<Database>, entity: string, patch: Record<st
   `.execute(db)
 }
 
+/**
+ * Дописывает деньги своих полей в проектах, где список валют стал другим, чем в прошлую сверку
+ * (`currencies` строки `reconcile`). Возвращает нынешние списки: проект → коды со временем добавления,
+ * по которому видна валюта, удалённая и добавленная снова. Прошлого списка нет — проект просматривается.
+ * Сверка оборвалась — списки не записаны, и следующая повторит.
+ */
+async function fillNewCurrencies(
+  db: Kysely<Database>,
+  ctx: LoadContext,
+): Promise<Record<string, string>> {
+  const row = await db
+    .selectFrom('pipedrive_cursor')
+    .select('backfill_state')
+    .where('entity', '=', RECONCILE_STATE_ENTITY)
+    .executeTakeFirst()
+  const before = (row?.backfill_state?.currencies ?? {}) as Record<string, unknown>
+  const now: Record<string, string> = {}
+  for (const projectId of [...ctx.projects].sort()) {
+    const { rows } = await withProject(db, projectId, (trx) =>
+      sql<{ list: string | null }>`
+        select string_agg(code || ' ' || extract(epoch from created_at), ', ' order by code) as list
+        from project_currency where project_id = ${projectId}
+      `.execute(trx),
+    )
+    const list = rows[0]?.list ?? ''
+    now[projectId] = list
+    if (before[projectId] === list) continue
+    for (const entity of ['deal', 'contact', 'organization'] as const) {
+      await fillAddedCurrencies(db, projectId, entity, await ctx.fields(entity))
+    }
+  }
+  return now
+}
+
 /** Записать ли запись Pipedrive `raw` заново (см. заголовок модуля). */
 function needsWrite(
   entity: RefreshEntity,
@@ -1102,7 +1141,8 @@ async function openIssueIds(db: Kysely<Database>, def: EntityDef): Promise<Set<n
  * Итог сверки — строка `reconcile` в `pipedrive_cursor` (`backfill_state`: время, числа по
  * сущностям, сделки по воронкам и этапам, лиды, которых нет в списках, — `leadsMissing`,
  * неудачные записи — `failed`: первые FAILED_IN_REPORT, сущность, id и код, для экрана
- * администратора тикета 21), `last_full_at` — у неё и у курсоров сущностей.
+ * администратора тикета 21; списки валют — `currencies`, fillNewCurrencies), `last_full_at` — у неё и у
+ * курсоров сущностей.
  */
 async function saveReport(
   db: Kysely<Database>,
@@ -1111,6 +1151,7 @@ async function saveReport(
   pipelines: PipelineRow[],
   leadsMissing: string[],
   readFailed: RecordFailure[],
+  currencies: Record<string, string>,
 ): Promise<void> {
   const failed = [
     ...readFailed,
@@ -1130,6 +1171,7 @@ async function saveReport(
     failedTotal: failed.length,
     pipelines,
     leadsMissing,
+    currencies,
   })
   await db
     .insertInto('pipedrive_cursor')
