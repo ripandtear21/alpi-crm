@@ -52,7 +52,9 @@ Source: пункт 30 решения владельца 2026-12-24 (`.scratch/cr
 - [ ] Тест: массовая операция и выгрузка считают в поясе запуска, когда настройку сменили после него.
   - evidence: test-run pass · `pnpm vitest run` exit 0, GitHub Actions, прогон 51689500677, в нём apps/api/src/time-zone/personal.test.ts · linux - · 944f37ac59d33b6a1785bcbb04f7eaee0fac9e8b
 - [ ] Перечень мест сервера, где пояс берётся, — в «Результате»; место без явного пояса не собирается.
+  - evidence: commit pass · crm-build/34: Результат — где берётся пояс, скорость, решения; место без пояса не собирается — typecheck, прогон 51685816503 · - - · 5d2cbff810b0da0f591e56878dc9a1442a6edf3f
 - [ ] Таблица скорости до и после.
+  - evidence: test-run pass · `pnpm vitest run apps/api/src/time-zone/speed.test.ts` exit 0, GitHub Actions, прогон 51689495131 · linux - · 944f37ac59d33b6a1785bcbb04f7eaee0fac9e8b
 - [ ] `pnpm verify` зелёный (CI).
   - evidence: test-run pass · `pnpm verify` по частям exit 0, GitHub Actions, прогон 51689500677; итоговый коммит проверяет CI этого PR · linux - · 944f37ac59d33b6a1785bcbb04f7eaee0fac9e8b
 
