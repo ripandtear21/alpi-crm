@@ -249,8 +249,8 @@ export interface TrashItem {
   deletedAt: string
   deletedByName: string | null
   purgeAt: string
-  /** Заметка и файл: запись, к которой они относятся. У записей — null. */
-  record: { type: TrashRecordType; id: string } | null
+  /** Заметка и файл: запись, к которой они относятся (у файла — и задача). У записей — null. */
+  record: { type: TrashRecordType | 'task'; id: string } | null
   /**
    * Контакт: сколько его заявок, видимых роли, сотрётся с окончательным удалением. У остальных —
    * null или нет.
@@ -381,10 +381,11 @@ const EXPORT_PATH: Record<FilterEntity, string> = {
   contacts: '/contacts/export.csv',
   organizations: '/organizations/export.csv',
 }
-const RECORD_PATH: Record<TrashRecordType, string> = {
+const RECORD_PATH: Record<TrashRecordType | 'task', string> = {
   deal: '/deals',
   contact: '/contacts',
   organization: '/organizations',
+  task: '/tasks',
 }
 
 /**
@@ -393,7 +394,6 @@ const RECORD_PATH: Record<TrashRecordType, string> = {
  * тикет crm-history/02).
  */
 export function trashItemPath(item: TrashItem): string {
-  if (item.type === 'task') return `/tasks/${item.id}`
   if (item.type !== 'note' && item.type !== 'file') return `${RECORD_PATH[item.type]}/${item.id}`
   if (!item.record) throw new Error(`у ${item.type} ${item.id} в корзине нет записи`)
   const kind = item.type === 'note' ? 'notes' : 'files'

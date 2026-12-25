@@ -11,11 +11,16 @@ import { OUT_OF_TRASH, trashedBy } from './mark.ts'
 // crm-deals/30; кто положил — deleted_by); файл удаление руками стирает сразу. В корзине
 // заметка и файл не видны в ленте, в списках и по id (404), файл не скачивается. Вернуть и стереть
 // окончательно — маршруты записи (`/v1/<раздел>/:id/notes/:noteId/restore` и `…/permanent`, то же
-// у файлов), через 30 дней стирает задача очистки (trash/purgers.ts).
+// у файлов), через 30 дней стирает задача очистки (trash/purgers.ts). Файл задачи (тикет
+// crm-pipedrive-sync/46) и руками уходит в корзину.
 
 /** Заметка и файл: вложения записи (сделки, контакта, организации), у которых есть корзина. */
 export const ATTACHED_TYPES = ['note', 'file'] as const
 export type AttachedType = (typeof ATTACHED_TYPES)[number]
+
+/** Столбец `task_id` вложения: задача бывает только у файла (миграция 0094), у заметки — null. */
+export const attachedTask = (type: AttachedType) =>
+  (type === 'file' ? sql<string | null>`task_id` : sql<string | null>`null::uuid`).as('task_id')
 
 /**
  * Кладёт заметку или файл `id` в корзину от имени `author`: пользователь или ключ API. `db` —
@@ -37,6 +42,7 @@ export async function trashAttached(
     .where('id', '=', id.toLowerCase())
     .where('deleted_at', 'is', null)
     .returning(['deleted_at', 'project_id', 'deal_id', 'contact_id', 'organization_id'])
+    .returning(attachedTask(type))
     .executeTakeFirst()
   if (!row?.deleted_at) return null
   if (author.actorId || author.actorApiKeyId) {
@@ -63,6 +69,7 @@ export async function restoreAttached(
     .where('id', '=', id)
     .where('deleted_at', 'is not', null)
     .returning(['project_id', 'deal_id', 'contact_id', 'organization_id'])
+    .returning(attachedTask(type))
     .executeTakeFirst()
   if (!row) return
   const by = { ...author, db, projectId: row.project_id }

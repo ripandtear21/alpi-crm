@@ -13,6 +13,8 @@ interface AttachedTo {
   deal_id: string | null
   contact_id: string | null
   organization_id: string | null
+  /** Только у файла (тикет crm-pipedrive-sync/46). */
+  task_id?: string | null
 }
 
 /**
@@ -23,7 +25,7 @@ export async function emitAttachedEvent(
   author: ChangeAuthor,
   type: Extract<EventType, `note.${string}` | `file.${string}`>,
   id: string,
-  { deal_id, contact_id, organization_id }: AttachedTo,
+  { deal_id, contact_id, organization_id, task_id = null }: AttachedTo,
   changedFields?: readonly string[],
 ): Promise<void> {
   const facts = {
@@ -31,6 +33,7 @@ export async function emitAttachedEvent(
     deal_id,
     contact_id,
     organization_id,
+    ...(type.startsWith('file.') ? { task_id } : {}),
     ...(changedFields ? { changed_fields: changedFields } : {}),
   }
   await emitEvents(author.db, [{ author, type, facts }])

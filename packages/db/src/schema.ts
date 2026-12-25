@@ -852,7 +852,7 @@ export interface NoteTable {
 }
 
 /**
- * Файл к сделке, контакту или организации: строка о файле, содержимое — объект в хранилище
+ * Файл к сделке, контакту, организации или задаче: строка о файле, содержимое — объект в хранилище
  * (apps/api/src/storage) по ключу `storage_key`. Содержимое не меняется.
  */
 export interface FileTable {
@@ -862,6 +862,8 @@ export interface FileTable {
   deal_id: string | null
   contact_id: string | null
   organization_id: string | null
+  /** Файл задачи (migrations/0094); запись у файла одна. */
+  task_id: ColumnType<string | null, string | null | undefined, never>
   name: string
   /** Тип, размер и ключ пусты только у файла-ссылки (`external_url`). */
   content_type: string | null

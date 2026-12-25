@@ -1,6 +1,8 @@
+import { fullPermissions, type RolePermissions } from '@alpi/shared'
 import {
   type Task,
   type TaskChange,
+  type TaskFile,
   type TaskInput,
   type TaskLinkRef,
   type TaskListQuery,
@@ -13,7 +15,8 @@ import {
 // Подставной клиент задач для тестов: задачи, типы, ответственные и записи для привязки — в
 // памяти, как их отдаёт API. `calls` — запросы, которые сделал клиент (тесты проверяют тело
 // создания и перечитывание дня). `failNextWith` — следующая запись задачи (создать, изменить,
-// выполнить) отклоняется этим отказом, как API.
+// выполнить) отклоняется этим отказом, как API. `files` — файлы задач (тикет crm-pipedrive-sync/46), новые
+// сверху; `permissions` — права роли.
 
 export const FAKE_TASK_IDS = {
   me: 'user-me',
@@ -51,6 +54,8 @@ export interface FakeTasksApi extends TasksApi {
   deals: FakeDeal[]
   contacts: FakeContact[]
   organizations: FakeRecord[]
+  permissions: RolePermissions
+  taskFiles: (TaskFile & { taskId: string })[]
   calls: {
     list: TaskListQuery[]
     create: TaskInput[]
@@ -93,6 +98,25 @@ export function fakeTask(fields: Partial<Task> = {}): Task {
     createdByApiKeyId: null,
     createdAt: now,
     updatedAt: now,
+    ...fields,
+  }
+}
+
+/** Файл задачи с разумными значениями; поля — из `fields`. */
+export function fakeTaskFile(
+  taskId: string,
+  fields: Partial<TaskFile> = {},
+): TaskFile & { taskId: string } {
+  return {
+    taskId,
+    id: fakeId(),
+    name: 'договір.pdf',
+    url: null,
+    contentType: 'application/pdf',
+    size: 2048,
+    authorId: ids.me,
+    authorName: 'Я Менеджер',
+    createdAt: '2026-12-03T09:00:00.000Z',
     ...fields,
   }
 }
@@ -163,6 +187,8 @@ export function fakeTasksApi(): FakeTasksApi {
       { id: ids.otherContact, name: 'Петро Пробний', organizationId: null },
     ],
     organizations: [{ id: ids.organization, name: 'ТОВ Тестова школа' }],
+    permissions: fullPermissions(),
+    taskFiles: [],
     calls: { list: [], create: [], update: [], complete: [], reopen: [] },
     failNextWith: null,
 
@@ -255,6 +281,22 @@ export function fakeTasksApi(): FakeTasksApi {
       return records
         .filter((r) => r.name.toLowerCase().includes(lower))
         .map((r) => ({ id: r.id, name: r.name }))
+    },
+    async access() {
+      return { permissions: structuredClone(api.permissions) }
+    },
+    async files(_projectId, taskId) {
+      return structuredClone(api.taskFiles.filter((file) => file.taskId === taskId))
+    },
+    async uploadFile(_projectId, taskId, file) {
+      const { name, size, type: contentType } = file
+      api.taskFiles.unshift(fakeTaskFile(taskId, { name, size, contentType }))
+    },
+    async downloadFile() {
+      return new Blob(['file'])
+    },
+    async deleteFile(_projectId, _taskId, fileId) {
+      api.taskFiles = api.taskFiles.filter((file) => file.id !== fileId)
     },
   }
   return api

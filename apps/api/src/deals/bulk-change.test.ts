@@ -1028,8 +1028,8 @@ describe('массовые действия карточки сделки', () =
       expect(await tasksOf(ids)).toEqual([])
     })
 
-    it('отмена: в корзину, кроме исправленной, выполненной и переданной вместе со сделкой', async () => {
-      const ids = await seed(4)
+    it('отмена: в корзину, кроме исправленной, выполненной, с приложенным файлом и переданной вместе со сделкой', async () => {
+      const ids = await seed(5)
       const job = await bulk(head, 'deals.task', ids, template())
       const tasks = await tasksOf(ids)
       const taskOf = (index: number) => tasks.find((t) => t.deal_id === ids[index])?.id ?? ''
@@ -1048,10 +1048,18 @@ describe('массовые действия карточки сделки', () =
           body: { ownerId: head.id },
         }),
       )
+      const link = { name: 'Програма', url: 'https://files.example.com/a' }
+      await json(
+        await admin.call(ops.app, 'POST', `/v1/tasks/${taskOf(4)}/files/link`, {
+          project,
+          body: link,
+        }),
+        201,
+      )
 
       const report = await undo(job.id)
 
-      expect(report.counts.records).toEqual({ reverted: 1, skipped: 3 })
+      expect(report.counts.records).toEqual({ reverted: 1, skipped: 4 })
       expect(new Set(skipped(report.items))).toEqual(new Set(['null:CHANGED_AFTER_CREATE']))
       const after = await tasksOf(ids)
       expect(after.filter((t) => t.deleted_at !== null).map((t) => t.id)).toEqual([taskOf(3)])

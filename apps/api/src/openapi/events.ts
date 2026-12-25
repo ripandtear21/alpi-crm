@@ -65,6 +65,7 @@ function exampleFact(kind: EventFactKind, n: number): unknown {
 
 /** Заметка и файл прикреплены к одной записи: в примере — к сделке. */
 const ATTACHED_TO_DEAL = { contact_id: null, organization_id: null }
+const FILE_OF_DEAL = { ...ATTACHED_TO_DEAL, task_id: null }
 
 /** Пример тела события `type` на выдуманных данных. */
 export function eventExample(type: EventType) {
@@ -78,7 +79,8 @@ export function eventExample(type: EventType) {
       ...Object.fromEntries(
         Object.entries(facts).map(([name, kind], i) => [name, exampleFact(kind, i + 3)]),
       ),
-      ...(entity === 'note' || entity === 'file' ? ATTACHED_TO_DEAL : {}),
+      ...(entity === 'note' ? ATTACHED_TO_DEAL : {}),
+      ...(entity === 'file' ? FILE_OF_DEAL : {}),
       actor: { type: 'api_key', id: exampleId(80) },
     },
   }

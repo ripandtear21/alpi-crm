@@ -750,10 +750,12 @@ export async function resetProjects(
       `.execute(db)
 
       // Задачи seed (тикет crm-tasks/12) — до сделок, контактов и организаций: оставшиеся после
-      // этого задачи созданы руками и держат свои сделки, контакты и организации. Люди задачи
-      // уходят каскадом, история задачи — триггером task_history_purge (0036_tasks).
+      // этого задачи созданы руками или с файлом, добавленным руками, и держат свои сделки, контакты
+      // и организации. Люди задачи уходят каскадом, история задачи — триггером task_history_purge
+      // (0036_tasks).
       const tasks = await sql<{ id: string }>`
         delete from task t where t.project_id = ${pid} and ${marked('task', 't.id')}
+          and not exists (select 1 from file f where f.task_id = t.id)
         returning t.id
       `.execute(db)
 

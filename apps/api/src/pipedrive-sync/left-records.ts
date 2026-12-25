@@ -7,6 +7,9 @@ import { PIPEDRIVE_SOURCE, type PipedriveEntityType, raiseIssue } from './links.
 // не стёрла их молча, у копии открыта проблема CRM_RECORDS_LEFT: пока она открыта, плановая очистка
 // (trash/purgers.ts) копию не трогает. Закрывает её человек (status-routes.ts), возврат копии из корзины
 // или окончательное удаление рукой.
+//
+// Файл, приложенный в CRM к задаче из Pipedrive (тикет 46), остаётся у прежней копии задачи: у сделки он
+// считается среди файлов, а саму такую задачу плановая очистка не стирает (tasksWithCrmFiles).
 
 export const CRM_RECORDS_LEFT = 'CRM_RECORDS_LEFT'
 
@@ -20,6 +23,7 @@ export const DEAL_COPY = 'deal_copy'
 export interface LeftRecords {
   notes: number
   tasks: number
+  /** Файлы сделки и её задач. */
   files: number
   products: number
   participants: number
@@ -61,6 +65,10 @@ export async function leftRecords(
         where deal_id = ${ids} and deleted_at is null
       union all select deal_id, 'files', id::text from file
         where deal_id = ${ids} and deleted_at is null
+      union all select t.deal_id, 'files', f.id::text
+        from task t join file f on f.task_id = t.id
+        where t.deal_id = ${ids} and f.deleted_at is null
+          and num_nonnulls(t.deleted_by, t.deleted_by_api_key_id) = 0
       union all select deal_id, 'products', id::text from deal_product where deal_id = ${ids}
       union all select deal_id, 'participants', id::text from deal_participant
         where deal_id = ${ids}
@@ -114,6 +122,33 @@ export async function resolveLeft(db: Kysely<Database>, dealIds: readonly string
     .where('code', '=', CRM_RECORDS_LEFT)
     .where('resolved_at', 'is', null)
     .execute()
+}
+
+/**
+ * Задачи проекта транзакции, убранные синхронизацией в корзину раньше `cutoff`, у которых остались живые
+ * файлы, приложенные в CRM: плановая очистка их не стирает, иначе файл пропал бы молча. Стереть или
+ * вернуть такую задачу может человек из корзины. Ссылки — по готовому списку id (leftRecords).
+ */
+export async function tasksWithCrmFiles(
+  trx: Transaction<Database>,
+  cutoff: Date,
+): Promise<string[]> {
+  const { rows } = await sql<{ id: string }>`
+    with attached as materialized (
+      select t.id as task_id, f.id::text as id
+      from task t join file f on f.task_id = t.id
+      where t.deleted_at < ${cutoff} and f.deleted_at is null
+        and num_nonnulls(t.deleted_by, t.deleted_by_api_key_id) = 0
+    ),
+    linked as materialized (
+      select l.entity_id from external_link l
+      where l.source = ${PIPEDRIVE_SOURCE} and l.entity_type = 'file'
+        and l.entity_id = any(array(select a.id from attached a))
+    )
+    select distinct a.task_id as id from attached a
+    where not exists (select from linked l where l.entity_id = a.id)
+  `.execute(trx)
+  return rows.map((row) => row.id)
 }
 
 /** Открытая проблема CRM_RECORDS_LEFT `i`. */

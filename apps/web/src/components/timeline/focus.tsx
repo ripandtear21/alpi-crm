@@ -12,9 +12,11 @@ import { Menu } from '../../ui/menu.tsx'
 import { useCreateWindow } from '../create-window/create-window.tsx'
 import { TaskDialog } from '../task-form/task-dialog.tsx'
 import { useTaskErrorText } from '../task-form/task-errors.ts'
+import { taskRight } from '../task-form/task-right.ts'
 import type { Task, TaskOwner, TaskTypeSummary } from '../task-form/tasks-api.ts'
 import { tasksQueryKey, useTasksApi } from '../task-form/tasks-api-context.tsx'
 import { useCompleteTask } from '../task-form/use-complete-task.ts'
+import { useErrorText } from './file-parts.tsx'
 import {
   canChange,
   NoteEdited,
@@ -23,7 +25,6 @@ import {
   NoteVersions,
   type TimelineRecord,
   timelineQueryKey,
-  useErrorText,
   usePinNote,
   usePinnedNotes,
   useTimelineRights,
@@ -86,19 +87,6 @@ export function taskDue(
   if (overdue) return 'overdue'
   const { startDate } = toViewer(task, zones)
   return startDate !== null && startDate <= today ? 'today' : 'future'
-}
-
-/** Охват записи задач без состава команд: «команда» — как «все», лишнее отклонит сервер. */
-function taskRight(
-  permissions: RolePermissions,
-  action: 'edit' | 'delete',
-  task: Task,
-  currentUserId: string,
-): boolean {
-  // shortcut: охват «команда» не проверяется (клиент не знает состава команд), переделать,
-  // когда API скажет, можно ли менять задачу; до тех пор лишнее отклоняет сервер ответом 403.
-  const scope = permissions.scopes.tasks.write
-  return can(permissions, 'tasks', action) && (scope !== 'own' || task.ownerId === currentUserId)
 }
 
 export function Focus(props: FocusProps) {

@@ -1,12 +1,10 @@
-import { can } from '@alpi/shared'
 import { sql } from 'kysely'
 import { emitTaskEvent } from '../../events/task-events.ts'
 import { isoOrNull } from '../../pipelines/directory.ts'
-import { taskWritePredicate } from '../../tasks/scope.ts'
 import { taskContextOf } from '../../tasks/store.ts'
 import { trashTask } from '../../tasks/tasks.ts'
 import { columnFieldsPart, ownerRefusals, refuseField } from '../key-undo/fields.ts'
-import { actionFor, refused } from '../undo/records.ts'
+import { refused, tasksInScope } from '../undo/records.ts'
 import type { UndoHandlerPart } from '../undo/registry.ts'
 
 // Отмена передачи записей участника (тикет crm-build/28, members/transfer-records.ts): прежний
@@ -55,17 +53,7 @@ const TASK_UNDO_BASE: UndoHandlerPart = {
       rows.map((row) => [row.id, { kind: row.deleted_at === null ? 'live' : 'trashed' }]),
     )
   },
-  async inScope(trx, ids, { access, viewer }, purpose) {
-    const { permissions } = access
-    if (ids.length === 0 || !can(permissions, 'tasks', actionFor(purpose))) return new Set()
-    const rows = await trx
-      .selectFrom('task')
-      .select('id')
-      .where('id', 'in', [...ids])
-      .where(taskWritePredicate({ permissions, viewer }))
-      .execute()
-    return new Set(rows.map((row) => row.id))
-  },
+  inScope: tasksInScope,
   async trash(trx, id, ctx) {
     refused(await trashTask(taskContextOf(trx, ctx), id))
   },

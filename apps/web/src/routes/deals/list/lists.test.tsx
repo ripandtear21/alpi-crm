@@ -2471,6 +2471,34 @@ describe('корзина', () => {
     })
   })
 
+  // Тикет crm-pipedrive-sync/46.
+  it('файл задачи: задача названа без ссылки; вкладка «Файли» видна и с одним правом на задачи', async () => {
+    const taskId = '00000000-0000-4000-9b00-0000000000e1'
+    const ofTask: TrashItem = { ...trashedFile, record: { type: 'task', id: taskId } }
+    const permissions = fullPermissions()
+    for (const part of ['deals', 'contacts', 'organizations'] as const) {
+      permissions.actions[part] = []
+    }
+    const api = fakeListsApi({}, permissions)
+    api.trashItems = [ofTask]
+    await renderAt('/settings/trash', api)
+    expect(screen.queryByRole('tab', { name: 'Нотатки' })).toBeNull()
+    fireEvent.click(await screen.findByRole('tab', { name: 'Файли' }))
+    const row = (await screen.findByRole('cell', { name: 'договір.pdf' })).closest('tr')
+    expect(within(row as HTMLElement).getByRole('cell', { name: 'Задача' })).toBeTruthy()
+    expect(within(row as HTMLElement).queryByRole('link')).toBeNull()
+
+    const calls: string[] = []
+    const client = createListsApi(async (input, init) => {
+      calls.push(`${init?.method} ${String(input)}`)
+      return Response.json({ id: ofTask.id })
+    })
+    await client.restore('project-1', ofTask)
+    await client.purge('project-1', ofTask)
+    const path = `/api/v1/tasks/${taskId}/files/${ofTask.id}`
+    expect(calls).toEqual([`POST ${path}/restore`, `DELETE ${path}/permanent`])
+  })
+
   it('вкладка «Задачі» показывает удалённую задачу, «Відновити» возвращает её', async () => {
     const trashedTask: TrashItem = {
       type: 'task',
