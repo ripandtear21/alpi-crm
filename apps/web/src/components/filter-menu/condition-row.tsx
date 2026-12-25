@@ -5,6 +5,7 @@ import {
   customOperators,
   type DateRangePart,
   type DealLabelColor,
+  dayStart,
   FILTER_FIELDS,
   type FieldDefinitionSummary,
   type FieldEntity,
@@ -26,10 +27,13 @@ import {
   type RelativeOffset,
   STARTER_VALUES,
   type StageEntryValue,
+  todayIn,
   VALUELESS_OPERATORS,
 } from '@alpi/shared'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { useZones } from '../../format/format-provider.tsx'
+import { useZoneHint, useZoneText } from '../../format/zone-mark.tsx'
 import { Button } from '../../ui/button.tsx'
 import { Checkbox } from '../../ui/checkbox.tsx'
 import { Field, Input, Select } from '../../ui/field.tsx'
@@ -276,6 +280,8 @@ const OFFSET_PRESETS: readonly [RelativeOffset, readonly number[]][] = [
   ['months_ahead', [1, 2, 3, 4, 5, 6]],
 ]
 const MAX_CUSTOM_DAYS = 3650
+/** Режимы даты, которые отсчитывают от «сегодня». */
+const DAY_RULES = ['period', 'offset', 'custom']
 
 /** Режим выбора даты по значению; `pending` — режим, выбранный до ввода значения. */
 function modeOf(value: unknown, pending: string | null, fallback: string): string {
@@ -305,24 +311,23 @@ export function hasBadDate(value: FilterValue | undefined): boolean {
 }
 
 /**
- * Дата ISO → значение поля type="date" в часовом поясе браузера. Дата, которую база не примет
+ * Дата ISO → значение поля type="date" в поясе проекта: точная дата в отборе — день проекта, у всех
+ * один (тикет crm-build/35). Дата, которую база не примет
  * (30 февраля в сохранённом раньше фильтре), — пустое поле: Date показал бы другой день.
  */
-function toDateInput(value: unknown): string {
+function toDateInput(value: unknown, project: string): string {
   if (typeof value === 'string' && isBadDay(value)) return value
   if (typeof value !== 'string' || filterMomentProblem(value) === 'format') return ''
-  const date = new Date(value)
-  const pad = (n: number, digits = 2) => String(n).padStart(digits, '0')
-  return `${pad(date.getFullYear(), 4)}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
+  return todayIn(project, new Date(value))
 }
 
 /**
- * Значение поля type="date" → полночь этого дня в часовом поясе браузера, ISO 8601. Негодное
+ * Значение поля type="date" → полночь этого дня в поясе проекта, ISO 8601. Негодное
  * остаётся как введено: parseFilter его не примет, поле покажет ошибку.
  */
-function fromDateInput(value: string): string | undefined {
+function fromDateInput(value: string, project: string): string | undefined {
   if (value === '') return undefined
-  return calendarDayProblem(value) === null ? new Date(`${value}T00:00:00`).toISOString() : value
+  return calendarDayProblem(value) === null ? dayStart(value, project).toISOString() : value
 }
 
 /** В условии по телефону текст без единой цифры: parseFilter его не примет (тикет crm-filters/43). */
@@ -374,11 +379,13 @@ function DateField({
   label,
   type,
   value,
+  hint,
   disabled,
   onValue,
 }: {
   label: string
   type: 'date' | 'time'
+  hint?: string | undefined
   value: string
   disabled: boolean
   onValue: (value: string) => void
@@ -387,7 +394,12 @@ function DateField({
   const [typing, setTyping] = useState(false)
   const problem = typing ? null : dateProblem(type, value)
   return (
-    <Field label={label} className="condition-values__item" error={problem ?? undefined}>
+    <Field
+      label={label}
+      className="condition-values__item"
+      hint={hint}
+      error={problem ?? undefined}
+    >
       <DateInput
         size="sm"
         type={type}
@@ -406,7 +418,9 @@ function DateField({
 /**
  * Значение даты: «Період» — точная дата, период, день N назад/вперёд, момент; у «Увійшов на
  * етап» с «є» / «не є» — ещё «Будь-коли» (без времени входа). Точная дата системного поля —
- * момент ISO (полночь дня в поясе браузера), пользовательского — день ГГГГ-ММ-ДД.
+ * момент ISO (полночь дня в поясе проекта), пользовательского — день ГГГГ-ММ-ДД. Относительную
+ * дату («сьогодні») сервер считает по дню того, кто смотрит: у кого часы не как у проекта, видит
+ * подсказку об этом.
  */
 function DateControl({
   value,
@@ -429,6 +443,9 @@ function DateControl({
   onChange: (value: string | RelativeDate | undefined) => void
 }) {
   const { t } = useTranslation('filters')
+  const { project } = useZones()
+  const zoneHint = useZoneHint()('project')
+  const differs = useZoneText()('viewer', new Date()) !== ''
   const [pending, setPending] = useState<string | null>(null)
   const mode = modeOf(value, pending, any ? 'any' : 'exact')
   const offsets = OFFSET_PRESETS.flatMap(([rule, counts]) =>
@@ -457,10 +474,14 @@ function DateControl({
     else onChange(undefined)
   }
 
-  const [kind, rule] = mode.split(':')
+  const [kind = '', rule] = mode.split(':')
   return (
     <>
-      <Field label={t('date.mode')} className="condition-values__item">
+      <Field
+        label={t('date.mode')}
+        className="condition-values__item"
+        hint={differs && DAY_RULES.includes(kind) ? t('date.viewerDay') : undefined}
+      >
         <Select
           size="sm"
           value={mode}
@@ -479,8 +500,10 @@ function DateControl({
           label={t('editor.value')}
           type="date"
           disabled={disabled}
-          value={day ? (typeof value === 'string' ? value : '') : toDateInput(value)}
-          onValue={(next) => onChange(day ? next || undefined : fromDateInput(next))}
+          value={day ? (typeof value === 'string' ? value : '') : toDateInput(value, project)}
+          // У своего поля и дня рождения — просто дата, без пояса.
+          hint={day ? undefined : zoneHint}
+          onValue={(next) => onChange(day ? next || undefined : fromDateInput(next, project))}
         />
       )}
       {kind === 'custom' && (
