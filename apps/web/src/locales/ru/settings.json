@@ -74,7 +74,8 @@
       "person_field": "Поле человека",
       "organization_field": "Поле организации",
       "activity_field": "Поле задачи",
-      "list": "Список"
+      "list": "Список",
+      "disk": "Диск сервера"
     },
     "columns": {
       "code": "Проблема",
@@ -147,6 +148,7 @@
       "FIELD_TYPE_CHANGED": "Тип поля изменён в Pipedrive",
       "FIELD_DELETED": "Поле удалено в Pipedrive",
       "INCOMPLETE_LIST": "Pipedrive отдал не весь список",
+      "NO_DISK_SPACE": "Ночной сверке не хватило места на диске",
       "CRM_RECORDS_LEFT": "Сделка ушла в другой проект, а созданное в CRM осталось"
     }
   },

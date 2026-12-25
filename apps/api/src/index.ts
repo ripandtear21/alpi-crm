@@ -13,6 +13,7 @@ import { HISTORY_UNDO_ACTION, undoBulkAction } from './history/undo/action.ts'
 import { startJobs } from './jobs/jobs.ts'
 import { stopApi } from './jobs/shutdown.ts'
 import { MEMBER_TRANSFER_ACTION, transferMemberRecords } from './members/transfer-records.ts'
+import { removeReconcileLeftovers } from './pipedrive-sync/reconcile-files.ts'
 import { localDiskStorage } from './storage/storage.ts'
 import { TASK_BULK_REGISTRY } from './tasks/bulk.ts'
 import { trashPurgers } from './trash/purgers.ts'
@@ -62,6 +63,12 @@ const storage = localDiskStorage(env.storageDir)
 if (webhooks.secretKey === null) {
   console.warn('WEBHOOK_SECRET_KEY не задана: адреса событий не создаются, события не отправляются')
 }
+// Временные файлы сверки Pipedrive, которую убили: в них данные клиентов. Убираются и без токена.
+await removeReconcileLeftovers({
+  db,
+  databaseUrl: env.databaseUrl,
+  log: (message) => console.log(message),
+})
 const jobs = await startJobs({
   connectionString: env.databaseUrl,
   db,
@@ -79,6 +86,7 @@ const jobs = await startJobs({
           reconcileCron: env.pipedrive.reconcileCron,
           // Доля суток фоновой загрузки истории сделок (тикет crm-pipedrive-sync/19).
           backgroundShare: env.pipedrive.backgroundShare,
+          minFreeMb: env.pipedrive.minFreeMb,
           // Файлы Pipedrive — в то же хранилище, что у маршрутов файлов (тикет 20).
           storage,
         },

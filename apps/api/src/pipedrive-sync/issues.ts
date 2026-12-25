@@ -28,6 +28,13 @@ export const INCOMPLETE_LIST = 'INCOMPLETE_LIST'
 export const LIST_ENTITY = 'list'
 
 /**
+ * Ночной сверке не хватило места на диске сервера для временных файлов (reconcile-files.ts). Снимает её
+ * следующая сверка, которой места хватило.
+ */
+export const NO_DISK_SPACE = 'NO_DISK_SPACE'
+export const DISK_ENTITY = 'disk'
+
+/**
  * Проблемы меток сделки (тикет 24, labels.ts): у сделки в Pipedrive больше 100 меток; метки нет в
  * справочнике проекта (она же у контакта — contacts.ts, тикет 36). Здесь, а не в labels.ts: сделка (deals.ts) закрывает их вместе со своими,
  * когда копия ушла в корзину, слита или записана.

@@ -79,6 +79,7 @@ describe('readApiEnv', () => {
       pollMinutes: 10,
       reconcileCron: '0 2 * * *',
       backgroundShare: 50,
+      minFreeMb: 2048,
     }
     expect(readApiEnv(BASE).pipedrive).toEqual(defaults)
     expect(
@@ -88,6 +89,7 @@ describe('readApiEnv', () => {
         PIPEDRIVE_SYNC_POLL_MINUTES: '',
         PIPEDRIVE_SYNC_RECONCILE_CRON: '',
         PIPEDRIVE_SYNC_BACKGROUND_SHARE: '',
+        PIPEDRIVE_SYNC_MIN_FREE_MB: '',
       }).pipedrive,
     ).toEqual(defaults)
     expect(
@@ -97,12 +99,14 @@ describe('readApiEnv', () => {
         PIPEDRIVE_SYNC_POLL_MINUTES: '15',
         PIPEDRIVE_SYNC_RECONCILE_CRON: '30 1 * * 1-5',
         PIPEDRIVE_SYNC_BACKGROUND_SHARE: '30',
+        PIPEDRIVE_SYNC_MIN_FREE_MB: '500',
       }).pipedrive,
     ).toEqual({
       token: 'vygadanyi-token-0123456789',
       pollMinutes: 15,
       reconcileCron: '30 1 * * 1-5',
       backgroundShare: 30,
+      minFreeMb: 500,
     })
     expect(pollCron(10)).toBe('*/10 * * * *')
     expect(pollCron(60)).toBe('0 * * * *')
@@ -140,6 +144,8 @@ describe('readApiEnv', () => {
       ['PIPEDRIVE_SYNC_RECONCILE_CRON', '0 2 * 13 *'],
       ['PIPEDRIVE_SYNC_BACKGROUND_SHARE', '0'],
       ['PIPEDRIVE_SYNC_BACKGROUND_SHARE', '101'],
+      ['PIPEDRIVE_SYNC_MIN_FREE_MB', '0'],
+      ['PIPEDRIVE_SYNC_MIN_FREE_MB', '2 ГБ'],
     ] as const) {
       expect(() => readApiEnv({ ...BASE, [name]: value }), `${name}=${value}`).toThrow(name)
     }
@@ -152,6 +158,7 @@ describe('readApiEnv', () => {
       'PIPEDRIVE_SYNC_POLL_MINUTES',
       'PIPEDRIVE_SYNC_RECONCILE_CRON',
       'PIPEDRIVE_SYNC_BACKGROUND_SHARE',
+      'PIPEDRIVE_SYNC_MIN_FREE_MB',
     ]) {
       expect(example).toMatch(new RegExp(`^${name}=$`, 'm'))
     }
@@ -196,6 +203,7 @@ describe('docker-compose.yml', () => {
       'PIPEDRIVE_SYNC_POLL_MINUTES',
       'PIPEDRIVE_SYNC_RECONCILE_CRON',
       'PIPEDRIVE_SYNC_BACKGROUND_SHARE',
+      'PIPEDRIVE_SYNC_MIN_FREE_MB',
     ]) {
       // Только подстановка из окружения: значение в файл не попадает.
       expect(api).toContain(`\n      ${name}: \${${name}:-}\n`)

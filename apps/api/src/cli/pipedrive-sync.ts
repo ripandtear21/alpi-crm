@@ -47,6 +47,7 @@ import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { assertRestrictedRole, createDb, type Database } from '@alpi/db'
 import type { Kysely } from 'kysely'
+import { MIN_FREE_MB_WRONG, readMinFreeMb } from '../config.ts'
 import { createPipedriveClient, PipedriveError } from '../pipedrive-filters/client.ts'
 import { ArchiveError, isRunName, writeLoadReport } from '../pipedrive-sync/archive.ts'
 import {
@@ -608,12 +609,16 @@ async function runReconcileCommand(
   const db = createDb(url)
   try {
     await assertRestrictedRole(db)
+    const minFreeMb = readMinFreeMb(deps.env)
+    if (minFreeMb === undefined) throw new Error(MIN_FREE_MB_WRONG)
     const { status, entities, failed } = await runReconcile({
       db,
       client: listClient(deps, token),
       now: deps.now ?? (() => new Date()),
       log: (message) => out.log(redact(message)),
       confirmDeletions: values['confirm-deletions'] === true,
+      minFreeMb,
+      databaseUrl: url,
     })
     if (status !== 'done') {
       out.error(`Сверка не прошла: ${NOT_RECONCILED[status]}`)

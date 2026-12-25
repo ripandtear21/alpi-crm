@@ -1,5 +1,15 @@
 import { constants, createReadStream, createWriteStream } from 'node:fs'
-import { chmod, copyFile, lstat, mkdir, open, rename, rm, writeFile } from 'node:fs/promises'
+import {
+  appendFile,
+  chmod,
+  copyFile,
+  lstat,
+  mkdir,
+  open,
+  rename,
+  rm,
+  writeFile,
+} from 'node:fs/promises'
 import { join } from 'node:path'
 import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
@@ -199,6 +209,24 @@ export async function listsStamp(
 /** Строк в одном куске записи файла, знаков: по строке на обращение к диску — долго. */
 const WRITE_CHUNK = 64 * 1024
 
+/** Записи `items` строками JSON, кусками; `secret` заменён на `***`. `count` — сколько уже отдано. */
+function jsonLines(items: Iterable<unknown> | AsyncIterable<unknown>, secret: string) {
+  let count = 0
+  async function* chunks() {
+    let chunk = ''
+    for await (const item of items) {
+      const line = JSON.stringify(item ?? null)
+      chunk += `${secret && line.includes(secret) ? line.replaceAll(secret, '***') : line}\n`
+      count += 1
+      if (chunk.length < WRITE_CHUNK) continue
+      yield chunk
+      chunk = ''
+    }
+    if (chunk !== '') yield chunk
+  }
+  return { chunks, count: () => count }
+}
+
 /**
  * Дописывает `items` в новый временный файл списка и ставит его на место списка. До
  * переименования списка с этими записями нет: источник или диск отказал посередине — остаётся
@@ -218,27 +246,15 @@ async function replaceList(
   // по символической ссылке запись не идёт.
   await rm(tmp, { force: true })
   const flags = await prepare(tmp)
-  let count = 0
-  async function* chunks() {
-    let chunk = ''
-    for await (const item of items) {
-      const line = JSON.stringify(item ?? null)
-      chunk += `${secret && line.includes(secret) ? line.replaceAll(secret, '***') : line}\n`
-      count += 1
-      if (chunk.length < WRITE_CHUNK) continue
-      yield chunk
-      chunk = ''
-    }
-    if (chunk !== '') yield chunk
-  }
+  const lines = jsonLines(items, secret)
   await pipeline(
-    Readable.from(chunks()),
+    Readable.from(lines.chunks()),
     createWriteStream(tmp, { flags, mode: ARCHIVE_FILE_MODE, flush: true }),
   )
   // mode у createWriteStream урезается umask.
   await chmod(tmp, ARCHIVE_FILE_MODE)
   await rename(tmp, listFile(root, run, list))
-  return count
+  return lines.count()
 }
 
 /**
@@ -277,6 +293,26 @@ export function appendList(
     return 'a'
   })
 }
+
+/**
+ * Дописывает записи прямо в файл списка, без копии: сделок — гигабайты. Только для временных файлов ночной
+ * сверки (reconcile-files.ts): обрыв оставил бы файл с частью записей, но она такой файл не дочитывает.
+ */
+export async function extendList(
+  root: string,
+  run: string,
+  list: ArchiveList,
+  items: Iterable<unknown> | AsyncIterable<unknown>,
+  secret: string,
+): Promise<number> {
+  const lines = jsonLines(items, secret)
+  for await (const chunk of lines.chunks()) await appendFile(listFile(root, run, list), chunk)
+  return lines.count()
+}
+
+/** Удаляет файл списка. */
+export const removeList = (root: string, run: string, list: ArchiveList): Promise<void> =>
+  rm(listFile(root, run, list), { force: true })
 
 /** Последняя строка файла закончена: дописанное начнётся с новой. */
 async function endLine(path: string): Promise<void> {
@@ -342,20 +378,30 @@ function parseLine(run: string, list: ArchiveList, { n, text }: Line): unknown {
   }
 }
 
+/** id записи из начала строки, без разбора JSON; первое поле — не id: null. */
+function lineId(text: string): number | null {
+  const found = /^\{"id":(\d{1,15})[,}]/.exec(text)
+  return found ? Number(found[1]) : null
+}
+
 /**
  * Записи списка по одной, без первых `skip`; файла нет — ни одной. Строка не JSON — ошибка с её
- * номером, без текста.
+ * номером, без текста. `only` — остальные записи можно не отдавать: строки, чей id видно в начале, не
+ * разбираются. Разбор — почти всё время чтения.
  */
 export async function* listItems(
   root: string,
   run: string,
   list: ArchiveList,
   skip = 0,
+  only?: ReadonlySet<number>,
 ): AsyncGenerator<unknown> {
   let passed = 0
   for await (const line of listLines(root, run, list)) {
     passed += 1
-    if (passed > skip) yield parseLine(run, list, line)
+    if (passed <= skip) continue
+    const id = only ? lineId(line.text) : null
+    if (id === null || only?.has(id)) yield parseLine(run, list, line)
   }
 }
 

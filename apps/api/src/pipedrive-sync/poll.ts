@@ -27,6 +27,7 @@ import {
   fetchTaskFields,
   idField,
   isNotFound,
+  type ListSource,
   type LoadClient,
   type LoadContext,
   type LoadEntity,
@@ -285,7 +286,8 @@ async function withSkippedDeals(
 ): Promise<LoadContext> {
   const pipelines = await ctx.skippedPipelines()
   if (pipelines.size === 0) return ctx
-  const known = new Set((await ctx.list('deals')).map(recordId))
+  const known = new Set<number | null>()
+  for await (const raw of ctx.brief('deals')) known.add(recordId(raw))
   const skippedDeals = new Set(await ctx.skippedDeals())
   for (const raw of raws) {
     const id = idField(raw, 'deal_id')
@@ -382,13 +384,15 @@ export async function refreshRecord(
  * товары) — из Pipedrive каждый запуск, до очереди pipedrive_inbox и перечитывания: задаче
  * нужны типы задач, иначе она ждала бы тип (PENDING_LINK). Описания полей — из FieldCache, если
  * им меньше часа, иначе из Pipedrive. `writeFields` — описания прочитаны сейчас: записать поля, и только
- * после этого описания свежие; null — писать нечего.
+ * после этого описания свежие; null — писать нечего. `source` — откуда длинные списки (сверка); у опроса
+ * они в памяти.
  */
 export async function prepareContext(
   opts: SyncOptions,
   projects: ReadonlySet<string>,
+  source: ListSource | ListSource['read'] = async () => null,
 ): Promise<{ ctx: LoadContext; writeFields: (() => Promise<EntityResult>) | null }> {
-  const ctx = createLoadContext(opts.db, projects, async () => null)
+  const ctx = createLoadContext(opts.db, projects, source)
   ctx.fresh = true
   const put = (lists: Partial<Record<ArchiveList, unknown[]>>) => {
     for (const [list, items] of Object.entries(lists)) ctx.setList(list as ArchiveList, items ?? [])

@@ -288,10 +288,13 @@ function PipedriveNumber({ entity, pipedriveId }: Pick<SyncIssue, 'entity' | 'pi
   const tx = useDynamicT()
   const url = pipedriveRecordUrl(entity, pipedriveId)
   const name = tx(`pipedriveSync.entities.${entity}`, { defaultValue: entity })
+  // Диск сервера (NO_DISK_SPACE) — не запись Pipedrive, номера у него нет.
   const text =
-    pipedriveId === null
-      ? t('pipedriveSync.recordNoNumber', { entity: name })
-      : t('pipedriveSync.record', { entity: name, id: pipedriveId })
+    entity === 'disk'
+      ? name
+      : pipedriveId === null
+        ? t('pipedriveSync.recordNoNumber', { entity: name })
+        : t('pipedriveSync.record', { entity: name, id: pipedriveId })
   return url === null ? (
     <span>{text}</span>
   ) : (
