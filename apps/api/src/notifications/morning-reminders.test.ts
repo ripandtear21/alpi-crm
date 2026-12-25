@@ -4,7 +4,7 @@ import { sql } from 'kysely'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { type ApiHarness, type SignedInUser, startApiHarness } from '../testing/api-harness.ts'
 import { createRole } from '../testing/api-key.ts'
-import { sendMorningReminders } from './reminders.ts'
+import { sendMorningReminders, sendTaskReminders } from './reminders.ts'
 import type { NotificationsPage } from './routes.ts'
 
 // Утреннее напоминание о задачах без времени (тикет crm-tasks/18) на настоящем PostgreSQL, роль
@@ -375,6 +375,113 @@ describe('утреннее напоминание о задачах без вр�
     await run('2027-04-05T13:00:00Z') // Нью-Йорк — 09:00
     expect(await mornings(user, projectB)).toEqual(each('2027-04-05', [inB]))
     expect(await mornings(user)).toHaveLength(1)
+  })
+
+  describe('личный пояс (тикет crm-build/34)', () => {
+    const setZone = (userId: string, time_zone: string | null) =>
+      h.owner
+        .insertInto('user_preference')
+        .values({ user_id: userId, time_zone })
+        .onConflict((oc) => oc.column('user_id').doUpdateSet({ time_zone }))
+        .execute()
+
+    it('день и час — получателя: свои 9:00, и летом, и зимой; у соседа без пояса — проекта', async () => {
+      const [newYork, plain] = [await member(), await member()]
+      await setZone(newYork, 'America/New_York')
+      // США переводят часы 14 марта 2027: 9:00 — 14:00Z до перевода и 13:00Z после.
+      const days = ['2027-03-13', '2027-03-15'] as const
+      const mine = [await task(newYork, days[0]), await task(newYork, days[1])]
+      const his = await task(plain, days[0])
+      await run('2027-03-13T07:00:00Z') // Киев — 09:00
+      expect(await mornings(plain)).toEqual(each(days[0], [his]))
+      expect(await mornings(newYork)).toEqual([])
+      await run('2027-03-13T13:59:00Z')
+      expect(await mornings(newYork)).toEqual([])
+      await run('2027-03-13T14:00:00Z')
+      expect(await mornings(newYork)).toEqual(each(days[0], [mine[0] ?? '']))
+      await run('2027-03-15T12:59:00Z')
+      expect(await mornings(newYork)).toHaveLength(1)
+      await run('2027-03-15T13:00:00Z')
+      expect(await mornings(newYork)).toEqual([
+        ...each(days[0], [mine[0] ?? '']),
+        ...each(days[1], [mine[1] ?? '']),
+      ])
+    })
+
+    it('пояс, которого база не знает: сосед напоминание получает, сам человек — в 9:00 проекта', async () => {
+      const [lost, plain, madrid] = [await member(), await member(), await member()]
+      await setZone(lost, 'Mars/Olympus')
+      await setZone(madrid, 'Europe/Madrid')
+      const day = '2027-01-20'
+      const ids = new Map<string, string>()
+      for (const user of [lost, plain, madrid]) ids.set(user, await task(user, day))
+      const of = (user: string) => each(day, [ids.get(user) ?? ''])
+      await run('2027-01-20T06:59:00Z')
+      expect(await mornings(lost)).toEqual([])
+      await run('2027-01-20T07:00:00Z') // Киев — 09:00, Мадрид — 08:00
+      expect(await mornings(lost)).toEqual(of(lost))
+      expect(await mornings(plain)).toEqual(of(plain))
+      expect(await mornings(madrid)).toEqual([])
+      await run('2027-01-20T08:00:00Z')
+      expect(await mornings(madrid)).toEqual(of(madrid))
+      // Напоминанию к часу личный пояс не нужен вовсе.
+      await task(lost, day, { time: '11:00' })
+      expect(await sendTaskReminders(h.appDb, new Date('2027-01-20T09:00:00Z'))).toBe(1)
+    })
+
+    it('смена пояса в тот же день: Токио → Нью-Йорк — второго за день нет, следующий день приходит', async () => {
+      const user = await member()
+      await setZone(user, 'Asia/Tokyo')
+      const [first, second] = [await task(user, '2027-06-10'), await task(user, '2027-06-11')]
+      // Вчерашняя: в Нью-Йорке её день ещё идёт, но день назад не возвращается.
+      await task(user, '2027-06-09')
+      await run('2027-06-10T00:00:00Z') // Токио — 09:00 десятого
+      expect(await mornings(user)).toEqual(each('2027-06-10', [first]))
+      await setZone(user, 'America/New_York')
+      await run('2027-06-10T00:01:00Z') // Нью-Йорк — 20:01 девятого
+      await run('2027-06-10T13:00:00Z') // Нью-Йорк — 09:00 десятого
+      await run('2027-06-10T20:00:00Z')
+      expect(await mornings(user)).toEqual(each('2027-06-10', [first]))
+      await run('2027-06-11T13:00:00Z')
+      expect(await mornings(user)).toEqual([
+        ...each('2027-06-10', [first]),
+        ...each('2027-06-11', [second]),
+      ])
+    })
+
+    it('Нью-Йорк → Токио — сразу за новый день, один раз; закончившийся день не догоняется', async () => {
+      const [told, late] = [await member(), await member()]
+      const ids = new Map<string, string[]>()
+      for (const user of [told, late]) {
+        await setZone(user, 'America/New_York')
+        ids.set(user, [await task(user, '2027-06-14'), await task(user, '2027-06-15')])
+      }
+      const of = (user: string, index: number) => [ids.get(user)?.[index] ?? '']
+      await run('2027-06-14T12:59:00Z') // Нью-Йорк — 08:59 четырнадцатого
+      await setZone(late, 'Asia/Tokyo') // там уже 21:59 — его час прошёл, день ещё идёт
+      await run('2027-06-14T13:00:00Z')
+      expect(await mornings(told)).toEqual(each('2027-06-14', of(told, 0)))
+      expect(await mornings(late)).toEqual(each('2027-06-14', of(late, 0)))
+      await setZone(told, 'Asia/Tokyo')
+      await run('2027-06-15T01:00:00Z') // Токио — 10:00 пятнадцатого, Нью-Йорк — 21:00 ещё 14-го
+      await run('2027-06-15T13:00:00Z')
+      for (const user of [told, late]) {
+        expect(await mornings(user)).toEqual([
+          ...each('2027-06-14', of(user, 0)),
+          ...each('2027-06-15', of(user, 1)),
+        ])
+      }
+
+      // До девяти утра в Нью-Йорке уехал туда, где день уже закончился: за него не приходит.
+      const passed = await member()
+      await setZone(passed, 'America/Los_Angeles')
+      await task(passed, '2027-06-17')
+      await run('2027-06-17T15:30:00Z') // Лос-Анджелес — 08:30 семнадцатого, Токио — 00:30 18-го
+      await setZone(passed, 'Asia/Tokyo')
+      await run('2027-06-17T16:00:00Z')
+      await run('2027-06-18T00:00:00Z')
+      expect(await mornings(passed)).toEqual([])
+    })
   })
 
   it('в колокольчике: день и задача или число; задача ушла другому — её нет', async () => {

@@ -3,13 +3,13 @@ import type { ConditionEntity, FilterOperator } from './index.ts'
 // Относительные даты в условиях фильтра (тикет crm-filters/13; .scratch/crm-filters/spec.md,
 // «Относительные даты»; docs/adr/0007-otnositelnye-daty-v-filtrakh.md). Значение условия по дате
 // — момент ISO, как раньше, или правило: оно хранится как правило и считается в момент запроса в
-// часовом поясе проекта (`project.timezone`). Сохранённый фильтр «створено сьогодні» завтра
-// показывает завтрашние сделки.
+// поясе того, кто смотрит, а без личного пояса — в поясе проекта (тикет crm-build/34). Сохранённый
+// фильтр «створено сьогодні» завтра показывает завтрашние сделки.
 //
 // Правило — промежуток дней `[начало, конец)` (relativeDayRange) или момент (`now`, `rotting`).
 // Операторы промежутка: `eq` — внутри, `neq` — вне, `lt` — раньше начала, `lte` — раньше конца,
 // `gt` — не раньше конца, `gte` — не раньше начала. У момента — сравнения с ним (`<`, `≤`, `>`,
-// `≥`), «є» и «не є» нет. Перевод дней в моменты по поясу проекта и SQL — apps/api/src/filters.
+// `≥`), «є» и «не є» нет. Перевод дней в моменты по поясу и SQL — apps/api/src/filters.
 
 /** Периоды: день, неделя (с понедельника), месяц, квартал (календарный), год и открытые. */
 export const RELATIVE_PERIODS = [
@@ -175,7 +175,7 @@ function months(start: IsoDay, count: number): DayRange {
   return { start, end: addMonths(start, count) }
 }
 
-/** Промежуток правила `rule` при сегодняшней дате `today` (в поясе проекта). */
+/** Промежуток правила `rule` при сегодняшней дате `today` (у того, кто смотрит). */
 export function relativeDayRange(rule: RelativeDayRule, today: IsoDay): DayRange {
   const day = (offset: number): DayRange => ({
     start: addDays(today, offset),

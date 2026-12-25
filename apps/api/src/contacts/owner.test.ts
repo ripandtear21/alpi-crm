@@ -6,6 +6,7 @@ import type { OrganizationView } from '../organizations/organizations.ts'
 import { type ApiHarness, type SignedInUser, startApiHarness } from '../testing/api-harness.ts'
 import { createApiKey, createRole, type KeyClient } from '../testing/api-key.ts'
 import { problemOf } from '../testing/problem.ts'
+import { zonesOf } from '../time-zone/zones.ts'
 import type { ContactView } from './contacts.ts'
 import type { ContactListPage } from './list.ts'
 
@@ -616,7 +617,7 @@ describe('владелец контакта и организации', () => {
           listOrganizationsPage({ db: trx, permissions: fullPermissions() }, admin.id, {
             filter: undefined,
             custom: [],
-            timezone: 'Europe/Kyiv',
+            zones: zonesOf('Europe/Kyiv', null),
             sort: { column: 'owner', direction: 'asc' },
             limit,
           }),

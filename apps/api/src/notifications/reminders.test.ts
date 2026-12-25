@@ -138,6 +138,26 @@ describe('напоминания о задачах (task-reminders)', () => {
     ])
   })
 
+  it('личный пояс момент не сдвигает, и его смена второго напоминания не даёт (crm-build/34)', async () => {
+    const user = await member(projectA)
+    const id = await task(projectA, user, '2026-12-17', '10:00')
+    const setZone = (time_zone: string) =>
+      h.owner
+        .insertInto('user_preference')
+        .values({ user_id: user, time_zone })
+        .onConflict((oc) => oc.column('user_id').doUpdateSet({ time_zone }))
+        .execute()
+    await setZone('Asia/Tokyo')
+    // 10:00 в Токио — 01:00Z: задача на 10:00 Киева — не в это время.
+    await sendTaskReminders(h.appDb, at('2026-12-17T00:50:00Z'))
+    expect(await reminders(id)).toEqual([])
+    await sendTaskReminders(h.appDb, at('2026-12-17T07:50:00Z'))
+    await setZone('America/New_York')
+    await sendTaskReminders(h.appDb, at('2026-12-17T07:55:00Z'))
+    await sendTaskReminders(h.appDb, at('2026-12-17T14:50:00Z'))
+    expect((await reminders(id)).map((r) => r.startAt)).toEqual(['2026-12-17T08:00:00.000Z'])
+  })
+
   it('выполненная, в корзине, без времени и уже начавшаяся задача — без напоминания', async () => {
     const user = await member(projectA)
     const done = await task(projectA, user, '2026-12-12', '10:00', { done: true })

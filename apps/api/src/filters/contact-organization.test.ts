@@ -14,6 +14,7 @@ import {
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import type { TaskScopeRole } from '../tasks/scope.ts'
 import { type ApiHarness, type SignedInUser, startApiHarness } from '../testing/api-harness.ts'
+import { zonesOf } from '../time-zone/zones.ts'
 import { compileFilter } from './compile.ts'
 
 // Условия по связанным записям в фильтрах контактов и организаций (тикет crm-filters/22): сделки,
@@ -319,7 +320,7 @@ describe('условия по связанным записям контакто
     const table = TABLE[entity]
     const where = compileFilter(entity, parsed.filter, {
       actorId: who.actorId,
-      timezone: KYIV,
+      zones: zonesOf(KYIV, null),
       now: new Date(NOW),
       tasks: who.tasks,
     })

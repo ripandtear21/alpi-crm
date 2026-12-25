@@ -29,12 +29,7 @@ import { contactScopePredicate } from '../contacts/scope.ts'
 import { shownName } from '../contacts/shown-name.ts'
 import { unknownColumnText } from '../export/csv.ts'
 import { type CustomValues, visibleCustom } from '../fields/values.ts'
-import {
-  compileDealFilter,
-  dealRottenSinceSql,
-  projectTimezone,
-  readFilterParam,
-} from '../filters/compile.ts'
+import { compileDealFilter, dealRottenSinceSql, readFilterParam } from '../filters/compile.ts'
 import { type CatalogField, catalogFor, listSortKey, unknownCustomSort } from '../filters/custom.ts'
 import {
   afterPosition,
@@ -50,6 +45,13 @@ import { findPipeline } from '../pipelines/access.ts'
 import { loadCardFields } from '../pipelines/card-fields.ts'
 import { type IsoDate, todayIn } from '../rates/dates.ts'
 import { rateOn } from '../rates/store.ts'
+import {
+  cursorZone,
+  pageZones,
+  projectTimezone,
+  requestZones,
+  type TimeZones,
+} from '../time-zone/zones.ts'
 import {
   type DealLastRegistration,
   dealProductSummaries,
@@ -308,8 +310,8 @@ export interface DealFilters {
    * условия фильтра и сортировка `custom.<id>`.
    */
   custom?: readonly CatalogField[]
-  /** Часовой пояс проекта: в нём фильтр считает относительные даты (тикет crm-filters/13). */
-  timezone: string
+  /** Пояса запроса (time-zone/zones.ts): «сегодня» фильтра и метки задачи — день смотрящего. */
+  zones: TimeZones
   /**
    * Только с `filter_id` (тикет crm-filters/05): сколько условий сохранённого фильтра не
    * применено — поле скрыто от роли, в архиве или удалено. Условия фильтра уже в `filter`.
@@ -410,8 +412,8 @@ async function readFilters(c: Ctx, ctx: DealContext): Promise<Result<DealFilters
     rawStatus !== undefined || combined === undefined || !mentionsField(combined, 'status')
       ? explicitStatus
       : 'any'
-  const timezone = await projectTimezone(ctx.db, ctx.projectId)
-  const filters: DealFilters = { status, archived, custom, timezone }
+  const zones = await requestZones(c)
+  const filters: DealFilters = { status, archived, custom, zones }
   if (combined !== undefined) filters.filter = combined
   if (applied) filters.unavailableConditions = applied.value.unavailableConditions
   if (pipeline.value !== undefined) filters.pipelineId = pipeline.value
@@ -489,7 +491,7 @@ export function dealsWhere(
         {
           actorId: ctx.actorId,
           custom: filters.custom ?? [],
-          timezone: filters.timezone,
+          zones: filters.zones,
           tasks: { permissions: ctx.permissions, viewer: ctx.viewer },
         },
         filters.archived === 'any',
@@ -668,10 +670,12 @@ function dealSortShape(
 function dealSortKey(
   sort: DealSort,
   ctx: DealContext,
-  custom: readonly CatalogField[] = [],
+  { custom = [], zones }: Pick<DealFilters, 'custom' | 'zones'>,
 ): DealSortKey {
   // Ключ «Наступна задача» зависит от направления: сделки без задач — в конце при обоих.
-  if (sort.column === 'nextTask') return { ...nextTaskSortKey(sort.direction), nullable: false }
+  if (sort.column === 'nextTask') {
+    return { ...nextTaskSortKey(sort.direction, zones), nullable: false }
+  }
   if (parseCustomRef(sort.column)) {
     return customEmptyLast(listSortKey(sort.column, {}, 'deal', custom))
   }
@@ -683,6 +687,8 @@ function dealSortKey(
 export interface Cursor {
   v: string | null
   id: string
+  /** Личный пояс списка, как в PagePosition; читает его pageZones. */
+  z?: string
 }
 
 /** Курсор строки с пустым значением: `{ s, v: null, id }`; не тот — undefined. */
@@ -734,14 +740,15 @@ export function decodeCursor(
 }
 
 function encodeCursor(sort: DealSort, position: Cursor): string {
+  const { v, id, z } = position
   if (isDefaultSort(sort)) {
-    return Buffer.from(JSON.stringify({ t: position.v, id: position.id })).toString('base64url')
+    return Buffer.from(JSON.stringify({ t: v, id, z })).toString('base64url')
   }
-  if (position.v === null) {
-    const empty = { s: sortName(sort), v: null, id: position.id }
+  if (v === null) {
+    const empty = { s: sortName(sort), v, id, z }
     return Buffer.from(JSON.stringify(empty)).toString('base64url')
   }
-  return encodePageCursor(sortName(sort), { v: position.v, id: position.id })
+  return encodePageCursor(sortName(sort), { ...position, v })
 }
 
 /**
@@ -851,7 +858,7 @@ export async function listDealsPage(
     includeContact?: boolean
   },
 ): Promise<DealsPage> {
-  const key = dealSortKey(sort, ctx, filters.custom)
+  const key = dealSortKey(sort, ctx, filters)
   // Один момент запроса на отметку «застоялась» и метку следующей задачи.
   const now = new Date()
   let query = ctx.db
@@ -882,7 +889,7 @@ export async function listDealsPage(
       sql<string | null>`to_char(deal.expected_close_date, 'YYYY-MM-DD')`.as('expected_close_date'),
     )
     // То же выражение, что у фильтра «час неактивності» (filters/custom.ts).
-    .select(dealRottenSinceSql(now, filters.timezone).as('rotten_since'))
+    .select(dealRottenSinceSql(now, filters.zones.project).as('rotten_since'))
     .select(key.text.as('sort_value'))
     .where((eb) => dealsWhere(eb, ctx, filters, extra, { firstRows: true }))
     // Пустые — в конце при обоих направлениях. У непустых колонок — без NULLS LAST: порядок
@@ -899,7 +906,9 @@ export async function listDealsPage(
   const page = rows.slice(0, limit)
   const last = page.at(-1)
   const nextCursor =
-    rows.length > limit && last ? encodeCursor(sort, { v: last.sort_value, id: last.id }) : null
+    rows.length > limit && last
+      ? encodeCursor(sort, { v: last.sort_value, id: last.id, ...cursorZone(filters.zones) })
+      : null
 
   const ownerIds = [...new Set(page.flatMap((row) => (row.owner_id ? [row.owner_id] : [])))]
   const owners = new Map(
@@ -1016,11 +1025,12 @@ export async function listDealsPage(
         : {}),
     }
   }
-  // Метка следующей задачи — на момент запроса в часовом поясе проекта (deals/next-task.ts).
+  // Метка следующей задачи — на момент запроса, по дню смотрящего (deals/next-task.ts).
   const nextTasks = await loadNextTasks(
     ctx,
     page.map((row) => ({ id: row.id, status: row.status as DealStatus })),
     now,
+    filters.zones,
   )
   const labels = await dealLabelIds(
     ctx.db,
@@ -1119,6 +1129,9 @@ export async function readDealsQuery(c: Ctx, ctx: DealContext): Promise<Result<D
   const rawCursor = c.req.query('cursor')
   const cursor = rawCursor === undefined ? undefined : decodeCursor(rawCursor, sort, custom)
   if (rawCursor !== undefined && cursor === undefined) return invalid('cursor')
+  // Список дочитывается в поясе первой страницы (time-zone/zones.ts).
+  const zones = await pageZones(ctx.db, filters.value.zones, rawCursor)
+  if (!zones) return invalid('cursor')
   // Колонки списка (тикет crm-pipedrive-look/16): по ним выдача отдаёт поля контакта и
   // организации. Поле, которого роль не видит, — 422, как в условии и сортировке.
   const rawColumns = c.req.query('columns')
@@ -1137,7 +1150,7 @@ export async function readDealsQuery(c: Ctx, ctx: DealContext): Promise<Result<D
     columns = chosen.columns
   }
   return ok({
-    filters: filters.value,
+    filters: { ...filters.value, zones },
     sort,
     limit,
     ...(cursor ? { cursor } : {}),

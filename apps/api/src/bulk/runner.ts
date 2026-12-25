@@ -5,6 +5,7 @@ import { bulkOperationId, closeOperation, describeOperation } from '../history/o
 import { loadMemberAccess, type MemberAccess } from '../roles/access.ts'
 import { PROJECT_TEAMS, resolveViewer } from '../roles/scope.ts'
 import { notifyMovedTasks } from '../tasks/deal-transfer.ts'
+import { ownDay, projectTimezone, storedZoneSql, zonesOf } from '../time-zone/zones.ts'
 import {
   type BulkAction,
   type BulkActionRegistry,
@@ -124,6 +125,9 @@ export async function failBulkJob(
   }
 }
 
+/** Личный пояс запуска; незнакомый базе — как пустой, пояс проекта. */
+const LAUNCH_ZONE = storedZoneSql(sql.ref('time_zone')).as('time_zone')
+
 /** Разворачивает выбор в список записей при первом запуске; null — делать нечего. */
 async function prepare(
   trx: Transaction<Database>,
@@ -133,7 +137,7 @@ async function prepare(
   const job = await trx
     .selectFrom('bulk_job')
     .select(['id', 'project_id', 'initiator_id', 'action', 'selection', 'params'])
-    .select(['record_ids', 'status'])
+    .select(['record_ids', 'status', LAUNCH_ZONE])
     .where('id', '=', bulkJobId)
     .forUpdate()
     .executeTakeFirst()
@@ -200,6 +204,7 @@ async function runPortion(
       'project_id',
       'initiator_id',
       'params',
+      LAUNCH_ZONE,
       'status',
       'processed',
       'total',
@@ -336,9 +341,14 @@ async function context(
     project_id: string
     initiator_id: string
     params: Record<string, unknown>
+    time_zone: string | null
   },
   access: MemberAccess,
 ): Promise<BulkContext> {
+  const zones =
+    job.time_zone === null
+      ? null
+      : zonesOf(await projectTimezone(trx, job.project_id), job.time_zone)
   return {
     bulkJobId: job.id,
     projectId: job.project_id,
@@ -346,5 +356,6 @@ async function context(
     access,
     viewer: await resolveViewer(trx, job.initiator_id, PROJECT_TEAMS, access.permissions.pipelines),
     params: job.params,
+    zones: zones && ownDay(zones) ? zones : null,
   }
 }

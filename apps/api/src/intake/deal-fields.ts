@@ -16,8 +16,8 @@ import {
   checkCustom,
   loadCustomRules,
 } from '../fields/values.ts'
-import { projectTimezone } from '../filters/compile.ts'
 import { memberIdByEmail } from '../members/active-member.ts'
+import { projectTimezone } from '../time-zone/zones.ts'
 import type { IntakeSource } from './auth.ts'
 
 // Значения заявки — в поля сделки (тикет crm-intake/16) по соответствиям источника

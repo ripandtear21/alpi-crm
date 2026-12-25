@@ -22,6 +22,7 @@ import { contactScopePredicate } from '../contacts/scope.ts'
 import { dealColumns, dealInScope } from '../deals/scope.ts'
 import { apiKeyViewer, type Viewer } from '../roles/scope.ts'
 import { taskReadPredicate } from '../tasks/scope.ts'
+import { zonesOf } from '../time-zone/zones.ts'
 import { compileDealFilter, compileFilter, type FilterViewer } from './compile.ts'
 
 // Условия по связанной записи (тикет crm-build/24) переписаны ради плана запроса и обязаны
@@ -341,7 +342,11 @@ describe('условия по связанной записи: выдача ра
     for (const resource of ['deals', 'contacts', 'tasks'] as const) {
       permissions.scopes[resource] = { read: scope, write: scope }
     }
-    return { actorId: viewer.userId, timezone: 'Europe/Kyiv', tasks: { permissions, viewer } }
+    return {
+      actorId: viewer.userId,
+      zones: zonesOf('Europe/Kyiv', null),
+      tasks: { permissions, viewer },
+    }
   }
 
   /** id записей списка, для которых верно `where`; корзина и слитые входят. */

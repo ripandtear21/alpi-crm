@@ -374,6 +374,11 @@ export interface BulkJobTable {
   /** `{ ids: [...] }` или `{ filter: {...} }`. Читается объектом, пишется строкой JSON. */
   selection: ColumnType<Record<string, unknown>, string, never>
   params: ColumnType<Record<string, unknown>, string | undefined, never>
+  /**
+   * Личный часовой пояс инициатора на момент запуска (0092_personal_time_zone): в нём считаются
+   * относительные даты выбора; null — пояс проекта.
+   */
+  time_zone: ColumnType<string | null, string | null | undefined, never>
   /** Записи в порядке обработки; null — выбор ещё не развёрнут. */
   record_ids: string[] | null
   status: ColumnType<BulkJobStatus, BulkJobStatus | undefined, BulkJobStatus>
@@ -1641,10 +1646,9 @@ export interface ViewSettingTable {
 }
 
 /**
- * Личные настройки пользователя (migrations/0047_user_preferences.ts, 0091_next_task_window.ts):
- * строка на пользователя,
- * общая для всех проектов, без RLS — запрос ограничивает `user_id` сессии. Строки нет — значения
- * по умолчанию (packages/shared/src/preferences).
+ * Личные настройки пользователя (migrations/0047_user_preferences.ts, 0091_next_task_window.ts,
+ * 0092_personal_time_zone.ts): строка на пользователя, общая для всех проектов, без RLS — запрос
+ * ограничивает `user_id` сессии. Строки нет — значения по умолчанию (packages/shared/src/preferences).
  */
 export interface UserPreferenceTable {
   user_id: string
@@ -1658,6 +1662,10 @@ export interface UserPreferenceTable {
   next_task_prompt: Generated<boolean>
   /** Срок в этом окне: 0–30 рабочих дней. */
   next_task_days: Generated<number>
+  /** Личный часовой пояс (IANA); null — пояс проекта. */
+  time_zone: string | null
+  /** Какой пояс компьютера уже предлагали. */
+  time_zone_offered: string | null
   updated_at: Timestamp
 }
 

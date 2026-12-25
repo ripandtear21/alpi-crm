@@ -10,6 +10,7 @@ import type { AccessEnv } from '../auth/access-guard.ts'
 import { closeOperation, describeOperation } from '../history/operation.ts'
 import { problem } from '../http/problem.ts'
 import { limitReadQueries, READ_QUERY_TIMEOUT_MS } from '../http/query-limit.ts'
+import { storedZoneSql } from '../time-zone/zones.ts'
 import type { ApiKeyEnv } from './api-key.ts'
 
 // Контекст проекта для запроса (docs/adr/0001-izolyatsiya-proektov.md): клиент присылает
@@ -32,6 +33,13 @@ export type ProjectEnv = {
       projectId: string
       /** Кто выполняет запрос: пользователь или ключ API (тикет crm-api/01). */
       actor: RequestActor
+      /**
+       * Личный пояс автора (`user_preference.time_zone`, тикет crm-build/34); null — не выбран,
+       * база его не знает или это ключ API: действует пояс проекта (time-zone/zones.ts).
+       */
+      timeZone: string | null
+      /** Пояс проекта — читается, только когда личный выбран; иначе null. */
+      projectTimeZone: string | null
       /** Транзакция с выставленным проектом: все запросы обработчика — через неё. */
       db: Transaction<Database>
     }
@@ -73,17 +81,26 @@ export function projectContext(db: Kysely<Database>, readTimeoutMs = READ_QUERY_
         // project_id в условии — не замена политике, а вторая линия: решение о доступе не
         // держится на одном механизме.
         const row = await trx
-          .selectFrom('project_member')
-          .select('id')
-          .where('project_id', '=', projectId)
-          .where('user_id', '=', session.user.id)
+          .selectFrom('project_member as m')
+          // Личный пояс — тем же запросом: лишнего нет ни у кого (тикет crm-build/34).
+          .leftJoin('user_preference as p', 'p.user_id', 'm.user_id')
+          // Пояс проекта нужен для сравнения только тому, у кого есть личный.
+          .leftJoin('project as z', (join) =>
+            join.onRef('z.id', '=', 'm.project_id').on('p.time_zone', 'is not', null),
+          )
+          .select(['m.id', 'z.timezone as project_time_zone'])
+          .select(storedZoneSql(sql.ref('p.time_zone')).as('time_zone'))
+          .where('m.project_id', '=', projectId)
+          .where('m.user_id', '=', session.user.id)
           // Отключённое участие (тикет crm-foundation/06) — как его отсутствие.
-          .where('disabled_at', 'is', null)
+          .where('m.disabled_at', 'is', null)
           .executeTakeFirst()
         if (!row) return
         member = true
         c.set('projectId', projectId)
         c.set('actor', { type: 'user', userId: session.user.id })
+        c.set('timeZone', row.time_zone)
+        c.set('projectTimeZone', row.project_time_zone)
         c.set('db', trx)
         if (SAFE_METHODS.has(c.req.method)) await limitReadQueries(trx, readTimeoutMs)
         await next()
@@ -163,6 +180,8 @@ async function apiKeyProjectContext(
     await withProject(db, apiKey.projectId, async (trx) => {
       c.set('projectId', apiKey.projectId)
       c.set('actor', { type: 'api_key', apiKeyId: apiKey.id })
+      c.set('timeZone', null)
+      c.set('projectTimeZone', null)
       c.set('db', trx)
       const operationId = SAFE_METHODS.has(c.req.method) ? null : randomUUID()
       if (operationId) {

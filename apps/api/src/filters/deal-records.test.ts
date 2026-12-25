@@ -16,6 +16,7 @@ import type { TaskScopeRole } from '../tasks/scope.ts'
 import { type ApiHarness, type SignedInUser, startApiHarness } from '../testing/api-harness.ts'
 import { createApiKey, createRole, type KeyClient } from '../testing/api-key.ts'
 import { problemFields } from '../testing/problem.ts'
+import { zonesOf } from '../time-zone/zones.ts'
 import { compileFilter } from './compile.ts'
 import { type CatalogField, loadFilterCatalog } from './custom.ts'
 
@@ -303,7 +304,7 @@ describe('условия по контакту, организации и рег
           compileFilter('deals', parsed.filter, {
             actorId: admin.id,
             custom,
-            timezone: KYIV,
+            zones: zonesOf(KYIV, null),
             now: new Date(NOW),
             ...(role ? { tasks: role } : {}),
           }),
@@ -1043,7 +1044,7 @@ describe('условия по контакту, организации и рег
         const where = compileFilter('deals', parsed.filter, {
           actorId: admin.id,
           custom,
-          timezone: KYIV,
+          zones: zonesOf(KYIV, null),
         })
         // Сделка одна: для многих база вправе собрать подходящие регистрации один раз (rowExists).
         // Регистраций — тысячи, до отката к точке: горстку строк дешевле прочесть целиком.
@@ -1098,7 +1099,7 @@ describe('условия по контакту, организации и рег
         const where = compileFilter('deals', parsed.filter, {
           actorId: admin.id,
           custom,
-          timezone: KYIV,
+          zones: zonesOf(KYIV, null),
           now: new Date(NOW),
           tasks: {
             permissions: fullPermissions(),

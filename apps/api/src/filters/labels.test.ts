@@ -9,6 +9,7 @@ import {
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import type { TaskScopeRole } from '../tasks/scope.ts'
 import { type ApiHarness, type SignedInUser, startApiHarness } from '../testing/api-harness.ts'
+import { zonesOf } from '../time-zone/zones.ts'
 import { compileFilter } from './compile.ts'
 
 // Условие «Мітки» (тикет crm-pipedrive-look/44) на настоящем PostgreSQL: восемь операторов поля с
@@ -236,7 +237,7 @@ describe('условие «Мітки» (crm-pipedrive-look/44)', () => {
     const table = TABLE[entity]
     const where = compileFilter(entity, parsed.filter, {
       actorId: admin.id,
-      timezone: KYIV,
+      zones: zonesOf(KYIV, null),
       now: new Date(NOW),
       tasks: adminRole(),
     })
@@ -306,7 +307,7 @@ describe('условие «Мітки» (crm-pipedrive-look/44)', () => {
       if (!parsed.ok) return
       const where = compileFilter('deals', parsed.filter, {
         actorId: admin.id,
-        timezone: KYIV,
+        zones: zonesOf(KYIV, null),
         now: new Date(NOW),
       })
       const rows = await withProject(h.appDb, projectA, (trx) =>

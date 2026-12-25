@@ -295,7 +295,7 @@ const NextTaskSchema = z
   .object({
     state: z.enum(NEXT_TASK_STATES).openapi({
       description:
-        'none — задач нет; undated — открытые задачи есть, но все без даты; future — ближайшая позже сегодня; today — сегодня, время не прошло (или задача на день); overdue — просрочена. «Сегодня» — в часовом поясе проекта',
+        'none — задач нет; undated — открытые задачи есть, но все без даты; future — ближайшая позже сегодня; today — сегодня, время не прошло (или задача на день); overdue — просрочена. «Сегодня» у ключа — в часовом поясе проекта, у человека — в его личном, если он выбран',
     }),
     taskId: Id.optional().openapi({ description: 'Нет, если задача вне охвата задач роли' }),
     startDate: z.string().nullable().optional().openapi({

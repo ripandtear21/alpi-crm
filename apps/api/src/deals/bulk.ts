@@ -14,6 +14,7 @@ import { catalogFor, loadFilterCatalog } from '../filters/custom.ts'
 import { roomForSets } from '../http/query-limit.ts'
 import { isUserId, lockActiveMember } from '../members/active-member.ts'
 import { lockDealsWithTasks, moveDealTasks } from '../tasks/deal-transfer.ts'
+import { projectTimezone, zonesOf } from '../time-zone/zones.ts'
 import { dealsWhere } from './board.ts'
 import { dealColumns, dealInScope, personInScope, pipelineInAccess } from './scope.ts'
 import { STAGE_FIELD_REQUIREMENTS } from './stage-requirements.ts'
@@ -65,19 +66,15 @@ async function selectByFilter(
     viewer: ctx.viewer,
     permissions: ctx.access.permissions,
   }
-  // Пояс проекта операции (транзакция проекта, withProject): в нём фильтр считает относительные
-  // даты (тикет crm-filters/13).
-  const { timezone } = await trx
-    .selectFrom('project')
-    .select('timezone')
-    .where('id', '=', sql<string>`nullif(current_setting('app.project_id', true), '')::uuid`)
-    .executeTakeFirstOrThrow()
+  // «Сегодня» фильтра — день того, кто запустил, в поясе запуска: он записан в операции, и смена
+  // настройки после запуска выбор не меняет (тикет crm-build/34).
+  const zones = ctx.zones ?? zonesOf(await projectTimezone(trx, ctx.projectId), null)
   const filters = {
     status: 'any',
     archived: 'any',
     filter: parsed.filter,
     custom,
-    timezone,
+    zones,
   } as const
   await roomForSets(trx)
   const rows = await trx
