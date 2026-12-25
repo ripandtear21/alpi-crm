@@ -309,7 +309,7 @@ async function resolveTarget(
  * Условие «столбец `column` — один из `ids`» одним параметром-массивом: операций отката ключа за
  * период может быть больше предела параметров запроса PostgreSQL (65535).
  */
-function anyOf(column: string, ids: readonly string[]) {
+export function anyOf(column: string, ids: readonly string[]) {
   return sql<boolean>`${sql.ref(column)} = any(${[...ids]}::uuid[])`
 }
 
@@ -420,7 +420,7 @@ export async function undoContext(
  * Строка истории в плане: более поздняя правка. `occurred_at` — время вставки строки
  * (coalesce(recorded_at, occurred_at)): по нему же упорядочены правки.
  */
-interface LaterRow {
+export interface LaterRow {
   id: string
   entity_id: string
   /** Поле или, у связанных полей, имя их группы. */
@@ -448,7 +448,7 @@ interface TargetField {
   unknown: boolean
 }
 
-const laterEdit = (row: LaterRow): UndoLaterEdit => ({
+export const laterEdit = (row: LaterRow): UndoLaterEdit => ({
   at: new Date(row.occurred_at).toISOString(),
   actorId: row.actor_id,
   apiKeyId: row.actor_api_key_id,
@@ -570,7 +570,7 @@ export async function planRecords(
 }
 
 /** Откатывается массовая операция: она одна, у отката ключа все операции — его запросы. */
-export async function isBulk(
+async function isBulk(
   trx: Transaction<Database>,
   operationIds: readonly string[],
 ): Promise<boolean> {

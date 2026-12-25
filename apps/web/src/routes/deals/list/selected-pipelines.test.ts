@@ -33,7 +33,14 @@ const select = (
   selection: Parameters<typeof selectedPipelines>[0]['selection'],
   count = counter([]),
   all = pipelines,
-) => selectedPipelines({ api: { count }, projectId: 'p', pipelines: all, rows, selection })
+) =>
+  selectedPipelines({
+    api: { count, pipelines: async () => pipelines },
+    projectId: 'p',
+    pipelines: all,
+    rows,
+    selection,
+  })
 
 describe('воронки выбранных сделок', () => {
   it('отмеченные строки — воронки этих строк, без запросов', async () => {
@@ -70,6 +77,23 @@ describe('воронки выбранных сделок', () => {
     const count = counter([])
     expect(await select({ filter: { and: [] } }, count, [a]).read()).toEqual([a])
     expect(count).not.toHaveBeenCalled()
+  })
+
+  it('экран воронок не прочитал — читает их сам; не удалось — отказ, а не «ничего не требуется»', async () => {
+    const read = vi.fn(async () => pipelines)
+    read.mockRejectedValueOnce(new Error('нет ответа'))
+    const unread = selectedPipelines({
+      api: { count: counter([]), pipelines: read },
+      projectId: 'p',
+      pipelines: undefined,
+      rows,
+      selection: { ids: ['2'] },
+    })
+    await expect(unread.read()).rejects.toThrow('нет ответа')
+    expect(await unread.read()).toEqual([c])
+    expect(read).toHaveBeenCalledWith('p')
+    // Экран их дочитал — ответ окна уже другой.
+    expect(unread.key).not.toBe(select({ ids: ['2'] }).key)
   })
 
   it('разный выбор — разный ключ кэша', () => {

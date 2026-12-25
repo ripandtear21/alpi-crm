@@ -14,15 +14,13 @@ import {
   CurrencySelect,
   useCurrencyChoice,
 } from '../../../components/currencies/currencies-api.tsx'
-import {
-  type FieldMember,
-  useFieldLocale,
-} from '../../../components/custom-fields/field-editor.tsx'
+import { useFieldLocale } from '../../../components/custom-fields/field-editor.tsx'
 import {
   checkDraft,
   type FieldDraft,
   isEmptyFieldValue,
 } from '../../../components/custom-fields/field-values.ts'
+import { membersOf } from '../../../components/custom-fields/project-members.ts'
 import {
   type Choice,
   OrganizationChoice,
@@ -30,6 +28,7 @@ import {
 import { RequiredFieldInputs } from '../../../components/custom-fields/required-field-inputs.tsx'
 import {
   type RequiredFieldProblem,
+  type RequiredTarget,
   requiredAt,
   requiredDrafts,
   requiredFor,
@@ -60,7 +59,7 @@ import type { BulkSources } from './bulk-forms.tsx'
 /** Куда действие ставит сделки воронки. */
 export interface FillPlace {
   pipeline: PipelineSummary
-  to: { stageId: string } | { won: true }
+  to: RequiredTarget
 }
 
 /** `fill` параметров действия (apps/api/src/deals/deals.ts, readBulkFill). */
@@ -90,9 +89,18 @@ export interface RequiredFill {
   forgetProblems: () => void
 }
 
-/** Действует ли в `place` правило «с этапа `from`»: выигрыш требует всего, что требует воронка. */
-const appliesAt = ({ pipeline, to }: FillPlace, from: string | null): boolean =>
-  'won' in to || requiredAt(pipeline, from, to.stageId)
+/** Обязательные поля узнать не удалось: запуску это не мешает, всё проверит сервер. */
+export function RequiredFailed({ busy, onRetry }: { busy: boolean; onRetry: () => void }) {
+  const { t } = useTranslation('lists')
+  return (
+    <Notice kind="alert">
+      {t('bulk.requiredFailed')}{' '}
+      <Button size="sm" busy={busy} onClick={onRetry}>
+        {t('bulk.retry')}
+      </Button>
+    </Notice>
+  )
+}
 
 /** Поля, обязательные в `places`; пусто — места ещё не выбрали. */
 export function useRequiredFill({
@@ -135,12 +143,13 @@ export function useRequiredFill({
       retry: false,
     })),
   })
-  const required = places.map((place, index) => {
+  const required = places.map(({ pipeline, to }, index) => {
     const data = rules[index]?.data
+    const applies = (from: string | null) => requiredAt(pipeline, from, to)
     return {
-      system: (data?.rules ?? []).filter((rule) => appliesAt(place, rule.stageId)),
-      custom: (data?.custom ?? []).filter((rule) => appliesAt(place, rule.stageId)),
-      hidden: (data?.hiddenStages ?? []).filter((from) => appliesAt(place, from)).length,
+      system: (data?.rules ?? []).filter((rule) => applies(rule.stageId)),
+      custom: (data?.custom ?? []).filter((rule) => applies(rule.stageId)),
+      hidden: (data?.hiddenStages ?? []).filter(applies).length,
     }
   })
   const needed = new Set(required.flatMap((place) => place.system.map((rule) => rule.field)))
@@ -165,11 +174,7 @@ export function useRequiredFill({
   // Закрытые поля воронок не сложить: не видно, одни они или разные. Число — наибольшее из воронок.
   const hidden = Math.max(0, ...required.map((place) => place.hidden))
 
-  const members: FieldMember[] = owners.map((owner) => ({
-    userId: owner.id,
-    name: owner.name,
-    disabled: false,
-  }))
+  const members = membersOf(owners)
   const people = ownerChoices({
     members,
     permissions,
@@ -345,16 +350,10 @@ export function useRequiredFill({
           )}
           {hidden > 0 && <p className="ui-notice">{t('bulk.requiredHidden', { count: hidden })}</p>}
           {failed && (
-            <Notice kind="alert">
-              {t('bulk.requiredFailed')}{' '}
-              <Button
-                size="sm"
-                busy={fields.isFetching || rules.some((rule) => rule.isFetching)}
-                onClick={retry}
-              >
-                {t('bulk.retry')}
-              </Button>
-            </Notice>
+            <RequiredFailed
+              busy={fields.isFetching || rules.some((rule) => rule.isFetching)}
+              onRetry={retry}
+            />
           )}
         </fieldset>
       )}

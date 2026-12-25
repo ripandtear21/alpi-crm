@@ -645,7 +645,7 @@ function DealsListBody({
             selection={selection}
             rows={rows}
             access={access}
-            pipelines={pipelines.data ?? []}
+            pipelines={pipelines.data}
             owners={assignees ?? []}
             lostReasons={lostReasons}
             lostReasonRequired={dealsApi.lostReasonRequired}
@@ -731,7 +731,8 @@ function DealBulk({
   /** Загруженные строки списка. */
   rows: readonly DealRow[]
   access: ProjectAccess
-  pipelines: PipelineSummary[]
+  /** Нет ответа или отказ — undefined. */
+  pipelines: PipelineSummary[] | undefined
   owners: ListOwner[]
   lostReasons: Directory<LostReasonGroupSummary[]>
   lostReasonRequired: DealsApi['lostReasonRequired']
@@ -770,7 +771,7 @@ function DealBulk({
             permissions: access.permissions,
             requiredFields: api.requiredFields,
             selected: selectedPipelines({ api, projectId, pipelines, rows, selection }),
-            pipelines: pipelines.filter((p) => p.archivedAt === null),
+            pipelines: (pipelines ?? []).filter((p) => p.archivedAt === null),
             owners,
             lostReasons,
             lostReasonRequired,

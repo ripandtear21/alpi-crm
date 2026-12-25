@@ -6,17 +6,17 @@ import {
   type RolePermissions,
   type SystemFieldRule,
 } from '@alpi/shared'
-import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query'
+import { focusManager, QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query'
 import {
   createMemoryHistory,
   createRootRoute,
   createRouter,
   RouterProvider,
 } from '@tanstack/react-router'
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { useState } from 'react'
 import { I18nextProvider } from 'react-i18next'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { fakeContactsApi } from '../../../components/contact-form/fake-contacts-api.ts'
 import { fieldDef, fieldGroup } from '../../../components/custom-fields/fake-custom-fields-api.ts'
 import { typePart, typeWhole } from '../../../components/date-input/type-date.ts'
@@ -691,9 +691,44 @@ describe('смена этапа и выигрыш: обязательные по
     await expectSent(opened, 'deals.win', {})
   })
 
-  it('смена этапа и выигрыш: свои поля не прочитаны — сообщение, повтор и запуск', async () => {
-    const opened = await open('deals.stage', { broken: 'fields' })
-    enter(opened.dialog.getByLabelText(STAGE_FIELD), RETENTION_DEAL)
+  it('выигрыш: воронки не прочитаны — сообщение, повтор и запуск', async () => {
+    const read = vi.fn(async () => PIPELINES.slice(1))
+    read.mockRejectedValueOnce(new ListsApiError(500, ''))
+    const opened = await open('deals.win', { selected: { key: 'x', read } })
+    expect((await opened.dialog.findByRole('alert')).textContent).toContain(
+      'Не вдалося дізнатися обов’язкові поля',
+    )
+    expect((await startButton(opened)).disabled).toBe(false)
+    fireEvent.click(opened.dialog.getByRole('button', { name: 'Спробувати ще раз' }))
+    expect(await opened.dialog.findByRole('textbox', { name: 'Бюджет' })).toBeTruthy()
+    expect(opened.dialog.queryByRole('alert')).toBeNull()
+  })
+
+  it('выигрыш: в окно браузера вернулись — воронки заново не считаются', async () => {
+    const read = vi.fn(async () => PIPELINES.slice(1))
+    const opened = await open('deals.win', { selected: { key: 'x', read } })
+    expect(await opened.dialog.findByRole('textbox', { name: 'Бюджет' })).toBeTruthy()
+    await act(async () => {
+      focusManager.setFocused(false)
+      focusManager.setFocused(true)
+      await new Promise((resolve) => setTimeout(resolve, 20))
+    })
+    focusManager.setFocused(undefined)
+    expect(read).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    ['deals.stage', [[STAGE_FIELD, RETENTION_DEAL]]],
+    [
+      'deals.move',
+      [
+        ['Воронка', RETENTION],
+        ['Етап', RETENTION_DEAL],
+      ],
+    ],
+  ] as const)('%s: свои поля не прочитаны — сообщение, повтор и запуск', async (action, place) => {
+    const opened = await open(action, { broken: 'fields' })
+    for (const [label, value] of place) enter(opened.dialog.getByLabelText(label), value)
     expect((await opened.dialog.findByRole('alert')).textContent).toContain(
       'Не вдалося дізнатися обов’язкові поля',
     )
@@ -707,7 +742,6 @@ describe('смена этапа и выигрыш: обязательные по
 describe('справочник формы не прочитан', () => {
   it.each([
     ['deals.field', 'fields', 'Поле'],
-    ['deals.move', 'fields', 'Воронка'],
     ['deals.lose', 'lostReasons', "Коментар (необов'язково)"],
     ['deals.label_add', 'labels', 'Мітка'],
   ] as const)('%s: ошибка и «повторить», после него — форма', async (action, broken, field) => {

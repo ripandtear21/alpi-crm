@@ -10,7 +10,7 @@ import { emitDealChanges } from '../../events/deal-events.ts'
 import { lockActiveMember } from '../../members/active-member.ts'
 import { returnDealTasks } from '../../tasks/deal-transfer.ts'
 import { CLOSING_FIELDS } from '../key-undo/fields.ts'
-import { isBulk, type RecordPlan } from '../undo/engine.ts'
+import { anyOf, type LaterRow, laterEdit, type RecordPlan } from '../undo/engine.ts'
 import { refused } from '../undo/records.ts'
 import {
   type UndoContext,
@@ -55,8 +55,9 @@ import {
 //   а не переход; удалённый этап — STAGE_DELETED, этап другой воронки — STAGE_NOT_IN_PIPELINE. Так же
 //   возвращается и перенос, в том числе в архивную воронку; поля, которые он заполнил (свои и, с тикета
 //   crm-fields/12, сумма, дата закрытия, организация, ответственный, метки), пустеют только вместе с
-//   возвратом: сделка осталась в новой воронке — остаются и они (keepFilled). Так же — у смены этапа и
-//   выигрыша с заполнением (тикет crm-deals/35);
+//   возвратом. Так же — у смены этапа и выигрыша с заполнением (тикет crm-deals/35). После операции
+//   этап, воронку или статус сделки меняли, пусть и не те, что писала операция, — заполненное остаётся:
+//   там, где сделка теперь, оно может быть обязательным (keepFilled);
 // - метка возвращается сама по себе, а не весь прежний набор: остальные метки сделки могла поменять
 //   синхронизация Pipedrive, у неё строк истории нет. Снятую метку удалили из справочника — вернуть
 //   нечего, LABEL_NOT_FOUND; удалили поставленную — её на сделке уже нет, отмена проходит (тикет
@@ -285,23 +286,82 @@ const PLACE_FIELDS: ReadonlySet<string | null> = new Set([
   ...CLOSING_FIELDS,
 ])
 
+const isFilled = (field: string | null) => field !== null && !PLACE_FIELDS.has(field)
+
+/** Действия, которые вместе с местом или итогом сделки заполняют её пустые поля (deals/bulk-fill.ts). */
+const FILLING_ACTIONS = ['deals.move', 'deals.stage', 'deals.win']
+
+/** Откатывается ли операция с одним из действий FILLING_ACTIONS. */
+async function isFilling(
+  trx: Transaction<Database>,
+  operationIds: readonly string[],
+): Promise<boolean> {
+  const row = await trx
+    .selectFrom('history_operation')
+    .innerJoin('bulk_job', 'bulk_job.id', 'history_operation.bulk_job_id')
+    .select('history_operation.id')
+    .where(anyOf('history_operation.id', operationIds))
+    .where('bulk_job.action', 'in', FILLING_ACTIONS)
+    .limit(1)
+    .executeTakeFirst()
+  return row !== undefined
+}
+
 /**
- * Перенос, смена этапа или выигрыш не возвращаются (сделку потом передвинул или открыл человек) —
- * остаются и поля, которые они заполнили: без них сделка стояла бы на этапе или выигранной с пустым
- * обязательным полем.
+ * Сделки из `ids`, у которых после операций `operationIds` сменили этап, воронку или статус, — с
+ * последней такой строкой истории. «После» — как у движка отката: не раньше последней строки операций
+ * у этой сделки, по времени вставки.
  */
-function keepFilled(plan: RecordPlan): RecordPlan {
+async function movedAfter(
+  trx: Transaction<Database>,
+  ids: readonly string[],
+  operationIds: readonly string[],
+): Promise<Map<string, LaterRow>> {
+  const { rows } = await sql<LaterRow>`
+    with own as (
+      select entity_id, max(coalesce(recorded_at, occurred_at)) as last_at
+      from change_log
+      where entity_type = 'deal' and ${anyOf('entity_id', ids)}
+        and ${anyOf('operation_id', operationIds)}
+      group by entity_id
+    )
+    select distinct on (c.entity_id) c.id, c.entity_id, c.field,
+      coalesce(c.recorded_at, c.occurred_at) as occurred_at,
+      c.actor_id, c.actor_api_key_id, c.actor_intake_source_id
+    from change_log c
+    join own on own.entity_id = c.entity_id
+    where c.entity_type = 'deal' and ${anyOf('c.entity_id', ids)} and c.source is null
+      and c.field in ('stageId', 'pipelineId', 'status')
+      and coalesce(c.recorded_at, c.occurred_at) >= own.last_at
+      and (c.operation_id is null or not ${anyOf('c.operation_id', operationIds)})
+    order by c.entity_id, coalesce(c.recorded_at, c.occurred_at) desc, c.id desc
+  `.execute(trx)
+  return new Map(rows.map((row) => [row.entity_id, row]))
+}
+
+/**
+ * Заполненное переносом, сменой этапа или выигрышем остаётся, если место или итог сделки не
+ * возвращаются или их меняли после операции (`moved`), — даже когда сама операция этого поля не писала:
+ * иначе сделка стояла бы на этапе или выигранной с пустым обязательным полем. Этап и статус самой
+ * операции отмена при этом возвращает, если их никто не менял.
+ */
+function keepFilled(plan: RecordPlan, moved: LaterRow | undefined): RecordPlan {
   const { action } = plan
-  const stays = plan.items.find(
-    (i) => (i.field === 'stageId' || i.field === 'status') && i.outcome === 'skipped',
-  )
-  if (!stays || action.kind !== 'revert') return plan
-  const filled = (field: string | null) => field !== null && !PLACE_FIELDS.has(field)
-  const values = action.values.filter(({ field }) => !filled(field))
+  if (action.kind !== 'revert') return plan
+  const stays =
+    moved === undefined
+      ? plan.items.find(
+          (i) => (i.field === 'stageId' || i.field === 'status') && i.outcome === 'skipped',
+        )
+      : { reason: 'CHANGED_AFTER' as const, laterEdit: laterEdit(moved), laterChangeId: moved.id }
+  if (!stays) return plan
+  const values = action.values.filter(({ field }) => !isFilled(field))
   return {
     ...plan,
     items: plan.items.map((i) =>
-      filled(i.field) && i.outcome === 'reverted' ? { ...stays, field: i.field, change: null } : i,
+      isFilled(i.field) && i.outcome === 'reverted'
+        ? { ...i, ...stays, field: i.field, outcome: 'skipped', change: null }
+        : i,
     ),
     action: values.length > 0 ? { kind: 'revert', values } : { kind: 'none' },
   }
@@ -314,7 +374,14 @@ export const DEAL_BULK_UNDO_PART: UndoHandlerPart = {
   bulkFields: new Set(['pipelineId']),
   bulkLinked: [['pipelineId', 'stageId']],
   async settle(trx, plans, operationIds) {
-    return (await isBulk(trx, operationIds)) ? plans.map(keepFilled) : [...plans]
+    const ids = plans.flatMap(({ ref, action }) =>
+      action.kind === 'revert' && action.values.some(({ field }) => isFilled(field))
+        ? [ref.entityId]
+        : [],
+    )
+    if (ids.length === 0 || !(await isFilling(trx, operationIds))) return [...plans]
+    const moved = await movedAfter(trx, ids, operationIds)
+    return plans.map((plan) => keepFilled(plan, moved.get(plan.ref.entityId)))
   },
   revert: revertDeal,
 }

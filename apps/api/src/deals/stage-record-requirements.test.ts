@@ -117,6 +117,19 @@ describe('требования этапа к меткам, участникам,
     ).id
   }
 
+  /** Организация другого проекта. */
+  async function foreignOrganization(): Promise<string> {
+    const other = (await h.createProject(admin, `Інший проєкт ${++counter}`)).id
+    const created = await json<{ id: string }>(
+      admin.call(ops.app, 'POST', '/v1/organizations', {
+        project: other,
+        body: { name: 'ТОВ Чуже' },
+      }),
+      201,
+    )
+    return created.id
+  }
+
   /** Своё текстовое поле контакта или организации в своей группе. */
   async function ownField(entity: Entity): Promise<OwnField> {
     const n = ++counter
@@ -1158,15 +1171,8 @@ describe('требования этапа к меткам, участникам,
       const at = await place()
       const trashed = await organization()
       await json(call('DELETE', `/organizations/${trashed}`), 204)
-      const other = (await h.createProject(admin, `Інший проєкт ${++counter}`)).id
-      const foreign = await json<{ id: string }>(
-        admin.call(ops.app, 'POST', '/v1/organizations', {
-          project: other,
-          body: { name: 'ТОВ Чуже' },
-        }),
-        201,
-      )
-      for (const organizationId of [trashed, foreign.id]) {
+      const foreign = await foreignOrganization()
+      for (const organizationId of [trashed, foreign]) {
         const firstName = newName()
         const body = await json<{ code: string }>(
           create(at, { contact: { firstName, organizationId } }),
@@ -1755,14 +1761,7 @@ describe('требования этапа к меткам, участникам,
       })
       const [firm, trashed] = [await organization(), await organization()]
       await json(call('DELETE', `/organizations/${trashed}`), 204)
-      const other = (await h.createProject(admin, `Інший проєкт ${++counter}`)).id
-      const foreign = await json<{ id: string }>(
-        admin.call(ops.app, 'POST', '/v1/organizations', {
-          project: other,
-          body: { name: 'ТОВ Чуже' },
-        }),
-        201,
-      )
+      const foreign = await foreignOrganization()
       for (const [action, params] of [
         ['deals.stage', { stageId: at.stages[1] }],
         ['deals.win', {}],
@@ -1776,7 +1775,7 @@ describe('требования этапа к меткам, участникам,
           ).details.code
         const chosen = (organizationId: string) => ({ fill: { organizationId } })
         expect(await reason(chosen(firm), blind), action).toBe('ORGANIZATION_NOT_FOUND')
-        for (const gone of [trashed, foreign.id, randomUUID()]) {
+        for (const gone of [trashed, foreign, randomUUID()]) {
           expect(await reason(chosen(gone)), action).toBe('ORGANIZATION_NOT_FOUND')
         }
         expect(await reason({ fill: { labels: [randomUUID()] } }), action).toBe('LABEL_NOT_FOUND')
@@ -1810,6 +1809,189 @@ describe('требования этапа к меткам, участникам,
           labels: [label],
         })
       }
+    })
+
+    it('ответственный сделкам очереди: задачи остаются у своих людей, уведомлений о них нет', async () => {
+      const at = await place('ownerId')
+      const [author, recipient] = [await member(() => {}), await member(() => {})]
+      const type = await h.owner
+        .insertInto('task_type')
+        .values({ project_id: project, name: 'Дзвінок (тест)', icon: 'call', sort: 100 })
+        .returning('id')
+        .executeTakeFirstOrThrow()
+      for (const [action, params] of [
+        ['deals.move', { pipelineId: at.id, stageId: at.stages[1] }],
+        ['deals.stage', { stageId: at.stages[1] }],
+        ['deals.win', {}],
+      ] as const) {
+        const ids = [await deal(at), await deal(at)]
+        await h.owner
+          .insertInto('task')
+          .values(
+            ids.map((id) => ({
+              project_id: project,
+              type_id: type.id,
+              subject: `Задача ${++counter}`,
+              start_date: '2026-12-28',
+              end_date: '2026-12-28',
+              owner_id: author.id,
+              deal_id: id,
+              created_by: author.id,
+            })),
+          )
+          .execute()
+        const fill = { ownerId: recipient.id }
+        const job = await ops.bulk(admin, action, ids, { ...params, fill })
+        expect(job.errors, action).toEqual([])
+        const owners = await Promise.all(ids.map(async (id) => (await read(id)).owner_id))
+        expect(owners, action).toEqual([recipient.id, recipient.id])
+        const tasks = await h.owner
+          .selectFrom('task')
+          .select('owner_id')
+          .where('deal_id', 'in', ids)
+          .execute()
+        expect(tasks, action).toEqual([{ owner_id: author.id }, { owner_id: author.id }])
+      }
+      const notices = await h.owner
+        .selectFrom('notification')
+        .select('kind')
+        .where('user_id', '=', recipient.id)
+        .execute()
+      expect(notices).toEqual([])
+    })
+
+    describe('после операции сменили этап, воронку или статус: отмена оставляет заполненное', () => {
+      interface Later {
+        name: string
+        action: 'deals.move' | 'deals.stage' | 'deals.win'
+        /** Как сделка стояла до операции; нет — открыта в чужой воронке (перенос) или на первом этапе. */
+        before?: (at: Place) => { stage_id?: string; status?: string; won_at?: Date }
+        later: (id: string, at: Place, other: Place) => Promise<Response>
+        /** Что отмена вернула из того, что записала сама операция; пусто — ничего. */
+        returned: string[]
+        left: (at: Place, other: Place) => Json
+      }
+      const win = (id: string) => call('POST', `/deals/${id}/win`)
+      const cases: Later[] = [
+        {
+          name: 'выиграли, потом сменили этап',
+          action: 'deals.win',
+          later: (id, at) => toStage(id, at.stages[1]),
+          returned: ['status', 'wonAt'],
+          left: (at) => ({ stage_id: at.stages[1], status: 'open' }),
+        },
+        {
+          name: 'выиграли, потом перенесли в другую воронку',
+          action: 'deals.win',
+          later: (id, _at, other) => call('POST', `/deals/${id}/move`, { pipelineId: other.id }),
+          returned: ['status', 'wonAt'],
+          left: (_at, other) => ({ pipeline_id: other.id, status: 'open' }),
+        },
+        {
+          name: 'сменили этап, потом выиграли',
+          action: 'deals.stage',
+          later: win,
+          returned: ['stageId'],
+          left: (at) => ({ stage_id: at.stages[0], status: 'won' }),
+        },
+        {
+          name: 'перенесли, потом выиграли',
+          action: 'deals.move',
+          later: win,
+          returned: ['pipelineId', 'stageId'],
+          left: (_at, other) => ({ pipeline_id: other.id, status: 'won' }),
+        },
+        {
+          name: 'сделка уже стояла на этапе, потом её передвинули',
+          action: 'deals.stage',
+          before: (at) => ({ stage_id: at.stages[1] }),
+          later: (id, at) => toStage(id, at.stages[2]),
+          returned: [],
+          left: (at) => ({ stage_id: at.stages[2], status: 'open' }),
+        },
+        {
+          name: 'сделка уже была выиграна, потом её открыли',
+          action: 'deals.win',
+          before: () => ({ status: 'won', won_at: new Date() }),
+          later: (id) => call('POST', `/deals/${id}/reopen`),
+          returned: [],
+          left: (at) => ({ stage_id: at.stages[0], status: 'open' }),
+        },
+        {
+          name: 'сделка уже стояла там, куда переносили, потом её выиграли',
+          action: 'deals.move',
+          before: (at) => ({ stage_id: at.stages[1] }),
+          later: win,
+          returned: [],
+          left: (at) => ({ stage_id: at.stages[1], status: 'won' }),
+        },
+      ]
+
+      it.each(cases)('$name', async ({ action, before, later, returned, left }) => {
+        const [at, other] = [await place('amount', 'ownerId', 'labels'), await place()]
+        const id = await deal(action === 'deals.move' && !before ? other : at)
+        if (before) {
+          await h.owner.updateTable('deal').set(before(at)).where('id', '=', id).execute()
+        }
+        const target = { pipelineId: at.id, stageId: at.stages[1] }
+        const job = await ops.bulk(admin, action, [id], {
+          ...(action === 'deals.win' ? {} : target),
+          fill: { amount: 700, currency: 'UAH', ownerId: admin.id, labels: [label] },
+        })
+        expect(job.errors).toEqual([])
+        const filled = {
+          amount: '700.00',
+          currency: 'UAH',
+          owner_id: admin.id,
+          labels: [label],
+        }
+        expect(await all(id)).toMatchObject(filled)
+        await json(later(id, at, other))
+        const undone = await ops.undo(admin, job.id)
+        const fields = (outcome: string) =>
+          undone.items.flatMap((item) => (item.outcome === outcome ? [item.field] : [])).sort()
+        expect(fields('reverted')).toEqual(returned)
+        expect(fields('skipped')).toEqual(expect.arrayContaining(['amount', 'labels', 'ownerId']))
+        expect(undone.items.find((item) => item.field === 'amount')).toMatchObject({
+          reason: 'CHANGED_AFTER',
+          laterEdit: { actorId: admin.id },
+        })
+        expect(await all(id)).toMatchObject({ ...filled, ...left(at, other) })
+      })
+
+      it('правка другого поля отмене не мешает: возвращается и этап, и пустота', async () => {
+        const at = await place('ownerId', 'labels')
+        const id = await deal(at)
+        const before = await all(id)
+        const job = await ops.bulk(admin, 'deals.stage', [id], {
+          stageId: at.stages[1],
+          fill: { ownerId: admin.id, labels: [label] },
+        })
+        await json(call('PATCH', `/deals/${id}`, { title: 'Перейменована' }))
+        const undone = await ops.undo(admin, job.id)
+        expect(undone.counts.records).toEqual({ reverted: 1, skipped: 0 })
+        expect(await all(id)).toEqual(before)
+      })
+
+      it('операции, которая ничего не заполняла, это не касается: сумма возвращается и после смены этапа, и после отмены выигрыша', async () => {
+        const at = await place()
+        const [moved, won] = [await deal(at), await deal(at)]
+        const before = await Promise.all([moved, won].map(all))
+        const amount = await ops.bulk(admin, 'deals.amount', [moved, won], {
+          amount: 5,
+          currency: 'EUR',
+        })
+        await json(toStage(moved, at.stages[1]))
+        const winning = await ops.bulk(admin, 'deals.win', [won], {})
+        expect([...amount.errors, ...winning.errors]).toEqual([])
+        await ops.undo(admin, winning.id)
+        const undone = await ops.undo(admin, amount.id)
+        expect(undone.counts.records).toEqual({ reverted: 2, skipped: 0 })
+        expect(await Promise.all([moved, won].map(all))).toEqual([
+          { ...before[0], stage_id: at.stages[1] },
+          before[1],
+        ])
+      })
     })
   })
 })

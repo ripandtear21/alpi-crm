@@ -15,11 +15,7 @@ import {
   CurrencySelect,
   useCurrencyChoice,
 } from '../../../components/currencies/currencies-api.tsx'
-import {
-  FieldEditor,
-  type FieldMember,
-  useFieldLocale,
-} from '../../../components/custom-fields/field-editor.tsx'
+import { FieldEditor, useFieldLocale } from '../../../components/custom-fields/field-editor.tsx'
 import {
   checkDraft,
   type FieldDraft,
@@ -27,6 +23,7 @@ import {
   isEmptyFieldValue,
   problemKey,
 } from '../../../components/custom-fields/field-values.ts'
+import { membersOf } from '../../../components/custom-fields/project-members.ts'
 import {
   type RequiredFieldProblem,
   splitByAccess,
@@ -50,7 +47,7 @@ import { DEAL_AMOUNT_INPUT } from '../deals-api.ts'
 import { LossFields, useLossForm } from '../lost-dialog.tsx'
 import { useLostReasonRequired } from '../lost-reason-required.ts'
 import { MomentInput, useMomentField } from '../moment-field.tsx'
-import { useRequiredFill } from './bulk-fill.tsx'
+import { RequiredFailed, useRequiredFill } from './bulk-fill.tsx'
 import { liveFields } from './custom-values.ts'
 import type { ListOwner } from './lists-api.ts'
 import type { SelectedPipelines } from './selected-pipelines.ts'
@@ -244,8 +241,10 @@ export function WinForm({ sources, ...form }: BulkFormProps) {
   const pipelines = useQuery({
     queryKey: projectQueryKey(projectId, 'lists', 'selected-pipelines', selected.key),
     queryFn: selected.read,
-    // Сделки переходят из воронки в воронку: у каждого открытия окна — свой ответ.
+    // Сделки переходят из воронки в воронку: у каждого открытия окна — свой ответ. Пока окно открыто,
+    // он тот же: иначе счётчики всех воронок считались бы заново, сколько бы раз сюда ни вернулись.
     gcTime: 0,
+    staleTime: Number.POSITIVE_INFINITY,
     retry: false,
   })
   const required = useRequiredFill({
@@ -262,6 +261,9 @@ export function WinForm({ sources, ...form }: BulkFormProps) {
     <BulkForm {...form} blocked={pipelines.isPending || required.pending} read={read}>
       <MomentInput label={t('fields.wonAt')} field={wonAt} />
       {pipelines.isPending && <Progress label={tLists('bulk.requiredLoading')} />}
+      {pipelines.isError && (
+        <RequiredFailed busy={pipelines.isFetching} onRetry={() => void pipelines.refetch()} />
+      )}
       {required.view}
     </BulkForm>
   )
@@ -305,9 +307,6 @@ export function LabelForm({ sources, ...form }: BulkFormProps) {
     </WithDirectory>
   )
 }
-
-const membersOf = (owners: readonly ListOwner[]): FieldMember[] =>
-  owners.map((owner) => ({ userId: owner.id, name: owner.name, disabled: false }))
 
 /** Своё поле: значение или «очистить». Поля групп «только чтение» не предлагаются. */
 export function FieldForm(props: BulkFormProps) {
@@ -625,16 +624,7 @@ function TaskTemplateInputs({
  * которых поле пустое; оставили пустым — такие сделки останутся на месте и попадут в журнал ошибок,
  * остальные перенесутся.
  */
-export function MoveForm(props: BulkFormProps) {
-  const { t } = useTranslation('lists')
-  return (
-    <WithDirectory directory={props.sources.fields} loading={t('bulk.fieldsLoading')}>
-      {() => <MoveInputs {...props} />}
-    </WithDirectory>
-  )
-}
-
-function MoveInputs({ sources, ...form }: BulkFormProps) {
+export function MoveForm({ sources, ...form }: BulkFormProps) {
   const { t: tCard } = useTranslation('deal-card')
   const { pipelines } = sources
   const [pipelineId, setPipelineId] = useState('')

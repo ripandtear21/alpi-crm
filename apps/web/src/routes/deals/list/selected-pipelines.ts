@@ -4,7 +4,8 @@ import type { DealRow, ListsApi } from './lists-api.ts'
 // Воронки выбранных сделок (тикет crm-deals/35): массовый выигрыш спрашивает поля, обязательные в
 // каждой из них. Архивные — тоже: выиграть сделку в них можно. Выбор строками — по самим строкам, выбор
 // по фильтру — счётчиком списка по каждой воронке. Не узнали о воронке — она среди них: лишнее поле можно
-// не заполнять, а о нужном промолчать нельзя.
+// не заполнять, а о нужном промолчать нельзя. Экран не прочитал сами воронки — их читает `read`; не
+// удалось и ему — это отказ, и окно говорит о нём.
 
 export interface SelectedPipelines {
   /** Отличает один выбор от другого в кэше запросов. */
@@ -19,14 +20,21 @@ export function selectedPipelines({
   rows,
   selection,
 }: {
-  api: Pick<ListsApi, 'count'>
+  api: Pick<ListsApi, 'count' | 'pipelines'>
   projectId: string
-  /** Все воронки, которые видит роль. */
-  pipelines: readonly PipelineSummary[]
+  /** Все воронки, которые видит роль; экран их ещё не прочитал — undefined. */
+  pipelines: readonly PipelineSummary[] | undefined
   /** Загруженные строки списка. */
   rows: readonly Pick<DealRow, 'id' | 'pipelineId'>[]
   selection: { ids: string[] } | { filter: FilterGroup }
 }): SelectedPipelines {
+  if (pipelines === undefined) {
+    const read = async () => {
+      const all = await api.pipelines(projectId)
+      return selectedPipelines({ api, projectId, pipelines: all, rows, selection }).read()
+    }
+    return { key: `unread ${JSON.stringify(selection)}`, read }
+  }
   if ('ids' in selection) {
     const pipelineOf = new Map(rows.map((row) => [row.id, row.pipelineId]))
     const known = new Set(selection.ids.map((id) => pipelineOf.get(id)))

@@ -19,6 +19,7 @@ import {
   organizationExists,
   type PlacedValues,
   readBulkFill,
+  type ValuesOfDeal,
 } from './deals.ts'
 import { lockLabels } from './labels.ts'
 import { STAGE_FIELD_REQUIREMENTS } from './stage-requirements.ts'
@@ -157,44 +158,40 @@ async function emptyFields(
   }
 }
 
-/** Значения для placeDeal; `needsOf` — что нужно самой сделке. */
-function placedValues(
+/** Что из `values` записать сделке `row`: пустые у неё поля, и только нужные. */
+const emptyOf = async (
   ctx: DealContext,
-  values: BulkValues | undefined,
-  needsOf: (row: DealRow) => Promise<Needs>,
-): PlacedValues {
-  if (values === undefined) return {}
-  const { custom, fill } = values
-  return {
-    custom: async (row) => {
-      const needs = await needsOf(row)
-      return Object.fromEntries(
-        Object.entries(custom).filter(
-          ([code]) => needs.custom(code) && customValue(row.custom, code) === null,
-        ),
-      )
-    },
-    ...(fill ? { fill: async (row) => emptyFields(ctx, row, fill, await needsOf(row)) } : {}),
-  }
+  row: DealRow,
+  { custom, fill }: BulkValues,
+  needs: Needs,
+): Promise<PlacedValues> => ({
+  custom: Object.fromEntries(
+    Object.entries(custom).filter(
+      ([code]) => needs.custom(code) && customValue(row.custom, code) === null,
+    ),
+  ),
+  fill: fill && (await emptyFields(ctx, row, fill, needs)),
+})
+
+/** Чего не хватает сделке `row`, чтобы её выиграть: этого требует её воронка. */
+async function winNeeds(ctx: DealContext, row: DealRow): Promise<Needs> {
+  const target = { pipelineId: row.pipeline_id, won: true } as const
+  const missing = await STAGE_FIELD_REQUIREMENTS.missingFields(ctx, target, row.custom, row)
+  const system = new Set<string>(missing.system?.map((field) => field.code))
+  const custom = new Set(missing.fields.map((field) => field.code))
+  return { system: (code) => system.has(code), custom: (code) => custom.has(code) }
 }
 
 /** Значения переноса и смены этапа: этап у всех сделок один, поэтому всё, что пусто. */
-export const emptyValues = (ctx: DealContext, values: BulkValues | undefined): PlacedValues =>
-  placedValues(ctx, values, async () => ANY)
+export const emptyValues = (
+  ctx: DealContext,
+  values: BulkValues | undefined,
+): PlacedValues | ValuesOfDeal =>
+  values === undefined ? {} : (row) => emptyOf(ctx, row, values, ANY)
 
-/** Значения выигрыша одной сделки: только то, чего у неё нет, а выигрыш в её воронке требует. */
-export function winValues(ctx: DealContext, values: BulkValues | undefined): PlacedValues {
-  const read = async (row: DealRow): Promise<Needs> => {
-    const target = { pipelineId: row.pipeline_id, won: true } as const
-    const missing = await STAGE_FIELD_REQUIREMENTS.missingFields(ctx, target, row.custom, row)
-    const system = new Set<string>(missing.system?.map((field) => field.code))
-    const custom = new Set(missing.fields.map((field) => field.code))
-    return { system: (code) => system.has(code), custom: (code) => custom.has(code) }
-  }
-  // `fill` и `custom` спрашивают об одной и той же сделке: читаем один раз.
-  let needs: Promise<Needs> | undefined
-  return placedValues(ctx, values, (row) => {
-    needs ??= read(row)
-    return needs
-  })
-}
+/** Значения выигрыша: только то, чего у сделки нет, а выигрыш в её воронке требует. */
+export const winValues = (
+  ctx: DealContext,
+  values: BulkValues | undefined,
+): PlacedValues | ValuesOfDeal =>
+  values === undefined ? {} : async (row) => emptyOf(ctx, row, values, await winNeeds(ctx, row))
