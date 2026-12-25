@@ -123,7 +123,8 @@ export interface SelectionActions {
   selection: { ids: string[] } | { filter: FilterGroup }
   /**
    * Сколько записей выбрано — текст: у выбора по фильтру это счётчик списка, и он бывает нижней
-   * границей («10 000+») или ещё не известен («—»). Действие получает сам фильтр, не число.
+   * границей («10 000+»), ещё считается («Рахуємо…») или не известен («кількість невідома»).
+   * Действие получает сам фильтр, не число.
    */
   total: string
   clear: () => void
@@ -669,10 +670,10 @@ export function ListView<E extends FilterEntity>({
   const allLoadedSelected = loadedIds.length > 0 && loadedIds.every((id) => selected.has(id))
   // Счётчик не обновился — прежнее число не показывается: оно могло устареть (тикет crm-build/24).
   const known = count.isError ? undefined : count.data
-  /** Число текстом — одно на счётчик, выбор и массовое действие; ещё или уже нет — словами. */
+  /** Число текстом — одно на счётчик, выбор и массовое действие; ещё считается или не вышло — словами. */
   const total = known
     ? `${formatter.formatNumber(known.count)}${known.approximate ? '+' : ''}`
-    : t('countUnknown')
+    : t(count.isError ? 'countUnknown' : 'countPending')
   // «Все по фильтру» — весь выбор одним деревом: API массовых операций не принимает filter_id.
   const byFilter = bulkFilter(menu, saved.data ?? [])
   /** Снимает и «все по фильтру», и отмеченные до него строки: иначе повторный запуск пошёл бы по ним. */
