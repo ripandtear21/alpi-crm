@@ -20,8 +20,8 @@ const KYIV = 'Europe/Kyiv'
 const MADRID = 'Europe/Madrid'
 const NEW_YORK = 'America/New_York'
 const TOKYO = 'Asia/Tokyo'
-/** Прежнее имя пояса: Node его знает, а в образе PostgreSQL прежних имён нет. */
-const LOST = 'US/Eastern'
+/** Имена, убранные из базы поясов: Node их помнит. Какого нет и в PostgreSQL, решает его образ. */
+const REMOVED = ['US/Pacific-New', 'Canada/East-Saskatchewan']
 
 /**
  * Киев — пятница 4 грудня 00:30, Токио — 4 грудня 07:30, Мадрид — ещё 3 грудня 23:30, Нью-Йорк —
@@ -120,6 +120,8 @@ describe('день смотрящего', () => {
   let stage: string
   let typeId: string
   let key: KeyClient
+  /** Пояс, который знает Node и не знает база. */
+  let lost: string
   const deals = new Map<string, string>()
 
   async function json<T>(answer: Response | Promise<Response>, status = 200): Promise<T> {
@@ -224,6 +226,12 @@ describe('день смотрящего', () => {
     viewer = await h.signIn()
     plain = await h.signIn()
     project = (await h.createProject(admin, 'Пояси')).id
+    const { rows: unknown } = await sql<{ zone: string }>`
+      select z.zone from unnest(${REMOVED.filter(isTimeZone)}::text[]) z (zone)
+      where not exists (select from pg_timezone_names n where n.name = z.zone)
+    `.execute(h.owner)
+    if (!unknown[0]) throw new Error('нет пояса, который знает Node и не знает база')
+    lost = unknown[0].zone
     for (const user of [viewer, plain]) await h.addMember(project, user.id, 'admin')
     key = await createApiKey(h, admin, project, await createRole(h, project, fullPermissions()))
     typeId = (
@@ -644,7 +652,7 @@ describe('день смотрящего', () => {
           await zone(NEW_YORK)
           const own = read((await get(path)).next_cursor)
           expect(own.z, path).toBe(NEW_YORK)
-          for (const z of ['Europe/Atlantis', LOST, 'EST5EDT', "Europe/Kyiv'", 5, null]) {
+          for (const z of ['Europe/Atlantis', lost, 'EST5EDT', "Europe/Kyiv'", 5, null]) {
             const cursor = Buffer.from(JSON.stringify({ ...own, z })).toString('base64url')
             const res = await viewer.api('GET', `${path}&cursor=${cursor}`, { project })
             expect(res.status, `${path} ${z}`).toBe(400)
@@ -798,17 +806,11 @@ describe('день смотрящего', () => {
   })
 
   it('сохранённый пояс, которого база не знает, — пояс проекта: списки, канбан, счётчики, выгрузка, операция', async () => {
-    expect(isTimeZone(LOST)).toBe(true)
-    const known = sql`select from pg_timezone_names where name = ${LOST}`
-    expect((await known.execute(h.owner)).rows).toEqual([])
-
-    const lose = () =>
-      h.owner
-        .updateTable('user_preference')
-        .set({ time_zone: LOST })
-        .where('user_id', '=', viewer.id)
-        .execute()
-    await lose()
+    await h.owner
+      .updateTable('user_preference')
+      .set({ time_zone: lost })
+      .where('user_id', '=', viewer.id)
+      .execute()
     for (const path of PATHS()) expect(await get(path), path).toEqual(await get(path, plain))
     const { timeZone } = await json<{ timeZone: string | null }>(
       viewer.api('GET', '/me/preferences', { project }),
@@ -837,7 +839,7 @@ describe('день смотрящего', () => {
     )
     const job = h.owner.selectFrom('bulk_job').select('time_zone').where('id', '=', id)
     expect(await job.execute()).toEqual([{ time_zone: null }])
-    await sql`update bulk_job set time_zone = ${LOST} where id = ${id}`.execute(h.owner)
+    await sql`update bulk_job set time_zone = ${lost} where id = ${id}`.execute(h.owner)
     await at(() => ops.run(id))
     const details = await ops.details(viewer, id)
     expect([details.status, details.failed, details.processed]).toEqual(['done', 0, 4])
