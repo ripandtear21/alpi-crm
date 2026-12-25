@@ -518,7 +518,12 @@ describe('перенос в другую воронку', () => {
 
   it('у каждой сделки своё — названо, без ввода; закрытое для роли — числом', async () => {
     const { group } = await openMove({
-      rules: [rule('primaryContactId'), rule('participants'), rule('products'), rule('contactPhone')],
+      rules: [
+        rule('primaryContactId'),
+        rule('participants'),
+        rule('products'),
+        rule('contactPhone'),
+      ],
       custom: [custom],
       hiddenStages: [RETENTION_NEW, RETENTION_DEAL, null],
     })

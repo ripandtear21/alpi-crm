@@ -239,15 +239,22 @@ describe('требования этапа к меткам, участникам,
 
   type Missing = MissingSystemField | MissingRecordField
   const can = (code: RequirableSystemField): MissingSystemField => ({ code, fillable: true })
-  const own = (
-    { entity, code, nameUk }: OwnField,
-    fillable = true,
-  ): MissingRecordField => ({ entity, code, nameUk, nameRu: null, fillable })
+  const own = ({ entity, code, nameUk }: OwnField, fillable = true): MissingRecordField => ({
+    entity,
+    code,
+    nameUk,
+    nameRu: null,
+    fillable,
+  })
   const pathOf = (field: Missing) =>
     'entity' in field ? `${field.entity}Custom.${field.code}` : field.code
 
   /** Отказ этапа называет ровно эти поля, а закрытые от роли — числом. */
-  async function refused(answer: Response | Promise<Response>, missing: Missing[], hiddenCount = 0) {
+  async function refused(
+    answer: Response | Promise<Response>,
+    missing: Missing[],
+    hiddenCount = 0,
+  ) {
     const body = problemFields(await json(answer, 422), 422) as unknown as {
       code: string
       details: RequiredFieldsMissing
@@ -664,6 +671,7 @@ describe('требования этапа к меткам, участникам,
         stageId: at.stages[1],
       })
       expect(job.errors).toMatchObject([{ code: 'STAGE_REQUIREMENTS_MISSING' }])
+      expect(job.errors[0]?.message).toContain('скрытых полей: 5')
       for (const word of SECRETS()) expect(JSON.stringify(job)).not.toContain(word)
 
       const settings = await silent(await as(user)('GET', `/pipelines/${at.id}/required-fields`))
@@ -693,14 +701,16 @@ describe('требования этапа к меткам, участникам,
       const { at, id } = await secret(admin)
       const res = await toStage(id, at.stages[1], undefined, user)
       const text = await res.clone().text()
-      for (const word of ['Прихована', 'Особа', 'contactJobTitle', ofContact.code, ofContact.nameUk]) {
+      for (const word of [
+        'Прихована',
+        'Особа',
+        'contactJobTitle',
+        ofContact.code,
+        ofContact.nameUk,
+      ]) {
         expect(text).not.toContain(word)
       }
-      await refused(
-        res,
-        [can('participants'), can('organizationAddress'), own(ofOrganization)],
-        2,
-      )
+      await refused(res, [can('participants'), can('organizationAddress'), own(ofOrganization)], 2)
       const forced = await toStage(id, at.stages[1], { contactJobTitle: 'Ні' }, user)
       expect([403, 404]).toContain(forced.status)
     })
@@ -989,6 +999,33 @@ describe('требования этапа к меткам, участникам,
       const undone = await ops.undo(user, taken.id)
       expect(undone.counts.records).toEqual({ reverted: 1, skipped: 0 })
       expect(await read(queue)).toMatchObject({ owner_id: null, stage_id: from.stages[0] })
+    })
+
+    it('поставил ответственным другого, а «передачи сделок» больше нет: отмена сделку не трогает', async () => {
+      const user = await member(() => {})
+      const [from, at] = [await place(), await place('ownerId')]
+      const queue = await deal(from)
+      const job = await ops.bulk(user, 'deals.move', [queue], {
+        pipelineId: at.id,
+        stageId: at.stages[1],
+        fill: { ownerId: admin.id },
+      })
+      expect(job.errors).toEqual([])
+      const permissions = fullPermissions()
+      without(permissions.standalone, 'transfer_deals')
+      const { role_id } = await h.owner
+        .selectFrom('project_member')
+        .select('role_id')
+        .where('user_id', '=', user.id)
+        .executeTakeFirstOrThrow()
+      await h.owner
+        .updateTable('role')
+        .set({ permissions: JSON.stringify(permissions) })
+        .where('id', '=', role_id)
+        .execute()
+      const undone = await ops.undo(user, job.id)
+      expect(undone.counts.records).toEqual({ reverted: 0, skipped: 1 })
+      expect(await read(queue)).toMatchObject({ owner_id: admin.id, stage_id: at.stages[1] })
     })
 
     it('отказ до запуска: организация, метка и поле, которых нельзя', async () => {

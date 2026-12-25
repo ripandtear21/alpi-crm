@@ -80,7 +80,7 @@ describe('экран журнала', () => {
   it('обязательные системные поля воронки (тикет crm-fields/11) — названиями', async () => {
     const entry = (
       id: string,
-      requiredFields: ({ field: string } | { fieldId: string; stageId: null })[],
+      requiredFields: { field?: string; fieldId?: string; stageId: string | null }[],
     ) => ({
       id: `00000000-0000-4000-8000-0000000000${id}`,
       occurredAt: '2026-12-24T10:00:00.000Z',
