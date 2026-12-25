@@ -3,6 +3,7 @@ import { withProject } from '@alpi/db'
 import { sql } from 'kysely'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { type ApiHarness, type SignedInUser, startApiHarness } from '../testing/api-harness.ts'
+import { recordSql } from '../testing/sql-record.ts'
 import { lockContactKeys } from './contacts.ts'
 import { keysOfContacts } from './keys.ts'
 import { phoneRow } from './phones.ts'
@@ -110,6 +111,16 @@ describe('телефоны и email контактов одним чтением
       )
       expect(queries).toBe(2)
     })
+  })
+
+  it('сколько бы ни было контактов, у каждого из двух запросов один параметр (тикет crm-filters/44)', async () => {
+    const ids = [await createContact(), await createContact(), await createContact()]
+    const recorder = recordSql()
+    const commands = await recorder.during(() =>
+      withProject(h.appDb.withPlugin(recorder.plugin), project, (trx) => keysOfContacts(trx, ids)),
+    )
+    const reads = commands.filter((command) => /contact_(phone|email)/.test(command.sql))
+    expect(reads.map((command) => command.parameters)).toEqual([[ids], [ids]])
   })
 
   it('восстановление по id заглавными буквами берёт блокировку телефона раньше строки контакта', async () => {

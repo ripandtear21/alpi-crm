@@ -28,6 +28,7 @@ import {
   EXPORT_BATCH,
   type ExportLanguage,
   exportFilename,
+  phoneCell,
   readColumns,
   readLanguage,
   UTF8_BOM,
@@ -618,7 +619,7 @@ function contactCell(
     case 'name':
       return [item.firstName, item.lastName].filter(Boolean).join(' ')
     case 'phone':
-      return item.phone
+      return phoneCell(item.phone)
     case 'email':
       return item.email
     case 'organization':
