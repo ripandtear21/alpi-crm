@@ -712,7 +712,7 @@ describe('день смотрящего', () => {
         ).toEqual([])
         await zone(NEW_YORK)
         const own = await commands(path, viewer)
-        expect(own.length, path).toBeLessThanOrEqual(none.length)
+        expect(own.length, path).toBe(none.length - reads)
         expect(
           own.some((command) => PROJECT_ZONE.test(command.sql)),
           path,
