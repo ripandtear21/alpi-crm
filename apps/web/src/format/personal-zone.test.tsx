@@ -281,6 +281,22 @@ describe('личный пояс: другая вкладка и другое у�
     expect(api.reads).toEqual([X, X])
   })
 
+  it('пояс выбрали в другой вкладке, пока первый ответ в пути: он отброшен, списки перечитаны', async () => {
+    const api = fakePreferencesApi()
+    api.hold()
+    render(shell(newCache(), api))
+    await settle()
+    expect(listReads).toEqual([X])
+    api.saved.timeZone = 'Asia/Tokyo'
+    await otherTab(() => window.localStorage.setItem('alpi.time-zone.user-1', 'Asia/Tokyo'))
+    // Первый запрос прочитал настройки до смены; оба ответа приходят теперь.
+    api.release()
+    await waitFor(() => expect(moment()).toBe(IN_TOKYO))
+    await waitFor(() => expect(listReads).toEqual([X, X]))
+    expect(api.reads).toEqual([X, X])
+    expect(window.localStorage.getItem('alpi.time-zone.user-1')).toBe('Asia/Tokyo')
+  })
+
   it('страница вернулась из кэша браузера: событий вкладок не было, пояс сверяется', async () => {
     const api = fakePreferencesApi()
     render(shell(newCache(), api))

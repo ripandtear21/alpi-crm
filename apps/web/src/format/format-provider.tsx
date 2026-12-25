@@ -346,12 +346,15 @@ export function FormatProvider({
   useEffect(
     () =>
       watchRememberedZone(userId, (zone) => {
-        const known = queryClient.getQueryData<UserPreferences>(queryKey)
-        if (known && known.timeZone !== zone) {
-          void queryClient.invalidateQueries({ queryKey: ['preferences', userId] })
-        }
+        const shown = previous.current === undefined ? remembered : previous.current
+        if (shown === zone) return
+        // Первый ответ ещё в пути: и он, и списки могли прочитать прежний пояс. Ответ отбрасываем —
+        // сам запрос без данных не повторяется, — а новый сравним с показанным.
+        previous.current = shown
+        const filter = { queryKey: ['preferences', userId] }
+        void queryClient.cancelQueries(filter).then(() => queryClient.invalidateQueries(filter))
       }),
-    [userId, queryClient, queryKey],
+    [userId, queryClient, remembered],
   )
 
   const personal = preferences.timeZone === undefined ? remembered : preferences.timeZone
