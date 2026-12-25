@@ -173,8 +173,8 @@ const landedInOther = (alias: 'n' | 'notification') => sql<boolean>`(
 
 - Локально ничего не запускали: так сказано в поручении. Всё шло на GitHub, на ветке `bench/crm-build-41-small-gaps`; в main её не вливают.
 - Прогон [51812831272](https://github.com/ripandtear21/alpi-crm/actions/runs/51812831272), код `5064f053`: 42 поломки из 42 и пять частей тестов из шести зелёные. Формат и `load-resume.test.ts` были красными, исправлены.
-- Прогон [51814553399](https://github.com/ripandtear21/alpi-crm/actions/runs/51814553399), код `48dff130`: формат и типы зелёные, тесты и 55 поломок ещё идут.
-- Прогон [51815330153](https://github.com/ripandtear21/alpi-crm/actions/runs/51815330153), код `223b5d4f`: формат, типы, тесты `intake` и `load-resume`, поломки разбора денег. Ещё идёт.
+- Прогон [51814553399](https://github.com/ripandtear21/alpi-crm/actions/runs/51814553399), код `48dff130`: формат, типы, полный набор тестов и 55 поломок из 55 зелёные.
+- Прогон [51815330153](https://github.com/ripandtear21/alpi-crm/actions/runs/51815330153), код `223b5d4f`: формат, типы, тесты `intake` и `load-resume`, поломки разбора денег — зелёные. Остальное проверит CI запроса на слияние.
 
 ## Проверить себя
 

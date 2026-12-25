@@ -29,15 +29,23 @@ Source: решение управляющей сессии 2026-12-25 после
 
 - [ ] Тест на поддельном Pipedrive: валюту добавили — сверка дописала сделку, лид, контакт и организацию, проблема закрыта; повтор ничего не меняет, запросов к Pipedrive столько же, другой проект не затронут.
   - evidence: test-run pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51812831272, поломки 1–4 success, исходные тесты зелёные: apps/api/src/pipedrive-sync/late-fields.test.ts · linux - · 5064f053f5e3ae68bad8a44eb2b4bc064e26887c
+  - evidence: test-run pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51814553399, тесты 1–6 и поломки 1–4 success: apps/api/src/pipedrive-sync/late-fields.test.ts · linux - · 48dff13016bc2c7247a5bb5bf34fa2284f97e1b1
 - [ ] Тест: правка и очистка человеком остаются, старая версия новую не побеждает; список валют прежний — ждущие записи не просматриваются.
   - evidence: test-run pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51812831272, поломки 1–4 success, исходные тесты зелёные: apps/api/src/pipedrive-sync/late-fields.test.ts · linux - · 5064f053f5e3ae68bad8a44eb2b4bc064e26887c
+  - evidence: test-run pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51814553399, тесты 1–6 и поломки 1–4 success: apps/api/src/pipedrive-sync/late-fields.test.ts · linux - · 48dff13016bc2c7247a5bb5bf34fa2284f97e1b1
 - [ ] Тест: сделка и контакт, слитые в CRM, не дописываются, значение и проблема остаются; слияние отменили — дописываются. Сбой в одном проекте остальных не держит.
+  - evidence: test-run pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51814553399, тесты 1–6 и поломки 1–4 success: apps/api/src/pipedrive-sync/late-fields.test.ts · linux - · 48dff13016bc2c7247a5bb5bf34fa2284f97e1b1
 - [ ] Тест: знак валюты списка узнаётся, прежние знаки и коды работают, знак двух валют списка и знак, неоднозначный в обиходе, — отказ с причиной в журнале.
+  - evidence: test-run pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51815330153, тесты intake и поломки 1–2 success: apps/api/src/intake/deal-fields.test.ts, deal-targets.test.ts · linux - · 223b5d4f392ab5363e837f4a22abfb1973ec67f4
 - [ ] Тест: международный номер с точками — без апострофа только в колонках телефонов; даты, числа и формулы — с апострофом.
   - evidence: test-run pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51812831272, поломки 1–4 success, исходные тесты зелёные: apps/api/src/export/csv.test.ts · linux - · 5064f053f5e3ae68bad8a44eb2b4bc064e26887c
+  - evidence: test-run pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51814553399, тесты 1–6 и поломки 1–4 success: apps/api/src/export/csv.test.ts · linux - · 48dff13016bc2c7247a5bb5bf34fa2284f97e1b1
 - [ ] Тест: каждому ответственному одно уведомление со ссылкой на его сделку; отключённому и тому, кто своей не видит, — ничего; повтор заявки второго не даёт; число запросов одинаково.
   - evidence: test-run pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51812831272, поломки 1–4 success, исходные тесты зелёные: apps/api/src/intake/repeat-registration.test.ts · linux - · 5064f053f5e3ae68bad8a44eb2b4bc064e26887c
+  - evidence: test-run pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51814553399, тесты 1–6 и поломки 1–4 success: apps/api/src/intake/repeat-registration.test.ts · linux - · 48dff13016bc2c7247a5bb5bf34fa2284f97e1b1
 - [ ] Каждое правило проверено намеренной поломкой, исходные тесты перед ней зелёные.
+  - evidence: test-run pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51814553399, тесты 1–6 и поломки 1–4 success: 55 из 55, исходные тесты зелёные · linux - · 48dff13016bc2c7247a5bb5bf34fa2284f97e1b1
+  - evidence: test-run pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51815330153, поломки 1–2 success: разбор денег после последних правок · linux - · 223b5d4f392ab5363e837f4a22abfb1973ec67f4
 - [ ] `pnpm verify` зелёный (CI).
 
 ## Результат
@@ -83,8 +91,8 @@ Source: решение управляющей сессии 2026-12-25 после
 Локально ничего не запускали: тесты, типы, формат и намеренные поломки идут на GitHub, ветка `bench/crm-build-41-small-gaps`, в main она не вливается.
 
 - Прогон [51812831272](https://github.com/ripandtear21/alpi-crm/actions/runs/51812831272), код `5064f053`: поломки 42 из 42 и тесты, части 1, 3–6, зелёные. Красные — формат (перенос одной цепочки вызовов) и часть 2: `load-resume.test.ts` сравнивал время базы в состоянии сверки. Исправлено.
-- Прогон [51814553399](https://github.com/ripandtear21/alpi-crm/actions/runs/51814553399), код `48dff130`, после замечаний четырёх проверяющих: формат и типы зелёные, тесты и поломки (55) ещё идут.
-- Последние правки — «.50», WST и неизвестный проект в сравнении баз — проверяет прогон [51815330153](https://github.com/ripandtear21/alpi-crm/actions/runs/51815330153), код `223b5d4f`: формат, типы, тесты `intake` и `load-resume`, поломки разбора денег. Он ещё идёт; остальное проверит CI запроса на слияние.
+- Прогон [51814553399](https://github.com/ripandtear21/alpi-crm/actions/runs/51814553399), код `48dff130`, после замечаний четырёх проверяющих: зелёный целиком: формат, типы, полный набор тестов (части 1–6), поломки 55 из 55.
+- Последние правки — «.50», WST и неизвестный проект в сравнении баз — проверил прогон [51815330153](https://github.com/ripandtear21/alpi-crm/actions/runs/51815330153), код `223b5d4f`: формат, типы, тесты `intake` и `load-resume`, поломки разбора денег. Зелёный целиком; остальное проверит CI запроса на слияние.
 
 **Границы**
 
