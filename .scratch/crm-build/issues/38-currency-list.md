@@ -31,16 +31,20 @@ Source: пункт 34 списка, который владелец одобри
 
 - [ ] Одна миграция вперёд и назад. Откат отказывает, если в данных есть валюта вне трёх.
   - evidence: test-run pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51784408227, тесты 1–6 success: packages/db/src/project-currencies.test.ts · linux - · e4c10d02b43c2ed7b98a2c01375b909bbd7c4abc
+  - evidence: test-run pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51786206841, тесты 1–6 и 72 поломки из 72 success · linux - · 1019c2c84c14371dca8ddffbd50a0e4b66511343
 - [ ] Замер миграции на 220 тыс. сделок, загруженных кодом 6de299d2: сколько ждёт таблица сделок. Дольше минуты — сообщить до слияния.
   - evidence: test-run pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51783687050, «обновление, полный объём» success: запись сделки ждала не дольше 421 мс, чтение — 8 мс · linux - · 025584dfff289338e28d65a1a3554dfe710f0dfa
 - [ ] Отпечатки до и после обновления той же базы равны: суммы и валюты сделок, отборы, итоги, файл выгрузки, ответы API.
   - evidence: test-run pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51783687050, «обновление, полный объём» success: отпечаток, 909 ответов API, 70 запросов по валютам, итогам и выгрузке · linux - · 025584dfff289338e28d65a1a3554dfe710f0dfa
 - [ ] Тест: архивная валюта в старой сделке, отборе, копии, слиянии, отмене; в новой сделке — отказ; валюта другого проекта — отказ.
   - evidence: test-run pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51784408227, тесты 1–6 success: apps/api/src/currencies/currencies.test.ts · linux - · e4c10d02b43c2ed7b98a2c01375b909bbd7c4abc
+  - evidence: test-run pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51786206841, тесты 1–6 и 72 поломки из 72 success · linux - · 1019c2c84c14371dca8ddffbd50a0e4b66511343
 - [ ] Тест: переезд сделки между проектами, где в другом проекте этой валюты нет или она в архиве: сумма и валюта не меняются.
   - evidence: test-run pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51784408227, тесты 1–6 success: apps/api/src/pipedrive-sync/deals.test.ts, describe «валюты проекта» · linux - · e4c10d02b43c2ed7b98a2c01375b909bbd7c4abc
+  - evidence: test-run pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51786206841, тесты 1–6 и 72 поломки из 72 success · linux - · 1019c2c84c14371dca8ddffbd50a0e4b66511343
 - [ ] Тест: права на экран и API, ключ API, проект-зеркало.
   - evidence: test-run pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51784408227, тесты 1–6 success: currencies.test.ts, currencies-page.test.tsx · linux - · e4c10d02b43c2ed7b98a2c01375b909bbd7c4abc
+  - evidence: test-run pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51786206841, тесты 1–6 и 72 поломки из 72 success · linux - · 1019c2c84c14371dca8ddffbd50a0e4b66511343
 - [ ] Списки и канбан не медленнее прежнего больше чем на 20 %, замер в одном прогоне.
   - evidence: test-run pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51783687050, «обновление, полный объём» success: сумма медиан 24 адресов 3923 → 3897 мс · linux - · 025584dfff289338e28d65a1a3554dfe710f0dfa
 - [ ] Снимки экрана настроек: 390 и 1440 px, обе темы, uk и ru.
@@ -70,6 +74,8 @@ Source: пункт 34 списка, который владелец одобри
 - Названия валют и число знаков не хранятся: их даёт `Intl` по коду.
 - Раздел настроек виден праву «доступ к настройкам проекта».
 - Пока список валют не загрузился, окно валюту не угадывает: новая сделка уходит без неё (валюту по умолчанию ставит сервер), массовая сумма ждёт списка.
+
+**Проверка** — прогон GitHub [51786206841](https://github.com/ripandtear21/alpi-crm/actions/runs/51786206841), код `1019c2c8`: зелёный целиком — формат, lint, типы, все тесты, 72 намеренные поломки из 72. После него менялись только документы. Локально ничего не запускали.
 
 **Замер** — прогон GitHub [51783687050](https://github.com/ripandtear21/alpi-crm/actions/runs/51783687050), код `025584df`; после него в миграции менялся только комментарий
 

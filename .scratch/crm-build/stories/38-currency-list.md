@@ -201,7 +201,7 @@ Code: `apps/api/src/pipedrive-sync/leads.ts:478-481` · key lines: 479
 
 ## 11. Как проверено
 
-- Локально ничего не запускали: так сказано в поручении. Формат, типы, tests и намеренные поломки — на GitHub, ветки `bench/crm-build-38*`; в main их не вливают.
+- Локально ничего не запускали: так сказано в поручении. Формат, типы, tests и намеренные поломки — на GitHub, ветки `bench/crm-build-38*`; в main их не вливают. Последний прогон — [51786206841](https://github.com/ripandtear21/alpi-crm/actions/runs/51786206841), код `1019c2c8`: зелёный целиком, 72 поломки из 72.
 - `packages/db/src/project-currencies.test.ts` — миграция вперёд и назад, отметки использования, отказ отката.
 - `apps/api/src/currencies/currencies.test.ts` — права, архив, удаление, порядок, сделка, свои поля, отборы, заявки, копия, слияние, отмена, ключ API, две одновременные транзакции.
 - `apps/api/src/pipedrive-sync/deals.test.ts` и `leads.test.ts` — переезд, архивная валюта, лид без валюты.
