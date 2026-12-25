@@ -1,6 +1,7 @@
 import {
   can,
   hasPhoneOrEmail,
+  MAX_JOB_TITLE_LENGTH,
   NAMELESS,
   normalizeEmail,
   type PipelineSummary,
@@ -9,7 +10,7 @@ import {
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { type FormEvent, type ReactNode, useEffect, useId, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { KeyList, type Row } from '../../components/contact-form/contact-form.tsx'
+import { contactName, KeyList, type Row } from '../../components/contact-form/contact-form.tsx'
 import {
   checkDraft,
   type FieldDraft,
@@ -46,16 +47,19 @@ import {
 } from '../../components/deal-products/new-deal-products.tsx'
 import { type OwnersQuery, useAssignees } from '../../components/filter-menu/filter-owners.ts'
 import { useContactsApi } from '../../components/organization-form/contacts-api-context.tsx'
-import { contactHint } from '../../components/phone-field/contact-hint.tsx'
 import { PhoneField } from '../../components/phone-field/phone-field.tsx'
 import { projectQueryKey } from '../../components/project-switcher/current-project.tsx'
+import {
+  ValueListSelect,
+  valueListQueryKey,
+} from '../../components/value-lists/value-lists-api.tsx'
 import { useHeld } from '../../held-data.ts'
 import { useOfflineText } from '../../offline.ts'
 import { Button } from '../../ui/button.tsx'
 import { Combobox, type ComboboxOption } from '../../ui/combobox.tsx'
 import { Dialog } from '../../ui/dialog.tsx'
 import { Field, Input, Select } from '../../ui/field.tsx'
-import { useSearchReady } from '../../use-settled.ts'
+import { useContactSearch } from './contact-search.ts'
 import { DealAlreadyCreated, DealAlreadyCreatedError, useDealAttempt } from './create-attempt.tsx'
 import {
   type ContactOption,
@@ -71,6 +75,7 @@ import {
 import { LossFields, useLossForm } from './lost-dialog.tsx'
 import { useLostReasonRequired } from './lost-reason-required.ts'
 import { MomentInput, useMomentField } from './moment-field.tsx'
+import { NewDealParticipants, type NewParticipant } from './new-deal-participants.tsx'
 import { OpenDealsHint } from './open-deals-hint.tsx'
 import { type DealWarnings, useOwnerWarning } from './owner-warning.ts'
 import './new-deal-dialog.css'
@@ -100,10 +105,8 @@ import './new-deal-dialog.css'
 // «Показати всі поля» (тикет crm-deals/31) — остальное: ещё телефоны и email нового контакта, товары
 // (с тем же правом менять сделки), необязательные свои поля. Свёрнутое не пропадает и уходит вместе
 // со сделкой; ошибка в нём раскрывает блок. После отказа фокус — на первом поле с ошибкой.
-
-function contactName(contact: { firstName: string; lastName: string | null }): string {
-  return [contact.firstName, contact.lastName].filter(Boolean).join(' ')
-}
+// Там же (тикет crm-deals/34) — язык, должность и день рождения нового контакта, как в его форме, и
+// участники сделки (new-deal-participants.tsx) с тем же правом менять сделки, что в карточке.
 
 const NEW_ORGANIZATION = 'new-organization'
 
@@ -118,7 +121,12 @@ function LabelRow({ label, action }: { label: ReactNode; action: ReactNode }) {
 }
 
 /** Поля окна, у которых показывается отказ API; без поля — общим сообщением внизу формы. */
-type ErrorField = 'organization' | 'labels' | 'expectedCloseDate'
+type ErrorField = 'organization' | 'labels' | 'expectedCloseDate' | ContactField
+
+/** Поля нового контакта под «Показати всі поля»: ошибка в них раскрывает блок. */
+const CONTACT_FIELDS = ['jobTitle', 'birthday', 'language'] as const
+type ContactField = (typeof CONTACT_FIELDS)[number]
+const contactField = (name: string | undefined) => CONTACT_FIELDS.find((field) => field === name)
 
 type NewDealStatus = 'open' | 'won' | 'lost'
 
@@ -178,6 +186,9 @@ export function NewDealDialog({
   onCreated: (deal: { id: string; title: string }) => void
 }) {
   const { t } = useTranslation('deals')
+  // Поля и отказы — теми же словами, что в форме контакта и в карточке сделки.
+  const { t: tContact } = useTranslation('contact-card')
+  const { t: tCard } = useTranslation('deal-card')
   const offlineText = useOfflineText()
   const queryClient = useQueryClient()
   const formId = useId()
@@ -196,12 +207,20 @@ export function NewDealDialog({
   const [emails, setEmails] = useState<Row[]>([{ key: 0, value: '' }])
   const [phoneErrors, setPhoneErrors] = useState<Record<number, string>>({})
   const [emailErrors, setEmailErrors] = useState<Record<number, string>>({})
+  const [jobTitle, setJobTitle] = useState('')
+  const [birthday, setBirthday] = useState('')
+  const [language, setLanguage] = useState('')
   const [expanded, setExpanded] = useState(false)
   const [lines, setLines] = useState<NewProductLine[]>([])
   const [lineErrors, setLineErrors] = useState<Record<number, LineError>>({})
   const [productSearch, setProductSearch] = useState('')
   const [productNotChosen, setProductNotChosen] = useState(false)
   const lineErrorOf = useNewLineErrors()
+  const [people, setPeople] = useState<NewParticipant[]>([])
+  // По id контакта.
+  const [peopleErrors, setPeopleErrors] = useState<Record<string, string>>({})
+  const [personSearch, setPersonSearch] = useState('')
+  const [personNotChosen, setPersonNotChosen] = useState(false)
   const contactsApi = useContactsApi()
   const [pipelineId, setPipelineId] = useState(initialPipelineId)
   const pipeline = pipelines.find((p) => p.id === pipelineId) ?? pipelines[0]
@@ -307,7 +326,7 @@ export function NewDealDialog({
   // Недописанное значение — введённое: проверка на него укажет.
   const createsContact =
     isNewContact &&
-    ([firstName, lastName].some((value) => value.trim() !== '') ||
+    ([firstName, lastName, jobTitle, birthday, language].some((value) => value.trim() !== '') ||
       filled([...phones, ...emails]).length > 0 ||
       [...contactRequired, ...contactOptional].some((field) => {
         const draft = contactEdited[field.code]
@@ -317,13 +336,13 @@ export function NewDealDialog({
       }))
   const [contactProblems, setContactProblems] = useState<Record<string, RequiredFieldProblem>>({})
 
-  const text = search.trim()
-  const searchReady = useSearchReady(text)
-  const suggestions = useQuery({
-    queryKey: projectQueryKey(projectId, 'deals', 'contact-search', text),
-    queryFn: () => api.searchContacts(projectId, text),
-    enabled: searchReady && !isNewContact && chosen === null && text.length >= 2,
-    retry: false,
+  /** Существующий основной контакт сделки. */
+  const primaryId = !isNewContact && chosen ? chosen.id : null
+  const contacts = useContactSearch({
+    api,
+    projectId,
+    search,
+    enabled: !isNewContact && chosen === null,
   })
 
   // Организация выбранного контакта: название — отдельным запросом.
@@ -420,10 +439,12 @@ export function NewDealDialog({
       case 'DEAL_LABEL_LIMIT_REACHED':
       case 'LABEL_NOT_FOUND':
         return { text: t(`errors.${failure.code}`, LABEL_LIMITS), field: 'labels' }
+      case 'CONTACT_LANGUAGE_ARCHIVED':
+        return { text: tContact('errors.CONTACT_LANGUAGE_ARCHIVED'), field: 'language' }
       case 'INVALID_DEAL':
       case 'INVALID_CONTACT': {
         const path = typeof failure.details.path === 'string' ? failure.details.path : ''
-        const field = failure.code === 'INVALID_DEAL' ? fieldOfPath(path) : undefined
+        const field = failure.code === 'INVALID_DEAL' ? fieldOfPath(path) : contactField(path)
         // `labelIds.N` — ошибка одной метки: в тексте поле «мітки» целиком.
         const key = field === 'labels' ? 'labelIds' : path
         return {
@@ -439,10 +460,14 @@ export function NewDealDialog({
   /** Отказ окна: сообщение и место ошибки на виду. */
   function refuse(next: FormError | null) {
     setError(next)
+    if (contactField(next?.field)) setExpanded(true)
     setRefusals((count) => count + 1)
   }
 
-  /** Отказ API, место которого — строка списка: телефон, email или товар. Не он — false. */
+  const participantError = (code: string) =>
+    tCard(`errors.${code}`, { defaultValue: tCard('errors.unknown') })
+
+  /** Отказ API, место которого — строка списка: телефон, email, товар или участник. Не он — false. */
   function refuseRow(failure: unknown): boolean {
     if (!(failure instanceof DealsApiError)) return false
     const { code, details } = failure
@@ -456,6 +481,11 @@ export function NewDealDialog({
       const index = sent ? rows.indexOf(sent) : 0
       setErrors({ [index]: text })
       if (code === 'INVALID_EMAIL' || index > 0) setExpanded(true)
+    } else if (list === 'participants') {
+      const person = people[Number(sentIndex)]
+      if (!person) return false
+      setPeopleErrors({ [person.contactId]: participantError(code) })
+      setExpanded(true)
     } else {
       const line = list === 'products' ? lines[Number(sentIndex)] : undefined
       if (!line) return false
@@ -476,7 +506,7 @@ export function NewDealDialog({
       return
     }
     // Имя набрали, а контакт из списка не выбрали: молча создать сделку без него нельзя.
-    if (!isNewContact && chosen === null && text !== '') {
+    if (!isNewContact && chosen === null && search.trim() !== '') {
       refuse({ text: t('newDeal.contactNotChosen') })
       return
     }
@@ -500,6 +530,11 @@ export function NewDealDialog({
     if (badEmail || Object.keys(badPhones).length > 0) {
       if (badEmail || Object.keys(badPhones).some((index) => index !== '0')) setExpanded(true)
       refuse(null)
+      return
+    }
+    const badBirthday = createsContact ? dateProblem('date', birthday) : null
+    if (badBirthday !== null) {
+      refuse({ text: badBirthday, field: 'birthday' })
       return
     }
     if (savedTitle === '') {
@@ -548,12 +583,21 @@ export function NewDealDialog({
     const notChosen = canEditDeals && productSearch.trim() !== ''
     setProductNotChosen(notChosen)
     const badLine = notChosen || Object.keys(badLines).length > 0
-    if (!extra.ok || !contactExtra.ok || badLine) setExpanded(true)
+    // То же с участниками. Основной контакт могли выбрать после них: дважды в сделке его нет.
+    const newPeople = canEditDeals ? people : []
+    const twice = newPeople.some((person) => person.contactId === primaryId)
+    setPeopleErrors(
+      twice && primaryId !== null ? { [primaryId]: participantError('CONTACT_IS_PRIMARY') } : {},
+    )
+    const personLeft = canEditDeals && personSearch.trim() !== ''
+    setPersonNotChosen(personLeft)
+    const badMore = !extra.ok || !contactExtra.ok || badLine || twice || personLeft
+    if (badMore) setExpanded(true)
     if (!collected.ok || !contactCollected.ok) {
       refuse({ text: t('newDeal.requiredFields') })
       return
     }
-    if (!extra.ok || !contactExtra.ok || badLine) {
+    if (badMore) {
       refuse({ text: t('newDeal.checkFields') })
       return
     }
@@ -579,14 +623,25 @@ export function NewDealDialog({
               lastName: lastName.trim() || null,
               phones: filled(phones).map((row) => row.value.trim()),
               ...(contactEmails.length > 0 ? { emails: contactEmails } : {}),
+              ...(jobTitle.trim() === '' ? {} : { jobTitle: jobTitle.trim() }),
+              ...(birthday === '' ? {} : { birthday }),
+              ...(language === '' ? {} : { language }),
               ...(Object.keys(contactCustom).length > 0 ? { custom: contactCustom } : {}),
             },
           }
-        : !isNewContact && chosen
-          ? { contactId: chosen.id }
+        : primaryId !== null
+          ? { contactId: primaryId }
           : {}),
       ...(Object.keys(custom).length > 0 ? { custom } : {}),
       ...(newLines.length > 0 ? { products: newLines } : {}),
+      ...(newPeople.length > 0
+        ? {
+            participants: newPeople.map(({ contactId, role }) => ({
+              contactId,
+              ...(role.trim() === '' ? {} : { role: role.trim() }),
+            })),
+          }
+        : {}),
       ...(organization ? { organizationId: organization.id } : {}),
       ...(expectedCloseDate !== '' ? { expectedCloseDate } : {}),
       ...(chosenLabelIds.length > 0 ? { labelIds: chosenLabelIds } : {}),
@@ -613,12 +668,23 @@ export function NewDealDialog({
       if (failure instanceof DealsApiError && failure.code === 'LABEL_NOT_FOUND') {
         void queryClient.invalidateQueries({ queryKey: dealLabelsQueryKey(projectId) })
       }
+      // То же с языком: его убрали в архив или удалили.
+      if (next.field === 'language') {
+        setLanguage('')
+        void queryClient.invalidateQueries({
+          queryKey: valueListQueryKey(projectId, 'contactLanguages'),
+        })
+      }
     } finally {
       setSending(false)
     }
   }
 
   const fieldError = (field: ErrorField) => (error?.field === field ? error.text : undefined)
+  /** Поле правят — его ошибка уходит. */
+  const clearError = (field: ErrorField) => {
+    if (error?.field === field) setError(null)
+  }
 
   const hasMore = isNewContact || canEditDeals || optional.length > 0
 
@@ -703,18 +769,13 @@ export function NewDealDialog({
             setSearch(value)
             setChosen(null)
           }}
-          options={(suggestions.data ?? []).map((c) => ({
-            id: c.id,
-            label: contactName(c),
-            hint: contactHint(c, text),
-          }))}
+          options={contacts.found.map(contacts.option)}
           onSelect={(option) => {
-            const contact = suggestions.data?.find((c) => c.id === option.id) ?? null
-            setChosen(contact)
+            setChosen(contacts.found.find((contact) => contact.id === option.id) ?? null)
             setSearch(option.label)
           }}
           placeholder={t('newDeal.contactPlaceholder')}
-          {...(suggestions.isSuccess ? { emptyText: t('newDeal.noContacts') } : {})}
+          {...(contacts.answered ? { emptyText: t('newDeal.noContacts') } : {})}
         />
       </div>
     )
@@ -745,11 +806,11 @@ export function NewDealDialog({
         onSubmit={(e) => void submit(e)}
       >
         {contactBlock}
-        {!isNewContact && chosen && pipeline && (
+        {primaryId !== null && pipeline && (
           <OpenDealsHint
             api={api}
             projectId={projectId}
-            contactId={chosen.id}
+            contactId={primaryId}
             pipelineId={pipeline.id}
           />
         )}
@@ -765,7 +826,7 @@ export function NewDealDialog({
                 size="sm"
                 onClick={() => {
                   setPickedOrganization(null)
-                  if (error?.field === 'organization') setError(null)
+                  clearError('organization')
                 }}
               >
                 {t('newDeal.clearOrganization')}
@@ -875,7 +936,7 @@ export function NewDealDialog({
             value={expectedCloseDate}
             onValue={(value) => {
               setExpectedCloseDate(value)
-              if (error?.field === 'expectedCloseDate') setError(null)
+              clearError('expectedCloseDate')
             }}
           />
         </Field>
@@ -933,6 +994,41 @@ export function NewDealDialog({
               }}
               newRow={newRow}
             />
+            <Field label={tContact('form.language')} error={fieldError('language')}>
+              <ValueListSelect
+                projectId={projectId}
+                list="contactLanguages"
+                current={null}
+                emptyLabel={tContact('form.noLanguage')}
+                value={language}
+                onChange={(e) => {
+                  setLanguage(e.target.value)
+                  clearError('language')
+                }}
+              />
+            </Field>
+            <div className="record-form__pair">
+              <Field label={tContact('form.jobTitle')} error={fieldError('jobTitle')}>
+                <Input
+                  value={jobTitle}
+                  onChange={(e) => {
+                    setJobTitle(e.target.value)
+                    clearError('jobTitle')
+                  }}
+                  maxLength={MAX_JOB_TITLE_LENGTH}
+                />
+              </Field>
+              <Field label={tContact('form.birthday')} error={fieldError('birthday')}>
+                <DateInput
+                  type="date"
+                  value={birthday}
+                  onValue={(value) => {
+                    setBirthday(value)
+                    clearError('birthday')
+                  }}
+                />
+              </Field>
+            </div>
             <RequiredFieldInputs
               optional
               fields={contactOptional}
@@ -976,6 +1072,28 @@ export function NewDealDialog({
                     : null
               }
               onApplyTotal={(total) => setAmount(String(total))}
+            />
+          </fieldset>
+        )}
+        {expanded && canEditDeals && (
+          <fieldset className="kanban-form__required">
+            <legend>{tCard('participants.title')}</legend>
+            <NewDealParticipants
+              api={api}
+              projectId={projectId}
+              people={people}
+              onPeople={(next) => {
+                setPeople(next)
+                setPeopleErrors({})
+              }}
+              errors={peopleErrors}
+              primaryContactId={primaryId}
+              search={personSearch}
+              onSearch={(next) => {
+                setPersonSearch(next)
+                setPersonNotChosen(false)
+              }}
+              searchError={personNotChosen}
             />
           </fieldset>
         )}
