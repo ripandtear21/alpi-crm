@@ -624,7 +624,8 @@ describe('экран источников: настройка (тикет crm-in
     }
     const sum = add(1, 'budget', 'Сума')
     const currency = within(sum).getByRole('combobox', { name: 'Валюта' }) as HTMLSelectElement
-    expect(currency.value).toBe('EUR')
+    // Валюта по умолчанию приходит со списком валют проекта.
+    await waitFor(() => expect(currency.value).toBe('EUR'))
     expect(sum.textContent).toContain('Якщо в угоді вже є сума або товари, вона не зміниться.')
     pick(currency, 'UAH')
     const day = add(2, 'start', 'Очікувана дата закриття')
@@ -666,6 +667,7 @@ describe('экран источников: настройка (тикет crm-in
     expect(boxes.map((box) => (box as HTMLSelectElement).value)).toEqual(['amount', 'labelIds'])
     const currency = within(dialog).getByRole('combobox', { name: 'Валюта' }) as HTMLSelectElement
     expect(currency.value).toBe('USD')
+    await within(currency).findByRole('option', { name: 'EUR' })
     pick(currency, 'EUR')
     save(dialog)
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
