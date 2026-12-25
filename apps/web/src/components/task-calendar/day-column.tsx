@@ -358,9 +358,8 @@ export function DayHours({
           </div>
         )}
         <ul className="day-column__timed" aria-label={t('day.timed')}>
-          {timed.map((task) => {
-            const content = <TimedSubject task={task} format={format} />
-            return actions ? (
+          {timed.map((task) =>
+            actions ? (
               <DraggableTask
                 key={task.id}
                 task={task}
@@ -369,7 +368,7 @@ export function DayHours({
                 style={styleOf(task)}
                 current={task.id === highlightId}
               >
-                {content}
+                <TimedSubject task={task} format={format} />
               </DraggableTask>
             ) : (
               <li
@@ -379,10 +378,10 @@ export function DayHours({
                 title={task.subject}
                 aria-current={task.id === highlightId ? 'true' : undefined}
               >
-                {content}
+                <TimedSubject task={task} format={format} />
               </li>
-            )
-          })}
+            ),
+          )}
         </ul>
       </div>
     </div>

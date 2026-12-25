@@ -9,7 +9,7 @@ Kind: pr · Epic: crm-build · Ticket: 35 · PR: - · Language: ru
 
 ## 2. Пояс проекта и пояс смотрящего
 
-Code: `apps/web/src/format/zones.ts:24-29` · key lines: 27, 28
+Code: `apps/web/src/format/zones.ts:32-37` · key lines: 35, 36
 ```ts
 export function zonesOf(project: string | undefined, personal: string | null | undefined): Zones {
   const base = project ?? browserZone()
@@ -27,7 +27,7 @@ export function zonesOf(project: string | undefined, personal: string | null | u
 
 ## 3. Задача: часы проекта ↔ часы смотрящего
 
-Code: `apps/web/src/format/zones.ts:42-60` · key lines: 43, 45, 52
+Code: `apps/web/src/format/zones.ts:50-68` · key lines: 51, 53, 60
 ```ts
 function moveTimes<T extends TaskTimes>(task: T, from: string, to: string): T {
   if (from === to || task.startDate === null || task.startTime === null) return task
@@ -63,7 +63,7 @@ Code: `apps/web/src/components/task-form/task-draft.ts:187-203` · key lines: 19
 export function requestOf(draft: TaskDraft, stored: Task | undefined, zones: Zones): TaskInput {
   const typed = toInput(draft)
   const sent = toProject(typed, zones)
-  if (!stored || !ownClock(zones)) return sent
+  if (!stored) return sent
   const seen = toViewer(stored, zones)
   const sameStart = typed.startDate === seen.startDate && typed.startTime === seen.startTime
   // Без времени конца его момент задаёт время начала.
@@ -85,7 +85,59 @@ export function requestOf(draft: TaskDraft, stored: Task | undefined, zones: Zon
 - Требование: [Что сделать, п. 3](../issues/35-personal-time-zone-screen.md#что-сделать)
 - Риски и пробелы test-ов: первый повторный час ввести нельзя, он читается как второй. Предупреждения в форме нет — ограничение в «Результате».
 
-## 5. Срок задачи в «Фокусе»
+## 5. Дата, которую ещё печатают
+
+Code: `apps/web/src/format/zones.ts:94-98` · key lines: 96, 97
+```ts
+export function typedInstant(value: string, zone: string): Date | null {
+  const [date = '', time = ''] = value.split('T')
+  if (!isCalendarDay(date)) return null
+  return instantOf({ date, time: CLOCK.test(time) ? time : '00:00' }, zone)
+}
+```
+
+- Что делает: превращает введённое в момент, только если такой день есть. Иначе — null, и подпись считается по сегодняшнему дню.
+- Почему здесь: рядом с переводами. Все подписи, которые считаются при отрисовке из поля, берут момент отсюда.
+- Без него: первая же стёртая цифра даты роняла форму задачи у человека с личным поясом, и введённое пропадало. Так и было до проверки этого PR.
+- Требование: [Что сделать, п. 3](../issues/35-personal-time-zone-screen.md#что-сделать)
+- Риски и пробелы test-ов: пять видов негодного ввода проверены в форме, набор по клавишам — в сквозном сценарии, только в Chromium.
+
+## 6. Перенос в полосе «Весь день»
+
+Code: `apps/web/src/components/task-calendar/task-move.ts:82-104` · key lines: 86, 96, 99
+```ts
+export function taskMove(task: DayColumnTask, target: TaskDropTarget): MovedTimes {
+  const from = task.startDate ?? target.date
+  const to = task.endDate ?? from
+  const span = Math.max(daysBetween(from, to), 0)
+  const inAllDay = target.time === null && task.startTime !== null && isAllDay(task)
+  if (target.time === undefined || inAllDay) {
+    const shift = daysBetween(from, target.date)
+    return {
+      startDate: target.date,
+      startTime: task.startTime,
+      endDate: addDays(to, shift),
+      endTime: task.endTime,
+    }
+  }
+  if (target.time === null) {
+    return {
+      startDate: target.date,
+      startTime: null,
+      endDate: addDays(target.date, span),
+      endTime: null,
+    }
+  }
+  const start = toMs(target.date, target.time)
+```
+
+- Что делает: задача со временем, которая уже стоит в полосе, при переносе в полосу другого дня меняет только дни. Из сетки часов в полосу — время снимается.
+- Почему здесь: все переносы календаря считает эта функция; календарь только переводит итог в часы проекта.
+- Без него: звонок 16:30–17:30 по Киеву у человека в Токио идёт через полночь и стоит в полосе; перенос стирал бы время у всех.
+- Требование: [Что сделать, п. 3](../issues/35-personal-time-zone-screen.md#что-сделать)
+- Риски и пробелы test-ов: правило новое и для человека без личного пояса — его задача через полночь тоже сохраняет время. Снять его теперь можно в форме задачи.
+
+## 7. Срок задачи в «Фокусе»
 
 Code: `apps/web/src/components/timeline/focus.tsx:73-89` · key lines: 79, 81, 88
 ```ts
@@ -114,9 +166,9 @@ export function taskDue(
 - Требование: [Что сделать, п. 5](../issues/35-personal-time-zone-screen.md#что-сделать)
 - Риски и пробелы test-ов: совпадение с сервером проверяет сквозной сценарий — в поясе, где сейчас другое число, чем в Киеве.
 
-## 6. Когда настройки перечитываются
+## 8. Когда настройки перечитываются
 
-Code: `apps/web/src/format/format-provider.tsx:233-237` · key lines: 234, 237
+Code: `apps/web/src/format/format-provider.tsx:222-226` · key lines: 223, 226
 ```ts
     refetchOnWindowFocus: ({ state }) =>
       (state.data ? state.data.timeZone : remembered) === null ? true : 'always',
@@ -131,9 +183,9 @@ Code: `apps/web/src/format/format-provider.tsx:233-237` · key lines: 234, 237
 - Требование: [Что сделать, п. 6](../issues/35-personal-time-zone-screen.md#что-сделать)
 - Риски и пробелы test-ов: кто выбрал первый пояс на другом устройстве, увидит его здесь после обновления страницы или следующего «виконано». Управляющая сессия согласилась; ограничение — в «Результате» и в подсказке настройки.
 
-## 7. Пояс сменился — списки заново
+## 9. Пояс сменился — списки заново
 
-Code: `apps/web/src/format/format-provider.tsx:326-344` · key lines: 330, 331, 343
+Code: `apps/web/src/format/format-provider.tsx:315-333` · key lines: 319, 320, 332
 ```ts
   const answered = isPlaceholderData ? undefined : data?.timeZone
   const previous = useRef(answered)
@@ -162,34 +214,32 @@ Code: `apps/web/src/format/format-provider.tsx:326-344` · key lines: 330, 331, 
 - Требование: [Что сделать, п. 6](../issues/35-personal-time-zone-screen.md#что-сделать)
 - Риски и пробелы test-ов: первый ответ сменой не считается, иначе списки читались бы дважды у всех. Введённое в открытых формах остаётся: это держат тест формы и сквозной сценарий.
 
-## 8. Предложение пояса компьютера
+## 10. Предложение пояса компьютера
 
-Code: `apps/web/src/layout/time-zone-offer.tsx:23-25` · key lines: 23, 24, 25
+Code: `apps/web/src/layout/time-zone-offer.tsx:27-29` · key lines: 27, 28, 29
 ```ts
   if (timeZone === undefined || timeZoneOffered === undefined || answer === 'kept') return null
+  if (computer === null || !differ) return null
   if (timeZoneOffered !== null && sameTimeZone(timeZoneOffered, computer)) return null
-  if (!differ) return null
 ```
 
-- Что делает: молчит, пока не пришли настройки, если об этом поясе уже спрашивали или если часы весь ближайший год одинаковы.
+- Что делает: молчит, пока не пришли настройки, если пояс компьютера не распознан (`EET`), если часы весь ближайший год одинаковы или если об этом поясе уже спрашивали.
 - Почему здесь: полоса — в каркасе, рядом с полосой зеркала: видна на любом экране.
 - Без него: вопрос мигал бы при каждом открытии и появлялся бы у человека с Бухарестом вместо Киева.
 - Требование: [Что сделать, п. 1](../issues/35-personal-time-zone-screen.md#что-сделать)
-- Риски и пробелы test-ов: сервер хранит только последний предложенный пояс. Кто возвращается в прежний после вопроса о новом, получит вопрос ещё раз.
+- Риски и пробелы test-ов: сервер хранит только последний предложенный пояс. Человек с двумя компьютерами в разных чужих поясах получает вопрос при каждом переходе между ними. Хранить список решили не делать.
 
-## 9. Дата выигрыша — день проекта
+## 11. Дата выигрыша — день проекта
 
-Code: `apps/web/src/routes/deals/moment-field.tsx:29-38` · key lines: 35, 36
+Code: `apps/web/src/routes/deals/moment-field.tsx:30-37` · key lines: 34, 35, 36
 ```ts
 export function useMomentField(whose: 'viewer' | 'project'): MomentField {
   const viewer = useFormat()
   const project = useProjectFormat()
-  const zoneHint = useZoneHint()
   // Пояс — с которым окно открылось: сменили его в другой вкладке — введённое не сдвигается.
-  const [{ format, hint }] = useState({
-    format: whose === 'project' ? project : viewer,
-    hint: zoneHint(whose),
-  })
+  const [format] = useState(whose === 'project' ? project : viewer)
+  const [zones] = useState(useZones())
+  const zoneHint = useZoneHint(zones)
   const dateProblem = useDateProblem()
 ```
 
@@ -199,7 +249,7 @@ export function useMomentField(whose: 'viewer' | 'project'): MomentField {
 - Требование: [Что сделать, п. 4](../issues/35-personal-time-zone-screen.md#что-сделать)
 - Риски и пробелы test-ов: человек с другими часами вводит не своё время — об этом говорит подпись под полем.
 
-## 10. Запрет часов компьютера
+## 12. Запрет часов компьютера
 
 Code: `apps/web/src/format/no-direct-intl.test.ts:18-25` · key lines: 19, 24
 ```ts
@@ -219,15 +269,16 @@ const COMPUTER_CLOCK = [
 - Требование: [Что сделать, п. 8](../issues/35-personal-time-zone-screen.md#что-сделать)
 - Риски и пробелы test-ов: правило ищет по тексту. Часы, спрятанные за переменной, оно не увидит; их ловят прогоны тестов экрана с компьютером в трёх поясах.
 
-## 11. Что сознательно не меняли
+## 13. Что сознательно не меняли
 
 - Ответы API: время задач приходит и уходит часами проекта. На сервере — только две мелочи по проверке #530: имя пояса начинается с буквы, тест сравнивает число команд SQL точно.
-- Экран человека без личного пояса: ни подписи, ни лишнего запроса.
-- Время задачи в журнале операций — часами проекта с подписью: дата и время там отдельные строки.
+- Экран человека без личного пояса: ни подписи, ни лишнего запроса. Одно отличие: в полосе «Весь день» календаря у задач со временем оно теперь видно, и перенос внутри полосы его не снимает.
+- Время задачи в журнале операций — часами проекта с подписью: дата и время там отдельные строки. Даты в записи нет — вместо сдвига «час проєкту».
+- Список предложенных поясов: сервер помнит один. Два компьютера в разных чужих поясах — вопрос при каждом переходе между ними.
 
-## 12. Как проверено
+## 14. Как проверено
 
-Локально тесты не запускались: по условию поручения они идут на GitHub, на ветке bench. Тесты экрана прошли с компьютером в трёх поясах — UTC, Нью-Йорк, Токио. Там же — намеренные поломки правил и сквозной сценарий в браузере с компьютером в Нью-Йорке. Сценарий прошёл, но оставлял сделку, которая мешала сценарию приёмки; теперь он сделок не создаёт. Номера запусков и то, что не проверено, — в «Результате» тикета. Результата CI на итоговом коммите на момент записи нет.
+Локально тесты не запускались: по условию поручения они идут на GitHub, на ветке bench. Тесты экрана прошли с компьютером в трёх поясах — UTC, Нью-Йорк, Токио. Там же — намеренные поломки правил; среди них прежний код недописанной даты и переноса в полосе. Сквозной сценарий в браузере с компьютером в Нью-Йорке набирает дату по клавишам; его и всё остальное проверяет CI этого PR. Номера запусков и то, что не проверено, — в «Результате» тикета. Результата CI на итоговом коммите на момент записи нет.
 
 ## Проверить себя
 
@@ -239,4 +290,4 @@ const COMPUTER_CLOCK = [
    - Строки: `apps/web/src/components/task-form/task-draft.ts:187-203`
 3. Человек без личного пояса вернулся в окно. Сколько запросов настроек уйдёт?
    - Ответ: ни одного: `timeZone` равен null, а данные не устаревают сами.
-   - Строки: `apps/web/src/format/format-provider.tsx:233-237`
+   - Строки: `apps/web/src/format/format-provider.tsx:222-226`
