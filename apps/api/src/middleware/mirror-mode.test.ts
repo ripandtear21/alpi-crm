@@ -55,6 +55,7 @@ const MIRROR_WRITABLE = new Set([
   'POST /members/:userId/temporary-password',
   // Сброс входа, имя и email (тикет crm-build/31): учётная запись — не данные Pipedrive.
   'POST /members/:userId/reset-sign-in',
+  'PATCH /members/me',
   'PATCH /members/:userId',
   'POST /teams',
   'PUT /teams/:id',

@@ -1,7 +1,8 @@
 # Окно новой сделки: должность, день рождения, язык контакта и участники
 
 Type: task
-Status: open 2026-12-25T03:20Z
+Status: done 2026-12-25T06:19Z
+PR: #536
 Blocked by: 33
 Risk: high
 Source: пункт 17 списка, который владелец одобрил целиком 2026-12-24 (`.scratch/crm-mvp/spec.md`, 13.0.5); остаток нашла сверка с кодом 2026-12-25. Состав полей — решение управляющей сессии, не слова владельца
@@ -31,13 +32,18 @@ Source: пункт 17 списка, который владелец одобри
 
 - [ ] Тест: контакт создан с должностью, днём рождения и языком; неверная дата — ошибка у поля, введённое на месте.
   - evidence: test-run pass · create-with-participants.test.ts «новый клиент с должностью, днём рождения и языком…» и new-deal-dialog.test.tsx «неверный день рождения — ошибка у поля, введённое на месте…»; GitHub run 51720359312, job «тесты» success, после него менялось только форматирование · linux - · 46eb1f7b2a70756539ba7ec96182e86d8ab0f8fe
+  - evidence: review pass · PR #536 · - - · 2e71863b073dc757aef250b8f084ba75e67f0a2b
 - [ ] Тест: сделка с двумя участниками одним запросом; отказ по одному — нет ни сделки, ни контакта; повтор с тем же ключом — одна сделка.
   - evidence: test-run pass · create-with-participants.test.ts: два участника одним запросом, «отказ по одному участнику — нет ни сделки, ни контакта, ни участников», «тот же Idempotency-Key — одна сделка…»; GitHub run 51720359312, job «тесты» success · linux - · 46eb1f7b2a70756539ba7ec96182e86d8ab0f8fe
+  - evidence: review pass · PR #536 · - - · 2e71863b073dc757aef250b8f084ba75e67f0a2b
 - [ ] Тест: роль без права, контакт другого проекта и вне доступа — отказ без раскрытия.
   - evidence: test-run pass · create-with-participants.test.ts, «права» и «контакт другого проекта»: 403 без права, один и тот же 404 вне доступа и у несуществующего; GitHub run 51720359312, job «тесты» success, без этих проверок тесты красные · linux - · 46eb1f7b2a70756539ba7ec96182e86d8ab0f8fe
+  - evidence: review pass · PR #536 · - - · 2e71863b073dc757aef250b8f084ba75e67f0a2b
 - [ ] Снимки раскрытого окна: 390 и 1440 px, обе темы. Данные выдуманные.
   - evidence: screenshot pass · 12 снимков .scratch/crm-deals/evidence/34-*.png, 390 и 1440 px, обе темы, данные выдуманные; GitHub run 51720359312, job «снимки» success · linux dev · 46eb1f7b2a70756539ba7ec96182e86d8ab0f8fe · scrub: 2026-12-25
+  - evidence: review pass · PR #536 · - - · 2e71863b073dc757aef250b8f084ba75e67f0a2b
 - [ ] `pnpm verify` зелёный (CI).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51725129951 · ci - · 2e71863b073dc757aef250b8f084ba75e67f0a2b
 
 ## Результат
 

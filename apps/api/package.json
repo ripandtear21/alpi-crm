@@ -15,6 +15,7 @@
     "pipedrive-filters": "node --env-file-if-exists=../../.env src/cli/pipedrive-filters.ts",
     "pipedrive-sync": "node --max-old-space-size=4096 --env-file-if-exists=../../.env src/cli/pipedrive-sync.ts",
     "project-preset": "node --env-file-if-exists=../../.env src/cli/project-preset.ts",
+    "reset-owner-sign-in": "node --env-file-if-exists=../../.env src/cli/reset-owner-sign-in.ts",
     "seed": "node --env-file-if-exists=../../.env src/cli/seed.ts"
   },
   "dependencies": {

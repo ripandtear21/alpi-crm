@@ -23,6 +23,11 @@ export interface MemberSummary {
  */
 export interface MemberListEntry extends MemberSummary {
   hasPassword: boolean
+  /**
+   * Владелец системы: его имя, email и вход другой человек не меняет (403 SYSTEM_OWNER), и экран
+   * таких кнопок не показывает (тикет crm-build/37).
+   */
+  systemOwner: boolean
   /** Сколько записей ещё числится за участником (тикет crm-build/28); только в `GET /members?include=records`. */
   records?: MemberRecords
   /** Сколько за ним закрытых сделок и выполненных задач (тикет crm-build/36). Там же. */
@@ -141,9 +146,9 @@ export type MembersErrorCode =
    */
   | 'MEMBER_IN_OTHER_PROJECTS'
   // Тикет crm-build/31: сброс входа, имя и email.
-  /** Свою учётную запись этими действиями не меняют. */
+  /** Свою учётную запись этими действиями не меняют; своё имя — `PATCH /members/me`. */
   | 'OWN_ACCOUNT'
-  /** Учётную запись владельца системы не меняет никто. */
+  /** Учётную запись владельца системы не меняет никто другой. */
   | 'SYSTEM_OWNER'
   /** Вход отключённому участнику не сбрасывают: сначала включите его. */
   | 'MEMBER_DISABLED'

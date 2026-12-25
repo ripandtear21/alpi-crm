@@ -18,6 +18,7 @@ import { createRole } from '../testing/api-key.ts'
 
 // Уведомление «повторная заявка» (тикет crm-intake/17) на настоящем PostgreSQL: заявка легла в
 // открытую сделку — её ответственному одно уведомление; что в нём видно, решают права читающего.
+// Заявка создала новую сделку — ответственным открытых сделок клиента (тикет crm-intake/18).
 // Имена, телефоны и email — выдуманные.
 
 const fakePhone = () => `+38050${randomInt(1_000_000, 9_999_999)}`
@@ -54,14 +55,43 @@ describe('уведомление о повторной заявке', () => {
     >(res, status)
   }
 
-  const createSource = async (dealMode: IntakeDealMode = 'open_deal') =>
+  const createSource = async (dealMode: IntakeDealMode = 'open_deal', pipelineId = pipeline) =>
     json<IntakeSourceWithKey>(
       await admin.api('POST', '/v1/intake-sources', {
         project,
-        body: { name: `Лендінг ${++counter}`, pipelineId: pipeline, dealMode },
+        body: { name: `Лендінг ${++counter}`, pipelineId, dealMode },
       }),
       201,
     )
+
+  /** Воронка с одним этапом. */
+  async function createPipeline() {
+    const n = ++counter
+    const { id } = await h.owner
+      .insertInto('pipeline')
+      .values({ project_id: project, code: `repeat${n}`, name: `Повторні ${n}`, position: 100 + n })
+      .returning('id')
+      .executeTakeFirstOrThrow()
+    await h.owner
+      .insertInto('stage')
+      .values({ project_id: project, pipeline_id: id, name: 'Новий', position: 1 })
+      .execute()
+    return id
+  }
+
+  const unread = async (user: SignedInUser) =>
+    (
+      await json<{ count: number }>(
+        await user.api('GET', '/v1/notifications/unread-count', { project }),
+      )
+    ).count
+
+  const markAllRead = async (user: SignedInUser) =>
+    (
+      await json<{ updated: number }>(
+        await user.api('POST', '/v1/notifications/read', { project, body: {} }),
+      )
+    ).updated
 
   const setOwner = (dealId: string, userId: string | null) =>
     h.owner.updateTable('deal').set({ owner_id: userId }).where('id', '=', dealId).execute()
@@ -92,16 +122,7 @@ describe('уведомление о повторной заявке', () => {
     h = await startApiHarness('alpi_test_repeat_registration')
     admin = await h.signIn('owner')
     project = (await h.createProject(admin, 'Повторні заявки')).id
-    const { id } = await h.owner
-      .insertInto('pipeline')
-      .values({ project_id: project, code: 'repeat', name: 'Повторні', position: 100 })
-      .returning('id')
-      .executeTakeFirstOrThrow()
-    pipeline = id
-    await h.owner
-      .insertInto('stage')
-      .values({ project_id: project, pipeline_id: id, name: 'Новий', position: 1 })
-      .execute()
+    pipeline = await createPipeline()
     source = await createSource()
   })
 
@@ -142,10 +163,7 @@ describe('уведомление о повторной заявке', () => {
         registration_id: again.registration_id,
       },
     ])
-    const unread = await json<{ count: number }>(
-      await owner.api('GET', '/v1/notifications/unread-count', { project }),
-    )
-    expect(unread.count).toBe(1)
+    expect(await unread(owner)).toBe(1)
   })
 
   it('повтор event_id, в том числе одновременный, второго уведомления не даёт', async () => {
@@ -174,11 +192,14 @@ describe('уведомление о повторной заявке', () => {
     expect(await list(owner)).toHaveLength(2)
   })
 
-  it('сделка без ответственного, новая сделка, закрытая сделка и «завжди нова угода» — уведомления нет', async () => {
+  it('сделка без ответственного, новый клиент, закрытая, архивная и удалённая сделка — уведомления нет', async () => {
     const phone = fakePhone()
     const first = await register({ phone })
     expect((await register({ phone })).deal_id).toBe(first.deal_id)
-    // Новая сделка с ответственным из заявки — не повторная.
+    // Без ответственного — и когда создаётся новая: говорить некому.
+    const always = await createSource('new_deal')
+    expect((await register({ phone }, 201, always.key)).deal_created).toBe(true)
+    // Новая сделка нового клиента с ответственным из заявки — не повторная.
     const { email } = await h.owner
       .selectFrom('user')
       .select('email')
@@ -186,15 +207,27 @@ describe('уведомление о повторной заявке', () => {
       .executeTakeFirstOrThrow()
     const created = await register({ phone: fakePhone(), owner_email: email })
     expect(created.deal_created).toBe(true)
-    await setOwner(first.deal_id, owner.id)
-    const always = await createSource('new_deal')
-    expect((await register({ phone }, 201, always.key)).deal_created).toBe(true)
-    await h.owner
-      .updateTable('deal')
-      .set({ status: 'won', won_at: new Date() } as never)
-      .where('primary_contact_id', '=', first.contact_id)
-      .execute()
-    expect((await register({ phone })).deal_created).toBe(true)
+    const set = (values: Record<string, unknown>) =>
+      h.owner
+        .updateTable('deal')
+        .set({
+          owner_id: owner.id,
+          status: 'open',
+          won_at: null,
+          archived_at: null,
+          deleted_at: null,
+          ...values,
+        } as never)
+        .where('primary_contact_id', '=', first.contact_id)
+        .execute()
+    for (const gone of [
+      { status: 'won', won_at: new Date() },
+      { archived_at: new Date() },
+      { deleted_at: new Date() },
+    ]) {
+      await set(gone)
+      expect((await register({ phone })).deal_created).toBe(true)
+    }
     expect(await list(owner)).toEqual([])
     expect(
       await h.owner
@@ -265,6 +298,159 @@ describe('уведомление о повторной заявке', () => {
         body: { merge_deal_id: first.deal_id },
       }),
     )
-    expect((await list(owner)).map((item) => item.deal?.id)).toEqual([second.deal_id])
+    // Повторная в старой сделке и новая сделка — обе в оставшейся.
+    expect((await list(owner)).map((item) => item.deal?.id)).toEqual([
+      second.deal_id,
+      second.deal_id,
+    ])
+  })
+
+  describe('заявка создала новую сделку, а у клиента есть открытая (тикет crm-intake/18)', () => {
+    /** Открытая сделка ответственного `owner` и новая сделка того же клиента. */
+    async function openAndNew({
+      form = 'Нова форма',
+      key,
+      body = {},
+    }: {
+      form?: string
+      key?: string
+      body?: Record<string, unknown>
+    } = {}) {
+      const phone = fakePhone()
+      const open = await register({ phone, form: 'Стара форма' })
+      await setOwner(open.deal_id, owner.id)
+      const always = key ?? (await createSource('new_deal')).key
+      const event_id = eventId()
+      const sent = { event_id, phone, form, ...body }
+      const created = await register(sent, 201, always)
+      expect(created.deal_created).toBe(true)
+      return { open, created, repeat: () => register(sent, 200, always) }
+    }
+
+    it('другая воронка и «завжди нова угода»: одно уведомление со ссылкой на новую сделку; повтор заявки второго не даёт', async () => {
+      const elsewhere = await createSource('open_deal', await createPipeline())
+      for (const key of [elsewhere.key, undefined]) {
+        const before = (await list(owner)).length
+        const { created, repeat } = await openAndNew({ ...(key && { key }) })
+        await repeat()
+        const [item, ...rest] = await list(owner)
+        expect(rest).toHaveLength(before)
+        expect(item).toMatchObject({
+          kind: 'repeat_registration',
+          deal: { id: created.deal_id },
+          form: 'Нова форма',
+        })
+        expect(await stored([created.registration_id])).toHaveLength(1)
+      }
+    })
+
+    it('новую сделку видеть не может — ссылка на свою, без формы и без названия новой', async () => {
+      await setRole(owner, (p) => {
+        p.scopes.deals = { read: 'own', write: 'own' }
+      })
+      const { email } = await h.owner
+        .selectFrom('user')
+        .select('email')
+        .where('id', '=', admin.id)
+        .executeTakeFirstOrThrow()
+      const { open, created } = await openAndNew({
+        form: 'Таємна форма',
+        body: { name: 'Таємне Ім’я', owner_email: email },
+      })
+      const [item] = await list(owner)
+      expect(item).toMatchObject({ deal: { id: open.deal_id }, form: null })
+      expect(JSON.stringify(item)).not.toMatch(/Таємн/)
+      expect(JSON.stringify(item)).not.toContain(created.deal_id)
+      // Новую передали ему — теперь видна она.
+      await setOwner(created.deal_id, owner.id)
+      expect((await list(owner))[0]).toMatchObject({
+        deal: { id: created.deal_id },
+        form: 'Таємна форма',
+      })
+      // Не видно ни одной — уведомление без сделки.
+      await setOwner(created.deal_id, admin.id)
+      await setOwner(open.deal_id, admin.id)
+      expect((await list(owner))[0]).toMatchObject({ deal: null, form: null })
+    })
+
+    it('воронка новой закрыта роли: уведомление о своей сделке остаётся в списке, числе и отметке; закрыты обе — его нет', async () => {
+      const [closed, third] = [await createPipeline(), await createPipeline()]
+      const { open } = await openAndNew({ key: (await createSource('open_deal', closed)).key })
+      await setRole(owner, (p) => {
+        p.pipelines = [pipeline]
+      })
+      expect((await list(owner)).map(({ deal, form }) => [deal?.id, form])).toEqual([
+        [open.deal_id, null],
+      ])
+      expect(await unread(owner)).toBe(1)
+      await setRole(owner, (p) => {
+        p.pipelines = [third]
+      })
+      expect(await list(owner)).toEqual([])
+      expect(await unread(owner)).toBe(0)
+      expect(await markAllRead(owner)).toBe(0)
+      await setRole(owner, (p) => {
+        p.pipelines = [pipeline]
+      })
+      expect(await markAllRead(owner)).toBe(1)
+      // Свою убрали в корзину: говорить о закрытой новой нечего.
+      expect((await admin.api('DELETE', `/v1/deals/${open.deal_id}`, { project })).status).toBe(204)
+      expect(await list(owner)).toEqual([])
+    })
+
+    it('свою сделку слили — ссылка на оставшуюся, и по цепочке', async () => {
+      await setRole(owner, (p) => {
+        p.pipelines = [pipeline]
+      })
+      const closed = await createSource('open_deal', await createPipeline())
+      const { open } = await openAndNew({ key: closed.key })
+      const targets = [
+        await register({ phone: fakePhone() }),
+        await register({ phone: fakePhone() }),
+      ]
+      let current = open.deal_id
+      for (const { deal_id } of targets) {
+        await json(
+          await admin.api('POST', `/v1/deals/${deal_id}/merge`, {
+            project,
+            body: { merge_deal_id: current },
+          }),
+        )
+        await setOwner(deal_id, owner.id)
+        current = deal_id
+      }
+      expect((await list(owner)).map(({ deal }) => deal?.id)).toEqual([current])
+    })
+
+    it('ответственный обеих — одно; у двух открытых сделок разные ответственные — каждому по одному; отключённому — ничего', async () => {
+      const { email } = await h.owner
+        .selectFrom('user')
+        .select('email')
+        .where('id', '=', owner.id)
+        .executeTakeFirstOrThrow()
+      const both = await openAndNew({ body: { owner_email: email } })
+      expect(await stored([both.created.registration_id])).toEqual([
+        expect.objectContaining({ user_id: owner.id }),
+      ])
+
+      const [colleague, gone] = [await h.signIn(), await h.signIn()]
+      for (const user of [colleague, gone]) await h.addMember(project, user.id, 'manager')
+      await h.owner
+        .updateTable('project_member')
+        .set({ disabled_at: new Date() })
+        .where('project_id', '=', project)
+        .where('user_id', '=', gone.id)
+        .execute()
+      const phone = fakePhone()
+      const always = await createSource('new_deal')
+      for (const user of [owner, owner, colleague, gone]) {
+        const { deal_id } = await register({ phone }, 201, always.key)
+        await setOwner(deal_id, user.id)
+      }
+      const { registration_id } = await register({ phone }, 201, always.key)
+      expect((await stored([registration_id])).map((row) => row.user_id).sort()).toEqual(
+        [owner.id, colleague.id].sort(),
+      )
+    })
   })
 })

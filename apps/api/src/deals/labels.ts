@@ -1,6 +1,6 @@
 import { MAX_LABELS_PER_DEAL } from '@alpi/shared'
 import { sql } from 'kysely'
-import { recordChanges } from '../change-log/record.ts'
+import { type ChangeAuthor, recordChanges } from '../change-log/record.ts'
 import { ok, refuse, UUID } from '../contacts/http.ts'
 import {
   type DealContext,
@@ -25,7 +25,8 @@ import {
 // - Не больше MAX_LABELS_PER_DEAL (@alpi/shared) меток у сделки: следующая — 422
 //   DEAL_LABEL_LIMIT_REACHED.
 // - Изменение пишется в историю сделки (change_log) полем `labels`: «было → стало» списками id в
-//   порядке справочника, автор — пользователь или ключ. «Час оновлення» (`updated_at`) сдвигается.
+//   порядке справочника, автор — пользователь, ключ или источник заявок (тикет crm-intake/18,
+//   intake/deal-targets.ts). «Час оновлення» (`updated_at`) сдвигается.
 //   Событий `/v1` о метках нет (spec.md, «Вне эпика»).
 // - Гонки: строка сделки — FOR UPDATE (writableDeal) до чтения её меток, поэтому две постановки
 //   на одну сделку идут по очереди и предел не проскочить вдвоём; метка — FOR KEY SHARE, её
@@ -77,11 +78,12 @@ export async function lockLabels(
 }
 
 /**
- * Ставит метки `labelIds` (проверенные lockLabels) сделке `dealId` от имени автора запроса.
+ * Ставит метки `labelIds` (заблокированные: lockLabels, у приёма — intake/deal-targets.ts) сделке
+ * `dealId` от имени автора: пользователь, ключ или источник заявок.
  * Без записи в историю: её пишет вызывающий (создание сделки историю полей не пишет).
  */
 export async function insertDealLabels(
-  ctx: DealContext,
+  ctx: ChangeAuthor,
   dealId: string,
   labelIds: readonly string[],
 ): Promise<void> {
@@ -95,9 +97,38 @@ export async function insertDealLabels(
         label_id: labelId.toLowerCase(),
         created_by: ctx.actorId,
         created_by_api_key_id: ctx.actorApiKeyId ?? null,
+        created_by_intake_source_id: ctx.actorIntakeSourceId ?? null,
       })),
     )
     .execute()
+}
+
+/**
+ * Меняет метки заблокированной сделки `id`, у которой стоят `before`: ставит `added`, снимает
+ * `removed` (уже проверенные) — с «Часом оновлення» и одной записью истории.
+ */
+export async function writeDealLabels(
+  author: ChangeAuthor,
+  id: string,
+  {
+    before,
+    added,
+    removed = [],
+  }: { before: readonly string[]; added: readonly string[]; removed?: readonly string[] },
+): Promise<void> {
+  const { db } = author
+  if (removed.length > 0) {
+    await db
+      .deleteFrom('deal_label_link')
+      .where('deal_id', '=', id)
+      .where('label_id', 'in', [...removed])
+      .execute()
+  }
+  await insertDealLabels(author, id, added)
+  await db.updateTable('deal').set({ updated_at: sql`now()` }).where('id', '=', id).execute()
+  const after = (await dealLabelIds(db, [id])).get(id) ?? []
+  const change = { field: LABELS_HISTORY_FIELD, before, after }
+  await recordChanges(author, { type: 'deal', id }, [change])
 }
 
 /**
@@ -125,17 +156,7 @@ export async function changeDealLabels(
   if (added.length > 0 && before.length - removed.length + added.length > MAX_LABELS_PER_DEAL) {
     return refuse(422, 'DEAL_LABEL_LIMIT_REACHED')
   }
-  if (removed.length > 0) {
-    await ctx.db
-      .deleteFrom('deal_label_link')
-      .where('deal_id', '=', id)
-      .where('label_id', 'in', removed)
-      .execute()
-  }
-  await insertDealLabels(ctx, id, added)
-  await ctx.db.updateTable('deal').set({ updated_at: sql`now()` }).where('id', '=', id).execute()
-  const after = (await dealLabelIds(ctx.db, [id])).get(id) ?? []
-  await recordChanges(ctx, { type: 'deal', id }, [{ field: LABELS_HISTORY_FIELD, before, after }])
+  await writeDealLabels(ctx, id, { before, added, removed })
   return ok(await reloadDeal(ctx, id))
 }
 

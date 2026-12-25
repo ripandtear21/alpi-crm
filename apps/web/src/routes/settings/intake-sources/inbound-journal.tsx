@@ -2,6 +2,7 @@ import {
   INBOUND_OUTCOMES,
   type InboundOutcome,
   type InboundRequestView,
+  type IntakeFieldIssue,
   type IntakeSourceSummary,
   REGISTRATION_WARNINGS,
   type RegistrationWarning,
@@ -125,6 +126,9 @@ function InboundItem({ request }: { request: InboundRequestView }) {
   const [open, setOpen] = useState(false)
   const bodyId = useId()
   const titleId = useId()
+  /** Поле, в которое значение не попало; null — его уже нет. */
+  const issueField = ({ field, target }: IntakeFieldIssue) =>
+    target ? t(`fields.target.${target}`) : field && fieldName(field)
   const registrationId = idOf(request.result, 'registration_id')
   const contactId = idOf(request.result, 'contact_id')
   const dealId = idOf(request.result, 'deal_id')
@@ -189,8 +193,8 @@ function InboundItem({ request }: { request: InboundRequestView }) {
               <code>{issue.key}</code> →{' '}
               {issue.reason === null
                 ? t('journal.fieldIssues.hidden')
-                : issue.field
-                  ? `${fieldName(issue.field)}: ${t(`journal.fieldIssues.${issue.reason}`)}`
+                : issueField(issue)
+                  ? `${issueField(issue)}: ${t(`journal.fieldIssues.${issue.reason}`)}`
                   : t('journal.fieldIssues.field_deleted')}
             </li>
           ))}

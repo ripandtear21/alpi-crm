@@ -4,6 +4,7 @@ import {
   type FieldValueProblem,
   fullPermissions,
   hasOptions,
+  type IntakeDealTarget,
   type IntakeFieldIssueReason,
   type IntakeFieldProblem,
   normalizeEmail,
@@ -31,11 +32,15 @@ import type { IntakeSource } from './auth.ts'
 //   чьё значение подошло. Ключа в заявке нет или он пуст — ничего, и предупреждения тоже.
 // - Права: пишет источник, а не человек, поэтому группы полей не проверяются; кому поле не видно,
 //   не увидит его ни в сделке, ни в журнале (field-view.ts, fieldIssuesFor).
+// - Поля самой сделки — сумма, дата закрытия, метки, организация — в deal-targets.ts; значения они
+//   разбирают здешними функциями (fieldInput, optionsOf).
 
 /** Значение, не попавшее в поле, как оно лежит в `inbound_request.field_issues`. */
 export interface StoredFieldIssue {
   key: string
   fieldId: string | null
+  /** Поле самой сделки; у пользовательского поля его нет. */
+  target?: IntakeDealTarget
   reason: IntakeFieldIssueReason
 }
 
@@ -49,7 +54,7 @@ export interface DealFieldsFill {
 interface FieldState {
   code: string | null
   type: string | null
-  field_type: string
+  field_type: string | null
   archived_at: Date | string | null
   purge_requested_at: Date | string | null
   converting_to: string | null
@@ -69,6 +74,7 @@ export function selectMappings(db: Kysely<Database>, sourceIds: readonly string[
     .selectFrom('intake_source_field as m')
     .leftJoin('field_definition as f', 'f.id', 'm.field_id')
     .select(['m.id', 'm.intake_source_id', 'm.key', 'm.field_id', 'm.field_type'])
+    .select(['m.target', 'm.currency'])
     .select(['f.code', 'f.type', 'f.group_id', 'f.name_uk', 'f.name_ru'])
     .select(['f.archived_at', 'f.purge_requested_at', 'f.converting_to'])
     .where('m.intake_source_id', 'in', sourceIds)
@@ -79,7 +85,7 @@ export function selectMappings(db: Kysely<Database>, sourceIds: readonly string[
 
 // ---- Значение заявки --------------------------------------------------------------------------
 
-const isBlank = (value: unknown) =>
+export const isBlank = (value: unknown) =>
   value === null ||
   value === undefined ||
   (typeof value === 'string' && value.trim() === '') ||
@@ -101,8 +107,20 @@ function sentValue(reg: ParsedRegistration, key: string): unknown {
   return isBlank(value) ? null : value
 }
 
+/** Соответствия источника, для которых в заявке `reg` есть значение, — вместе с ним. */
+export async function sentMappings(
+  trx: Kysely<Database>,
+  source: IntakeSource,
+  reg: ParsedRegistration,
+) {
+  return (await selectMappings(trx, [source.id]))
+    .map((mapping) => ({ ...mapping, value: sentValue(reg, mapping.key) }))
+    .filter(({ value }) => value !== null)
+}
+export type SentMapping = Awaited<ReturnType<typeof sentMappings>>[number]
+
 /** Строка, число и да/нет — строкой; список из них — через запятую. Иначе undefined. */
-function asText(value: unknown): string | undefined {
+export function asText(value: unknown): string | undefined {
   if (typeof value === 'string') return value
   if (typeof value === 'boolean') return String(value)
   if (typeof value === 'number') return Number.isFinite(value) ? String(value) : undefined
@@ -136,16 +154,16 @@ const CURRENCY_SIGNS: Record<string, string> = {
 }
 
 /**
- * Деньги: «1500 UAH», «€ 20,50». Валюта не названа — пустая: проверка поля ответит `currency`.
- * «1.500» и «1,500» не угадываются: в одних странах это полторы тысячи, в других — полтора.
+ * Деньги: «1500 UAH», «€ 20,50». Валюта не названа — `unnamed`, не узнана — пустая: проверка поля
+ * ответит `currency`. «1.500» и «1,500» не угадываются: в одних странах это полторы тысячи, в других — полтора.
  */
-function moneyOf(text: string): unknown {
+function moneyOf(text: string, unnamed: string): unknown {
   const parts = /^([^\d-]*)(-?\d[\d\s.,]*)(\D*)$/.exec(text.trim())
   const sum = parts?.[2]?.trim()
   const amount = sum === undefined || /^-?[1-9]\d{0,2}[.,]\d{3}$/.test(sum) ? null : numberOf(sum)
   if (amount === null) return text
   const sign = `${parts?.[1] ?? ''}${parts?.[3] ?? ''}`.trim().toLowerCase().replace(/\.$/, '')
-  return { amount, currency: CURRENCY_SIGNS[sign] ?? '' }
+  return { amount, currency: sign === '' ? unnamed : (CURRENCY_SIGNS[sign] ?? '') }
 }
 
 const YES = ['true', '1', 'yes', 'on', 'так', 'да', '+']
@@ -197,7 +215,7 @@ function dateRangeOf(text: string, timezone: string): unknown {
 /** Название варианта (nameKey) → его id. */
 type OptionIds = ReadonlyMap<string, string>
 
-const nameKey = (name: string) => name.normalize('NFC').trim().toLowerCase()
+export const nameKey = (name: string) => name.normalize('NFC').trim().toLowerCase()
 
 /**
  * id варианта по украинскому или русскому названию, без учёта регистра и пробелов по краям. Такого
@@ -206,7 +224,7 @@ const nameKey = (name: string) => name.normalize('NFC').trim().toLowerCase()
 const optionOf = (options: OptionIds, text: string) => options.get(nameKey(text)) ?? text
 
 /** Несколько вариантов: списком или строкой через запятую, `;` или с новой строки. */
-function optionsOf(options: OptionIds, value: unknown): unknown {
+export function optionsOf(options: OptionIds, value: unknown): unknown {
   if (Array.isArray(value)) {
     return value
       .filter((item) => !isBlank(item))
@@ -229,11 +247,18 @@ function optionsOf(options: OptionIds, value: unknown): unknown {
 /** Самая длинная запись числа, денег, даты и времени; длиннее — разбирать нечего. */
 const MAX_PARSED_LENGTH = 200
 
-/** Значение `value` заявки в том виде, который ждёт поле типа `type`; не привелось — как есть. */
-function fieldInput(
+/**
+ * Значение `value` заявки в том виде, который ждёт поле типа `type`; не привелось — как есть.
+ * `currency` — валюта денег, в которых она не названа.
+ */
+export function fieldInput(
   type: FieldType,
   value: unknown,
-  { options, timezone }: { options: OptionIds; timezone: string },
+  {
+    options = new Map(),
+    timezone,
+    currency = '',
+  }: { options?: OptionIds; timezone: string; currency?: string },
 ): unknown {
   if (type === 'multi_option') return optionsOf(options, value)
   const text = asText(value)
@@ -245,7 +270,7 @@ function fieldInput(
     case 'number':
       return typeof value === 'number' ? value : (numberOf(text) ?? text)
     case 'money':
-      return moneyOf(text)
+      return moneyOf(text, currency)
     case 'date':
       return dateOf(text, timezone)
     case 'time':
@@ -272,22 +297,20 @@ async function userOf(db: Kysely<Database>, value: unknown): Promise<unknown> {
 // ---- Поля сделки ------------------------------------------------------------------------------
 
 /**
- * Что из заявки `reg` записать в пользовательские поля сделки со значениями `current` (у новой —
- * пусто). Ничего не пишет: запись — у вызывающего, как у создания и правки сделки.
+ * Что из значений заявки `mappings` записать в пользовательские поля сделки со значениями `current`
+ * (у новой — пусто). Ничего не пишет: запись — у вызывающего, как у создания и правки сделки.
  */
 export async function prepareDealFields(
   trx: Kysely<Database>,
   source: IntakeSource,
-  reg: ParsedRegistration,
+  mappings: readonly SentMapping[],
   current: CustomValues,
 ): Promise<DealFieldsFill> {
   // Без прототипа: у поля с кодом `constructor` значения нет, а не «свойство объекта».
   const filled: CustomValues = Object.assign(Object.create(null), current)
   const write: CustomWrite = { set: {}, removed: [], changes: [], firstValueFieldIds: [] }
   const issues: StoredFieldIssue[] = []
-  const sent = (await selectMappings(trx, [source.id]))
-    .map((mapping) => ({ ...mapping, value: sentValue(reg, mapping.key) }))
-    .filter(({ value }) => value !== null)
+  const sent = mappings.filter(({ target }) => target === null)
   if (sent.length === 0) return { write, issues }
 
   const listFields = sent.flatMap((m) =>

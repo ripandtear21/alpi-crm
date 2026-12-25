@@ -818,6 +818,15 @@ export async function resetProjects(
       // ними, и оставшиеся строки меток видно.
       await resetLabels(db, pid)
       // Источники seed; слияния, пары дублей и отметки «не дубль», чьих записей больше нет.
+      // Метка, которую заявка источника поставила на ручную сделку (тикет crm-intake/18), остаётся:
+      // её автор — тот, кто завёл источник, как при откате миграции 0093.
+      await sql`
+        update deal_label_link l
+        set created_by = s.created_by, created_by_intake_source_id = null
+        from intake_source s
+        where l.project_id = ${pid} and s.id = l.created_by_intake_source_id
+          and s.id in ${seedSources}
+      `.execute(db)
       await sql`
         delete from intake_source s where s.project_id = ${pid} and ${marked('intake_source', 's.id')}
       `.execute(db)

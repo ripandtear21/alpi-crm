@@ -61,6 +61,8 @@ export interface MembersApi {
     userId: string,
     change: MemberProfileRequest,
   ): Promise<MemberSummary>
+  /** Своё имя (тикет crm-build/37): администратор проекта или владелец системы. */
+  renameSelf(projectId: string, name: string): Promise<MemberSummary>
   /** Передать записи участника массовой операцией; toUserIds пуст — без ответственного. */
   transfer(
     projectId: string,
@@ -124,6 +126,7 @@ export function createMembersApi(
     resetSignIn: (projectId, userId, code) =>
       send(projectId, 'POST', `${member(userId)}/reset-sign-in`, { code }),
     updateProfile: (projectId, userId, change) => send(projectId, 'PATCH', member(userId), change),
+    renameSelf: (projectId, name) => send(projectId, 'PATCH', '/members/me', { name }),
     transfer: (projectId, userId, input) =>
       send(projectId, 'POST', `/v1${member(userId)}/transfer`, input),
     bulkJob: (projectId, jobId) =>
