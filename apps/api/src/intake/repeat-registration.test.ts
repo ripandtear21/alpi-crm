@@ -374,7 +374,7 @@ describe('уведомление о повторной заявке', () => {
     })
 
     it('воронка новой закрыта роли: уведомление о своей сделке остаётся в списке, числе и отметке; закрыты обе — его нет', async () => {
-      const closed = await createPipeline()
+      const [closed, third] = [await createPipeline(), await createPipeline()]
       const { open } = await openAndNew({ key: (await createSource('open_deal', closed)).key })
       await setRole(owner, (p) => {
         p.pipelines = [pipeline]
@@ -384,7 +384,7 @@ describe('уведомление о повторной заявке', () => {
       ])
       expect(await unread(owner)).toBe(1)
       await setRole(owner, (p) => {
-        p.pipelines = []
+        p.pipelines = [third]
       })
       expect(await list(owner)).toEqual([])
       expect(await unread(owner)).toBe(0)
