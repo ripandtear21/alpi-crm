@@ -26,6 +26,7 @@ import { PROJECT_ALPI } from '../../../components/project-switcher/fake-projects
 import { FAKE_TASK_IDS, fakeTasksApi } from '../../../components/task-form/fake-tasks-api.ts'
 import { TasksApiProvider } from '../../../components/task-form/tasks-api-context.tsx'
 import { createI18n } from '../../../i18n/index.ts'
+import { InZones } from '../../../test/in-zones.tsx'
 import { computerDay } from '../../../test/project-clock.ts'
 import {
   allowedBulkActions,
@@ -114,6 +115,8 @@ interface Options {
   reasonRequired?: boolean
   /** Справочник, первое чтение которого не удалось. */
   broken?: Directory
+  /** Личный пояс; без него — часы компьютера. */
+  personal?: string
 }
 
 /** Справочник экрана: прочитан заранее, а `broken` — со второго раза. */
@@ -162,7 +165,13 @@ async function open(action: BulkActionCode, options: Options = {}) {
   const rootRoute = createRootRoute({
     component: () => (
       <CurrentProjectProvider projects={[PROJECT_ALPI]} code="alpi" queryClient={queryClient}>
-        <Dialog api={api} ids={ids} options={options} />
+        {options.personal === undefined ? (
+          <Dialog api={api} ids={ids} options={options} />
+        ) : (
+          <InZones personal={options.personal}>
+            <Dialog api={api} ids={ids} options={options} />
+          </InZones>
+        )}
       </CurrentProjectProvider>
     ),
   })
@@ -344,6 +353,32 @@ describe('массовое действие: данные и запуск', () =
       note: 'Нагадати про договір',
       ownerId: FAKE_TASK_IDS.olena,
     })
+  })
+})
+
+// Тикет crm-build/35: проект — в Киеве, человек — в Нью-Йорке.
+describe('массовое действие человека с личным поясом', () => {
+  it('время задачи — его часами, уходит часами проекта', async () => {
+    const opened = await open('deals.task', { personal: 'America/New_York' })
+    enter(await opened.dialog.findByLabelText('Дата початку'), '2027-01-15')
+    enter(opened.dialog.getByLabelText('Час початку'), '18:00')
+    await run(opened)
+    await waitFor(() => expect(sent(opened)).toHaveLength(1))
+    expect(sent(opened)[0]).toMatchObject({
+      params: {
+        startDate: '2027-01-16',
+        startTime: '01:00',
+        endDate: '2027-01-16',
+        endTime: '01:30',
+      },
+    })
+  })
+
+  it('дата выигрыша — часами проекта', async () => {
+    const opened = await open('deals.win', { personal: 'America/New_York' })
+    enter(opened.dialog.getByLabelText('Дата виграшу'), '2026-11-03T12:30')
+    await run(opened)
+    await expectSent(opened, 'deals.win', { wonAt: '2026-11-03T10:30:00.000Z' })
   })
 })
 

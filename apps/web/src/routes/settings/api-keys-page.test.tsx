@@ -3,7 +3,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createMemoryHistory, RouterProvider } from '@tanstack/react-router'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { I18nextProvider } from 'react-i18next'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { CustomFieldsApiProvider } from '../../components/custom-fields/custom-fields-api.tsx'
 import { fakeCustomFieldsApi } from '../../components/custom-fields/fake-custom-fields-api.ts'
 import { typePart, typeWhole } from '../../components/date-input/type-date.ts'
@@ -324,6 +324,49 @@ async function openPeriod(name = 'Скасувати зміни за періо�
 }
 
 describe('откат изменений ключа за период (тикет crm-history/09)', () => {
+  // Тикет crm-build/35: окно отката — часами проекта, срок ключа — своими.
+  describe('у человека с личным поясом', () => {
+    const zoneKey = 'alpi.time-zone.user-1'
+    beforeEach(() => window.localStorage.setItem(zoneKey, 'America/New_York'))
+    afterEach(() => window.localStorage.removeItem(zoneKey))
+
+    it('период — часами проекта с подписью: уходит тот же последний час, а не сдвинутый', async () => {
+      const api = await renderAt('/settings/api-keys')
+      const period = await openPeriod()
+      const from = within(period).getByLabelText('З') as HTMLInputElement
+      const to = within(period).getByLabelText('По') as HTMLInputElement
+      expect(within(period).getAllByText(/^Часовий пояс проєкту: Europe\/Kyiv/)).toHaveLength(2)
+      const shown = { from: fromLocalInput(from.value), to: fromLocalInput(to.value) }
+
+      fireEvent.click(within(period).getByRole('button', { name: 'Переглянути' }))
+      await screen.findByRole('dialog', { name: /^Зміни ключа «n8n»/ })
+      // Показано и отправлено одно и то же, и это последний час.
+      expect(api.calls).toEqual([{ method: 'undoPreview', keyId: api.keys[0]?.id, period: shown }])
+      expect(Math.abs(Date.parse(shown.to) - Date.now())).toBeLessThan(2 * MINUTE)
+      expect(Math.abs(Date.parse(shown.from) - (Date.now() - 60 * MINUTE))).toBeLessThan(2 * MINUTE)
+    })
+
+    it('срок ключа — до конца своего дня', async () => {
+      const api = fakeApiKeysApi({ history: fakeHistoryApi() })
+      const create = vi.spyOn(api, 'create')
+      await renderAt('/settings/api-keys', { api })
+      fireEvent.click(await screen.findByRole('button', { name: 'Створити ключ' }))
+      const dialog = await screen.findByRole('dialog', { name: 'Новий ключ API' })
+      fireEvent.change(within(dialog).getByRole('textbox', { name: 'Назва' }), {
+        target: { value: 'Make' },
+      })
+      const role = within(dialog).getByRole('combobox', { name: /Роль/ })
+      const manager = await within(role).findByRole('option', { name: 'Керівник' })
+      fireEvent.change(role, { target: { value: manager.getAttribute('value') } })
+      fireEvent.change(within(dialog).getByLabelText(/^Діє до/), {
+        target: { value: '2027-12-23' },
+      })
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Створити' }))
+      await waitFor(() => expect(create).toHaveBeenCalled())
+      expect(create.mock.calls[0]?.[1]).toMatchObject({ expiresAt: '2027-12-24T04:59:59.000Z' })
+    })
+  })
+
   it('администратор выбирает период, видит предпросмотр, запускает и видит отчёт с разделом слияний', async () => {
     const history = fakeHistoryApi([], keyReport())
     history.undoSteps = 0

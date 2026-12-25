@@ -4451,6 +4451,33 @@ describe('даты сделки (тикет crm-deals/28)', () => {
     expect(screen.queryByRole('button', { name: `Змінити: ${other}` })).toBeNull()
   })
 
+  // Тикет crm-build/35: день продажи — проекта, один у всех; дата создания — часами смотрящего.
+  it('у человека с личным поясом выигрыш — часами проекта с подписью, создание — своими', async () => {
+    const zoneKey = `alpi.time-zone.${USER_ID}`
+    window.localStorage.setItem(zoneKey, 'America/New_York')
+    try {
+      const api = fakeDealCardApi({
+        deals: [
+          sampleDeal({
+            status: 'won',
+            wonAt: '2026-11-05T23:30:00.000Z',
+            createdAt: '2026-11-01T23:30:00.000Z',
+          }),
+        ],
+      })
+      await renderCard({ api })
+      const value = (label: string) => screen.findByRole('button', { name: `Змінити: ${label}` })
+      expect((await value('Дата виграшу')).textContent).toBe('06.11.2026 01:30 GMT+2')
+      expect((await value('Створена')).textContent).toBe('01.11.2026 18:30')
+      await typeDate('Дата виграшу', '2026-11-04T12:30')
+      await waitFor(() => expect(api.deals[0]?.wonAt).toBe('2026-11-04T10:30:00.000Z'))
+      await typeDate('Створена', '2026-11-02T12:30')
+      await waitFor(() => expect(api.deals[0]?.createdAt).toBe('2026-11-02T17:30:00.000Z'))
+    } finally {
+      window.localStorage.removeItem(zoneKey)
+    }
+  })
+
   it('без права менять сделку даты — текстом', async () => {
     const api = fakeDealCardApi()
     api.me = accessOf('manager')
