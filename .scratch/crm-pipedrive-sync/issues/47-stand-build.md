@@ -1,7 +1,8 @@
 # Локальный стенд: сборка страниц при заданной PNPM_HOME и видимая ошибка
 
 Type: task
-Status: open 2026-12-25T09:20Z
+Status: done 2026-12-25T09:54Z
+PR: #545
 Blocked by: None
 Source: проверка обновления с 6de299d2 на GitHub, прогон 51753441818. Решение управляющей сессии, не слова владельца
 
@@ -25,13 +26,18 @@ Source: проверка обновления с 6de299d2 на GitHub, прог�
 
 - [ ] Тест: ошибка сборки видна на экране, код выхода 1, стенд не запущен.
   - evidence: test-run pass · apps/api/src/cli/local-stand.test.ts, раздел «up со сборкой страниц»; GitHub run 51762025750, jobs «тесты стенда, ветка» на Linux и macOS success · linux - · e92ee36020f43fc2932938e49b14d472236e055b
+  - evidence: review pass · PR #545 · - - · 5dab56b48d40c71470a523413b3432cd6a401935
 - [ ] Прогон GitHub в свежей папке, `pnpm stand up` без `--no-build`: corepack, `npm -g`, `PNPM_HOME`, на Linux и macOS; страница входа отвечает.
   - evidence: test-run pass · GitHub run 51762025750, 10 jobs «свежая папка» success: corepack, corepack с CI, npm -g, PNPM_HOME, отдельная установка; Linux и macOS · linux - · e92ee36020f43fc2932938e49b14d472236e055b
+  - evidence: review pass · PR #545 · - - · 5dab56b48d40c71470a523413b3432cd6a401935
 - [ ] Проверено: токен Pipedrive и `DATABASE_URL` терминала в процессы стенда не попадают.
   - evidence: test-run pass · GitHub run 51762025750, jobs «свежая папка», часть 2: сборка, стенд и API на Linux и macOS, база только на Linux · linux - · e92ee36020f43fc2932938e49b14d472236e055b
+  - evidence: review pass · PR #545 · - - · 5dab56b48d40c71470a523413b3432cd6a401935
 - [ ] `docs/setup/` о стенде соответствует коду.
   - evidence: commit pass · docs/setup/pipedrive-sync.md, шаг 1: сборка страниц и сообщение о её ошибке · - - · 5b1a3c421a38e12ee269a62bc13949669a3849d5
+  - evidence: review pass · PR #545 · - - · 5dab56b48d40c71470a523413b3432cd6a401935
 - [ ] `pnpm verify` зелёный (CI).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51764854834 · ci - · 5dab56b48d40c71470a523413b3432cd6a401935
 
 ## Результат
 
