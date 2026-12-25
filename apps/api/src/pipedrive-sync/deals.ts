@@ -636,8 +636,9 @@ export async function writeWaitingMoney(
     issues.raise.push({ ...key, blocking: true })
     return
   }
-  // Проблемы лидов до этого тикета — без версии, а добавлять валюты тогда было нельзя: проблема не о
-  // начальной валюте. Старая это версия или новая, не узнать, и проблема ждёт правки лида в Pipedrive.
+  // Проблемы лидов до этого тикета — без версии: старая ли это версия, не узнать. Проблема почти всегда
+  // не о начальной валюте (иначе — только если её, ни разу не использованную, удалили из списка), и
+  // версия в начальной валюте её не закрывает: проблема ждёт правки лида в Pipedrive.
   if (waiting.source_time === null && isStarter(pd.currency)) return
   if (!(await moneyEdited(trx, row.id, pd.updatedAt))) {
     if (row.currency !== pd.currency && (await hasDealRow(trx, 'deal_product', row.id))) return
