@@ -506,6 +506,9 @@ describe('перенос в другую воронку', () => {
     const opened = await openMove({ rules: [rule('amount'), rule('organizationId')] })
     const { group } = opened
     enter(group.getByLabelText('Сума'), 'сто')
+    await run(opened)
+    expect(await group.findByRole('alert')).toBeTruthy()
+    expect(sent(opened)).toEqual([])
     enter(group.getByRole('combobox', { name: 'Організація' }), 'Вигад')
     await run(opened)
     expect(await group.findByText('Виберіть зі списку.')).toBeTruthy()
