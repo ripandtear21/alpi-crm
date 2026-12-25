@@ -249,6 +249,9 @@ export async function returnDealTasks(
  * Массовая операция `bulkJobId` закончилась (передача, её отмена или создание задач сделкам, тикет
  * crm-deals/29; передача самих задач, crm-tasks/17): каждому, кому перешли или созданы задачи, — одно уведомление на операцию с их
  * числом; себе — нет. Кому и сколько — по истории операции: порций и повторов порций может быть много.
+ *
+ * Передача записей участника с выполненными задачами (`closedKinds`, тикет crm-build/36) и её отмена
+ * о них не говорят: в числе только невыполненные, а нет их — нет и уведомления.
  */
 export async function notifyMovedTasks(db: Kysely<Database>, bulkJobId: string): Promise<void> {
   const { rows } = await sql<{
@@ -257,14 +260,23 @@ export async function notifyMovedTasks(db: Kysely<Database>, bulkJobId: string):
     owner_id: string
     task_ids: string[]
   }>`
-    select c.project_id, c.actor_id, coalesce(t.owner_id, c.after #>> '{}') as owner_id,
+    select c.project_id, c.actor_id,
+      coalesce(case when c.field = ${CREATED_FIELD} then t.owner_id end, c.after #>> '{}') as owner_id,
       array_agg(c.entity_id::text) as task_ids
     from history_operation o
+    cross join lateral (
+      select exists (
+        select 1 from history_operation s
+        join bulk_job j on j.project_id = s.project_id and j.id = s.bulk_job_id
+        where s.project_id = o.project_id and (s.id = o.id or s.undone_by = o.id)
+          and j.params -> 'closedKinds' ? 'tasks'
+      ) as with_done
+    ) w
     join change_log c on c.project_id = o.project_id and c.operation_id = o.id
-    left join task t on c.field = ${CREATED_FIELD} and t.project_id = c.project_id
-      and t.id = c.entity_id
+    left join task t on t.project_id = c.project_id and t.id = c.entity_id
     where o.bulk_job_id = ${bulkJobId} and c.entity_type = 'task'
       and c.field in ('ownerId', ${CREATED_FIELD})
+      and not (w.with_done and t.done_at is not null)
     group by 1, 2, 3
   `.execute(db)
   for (const row of rows) {

@@ -65,7 +65,7 @@ export function PhoneMatchText({ match }: { match: Omit<PhoneMatch, 'phone'> }) 
 }
 
 /** «Схоже, номер неповний»; номер ещё набирают или он полный — null. */
-function useIncompleteText(value: string): string | null {
+export function useIncompleteText(value: string): string | null {
   const { t } = useTranslation('contact-card')
   const settled = useSettled(value, HINT_DELAY_MS)
   return settled === value && isPhoneIncomplete(value) ? t('phoneHint.incomplete') : null

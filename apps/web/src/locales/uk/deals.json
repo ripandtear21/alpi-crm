@@ -200,7 +200,11 @@
     "lostReasonText": "причина програшу",
     "lostComment": "коментар",
     "products": "товари",
-    "emails": "email"
+    "emails": "email",
+    "jobTitle": "посада",
+    "birthday": "день народження",
+    "language": "мова спілкування",
+    "participants": "учасники"
   },
   "errors": {
     "STAGE_REQUIREMENTS_MISSING": "Етап вимагає заповнити: {{fields}}.",

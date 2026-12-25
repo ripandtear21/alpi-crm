@@ -343,8 +343,9 @@ describe('правка в ячейке списка организаций', () 
     }
     const related = lists.updateRelated.bind(lists)
     lists.updateRelated = async (projectId, record, id, change) => {
-      await related(projectId, record, id, change)
+      const match = await related(projectId, record, id, change)
       changeRow(id, (row) => ({ custom: { ...row.custom, ...change.custom } }))
+      return match
     }
     const queryClient = new QueryClient()
     const router = createAppRouter({

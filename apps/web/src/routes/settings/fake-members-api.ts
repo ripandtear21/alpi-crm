@@ -25,11 +25,14 @@ export interface FakeMembersApi extends MembersApi {
   teams: TeamSummary[]
   /** Сколько записей числится за участниками (нет в карте — ничего). */
   records: Record<string, MemberRecords>
+  /** То же о закрытых сделках и выполненных задачах. */
+  closedRecords: Record<string, MemberRecords>
   /** Массовые операции передачи: id → ход, который вернёт bulkJob (сразу законченный). */
   jobs: Map<string, BulkJobProgress>
 }
 
 const NO_RECORDS = { deals: 0, tasks: 0, contacts: 0, organizations: 0 }
+const NO_CLOSED = { deals: 0, tasks: 0 }
 
 export function fakeMembersApi({
   access = accessOf('admin'),
@@ -67,6 +70,7 @@ export function fakeMembersApi({
     ],
     teams: [],
     records: {},
+    closedRecords: {},
     jobs: new Map(),
     list: async () => structuredClone(api.members),
     async listWithRecords() {
@@ -75,6 +79,7 @@ export function fakeMembersApi({
           transferJobId: null,
           ...m,
           records: { ...NO_RECORDS, ...api.records[m.userId] },
+          closedRecords: { ...NO_CLOSED, ...api.closedRecords[m.userId] },
         })),
       )
     },
@@ -160,6 +165,12 @@ export function fakeMembersApi({
         held[kind] = 0
       }
       api.records[userId] = held
+      const closed = { ...NO_CLOSED, ...api.closedRecords[userId] }
+      for (const kind of input.closedKinds ?? []) {
+        total += closed[kind]
+        closed[kind] = 0
+      }
+      api.closedRecords[userId] = closed
       const id = `job-${nextId++}`
       const started: BulkJobProgress = {
         id,
