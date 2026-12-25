@@ -27,6 +27,7 @@ export async function rememberRemoved(db: Kysely<Database>, ids: readonly string
     .updateTable('external_link')
     .set({ removed_version: sql`now()` })
     .where('entity_type', '=', 'file')
-    .where('entity_id', 'in', ids)
+    // Массивом: просроченных файлов бывает больше 65 535 — столько параметров принимает запрос.
+    .where(sql<boolean>`entity_id = any(${[...ids]}::text[])`)
     .execute()
 }

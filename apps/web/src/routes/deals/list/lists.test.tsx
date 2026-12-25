@@ -41,7 +41,7 @@ async function renderAt(
   api: FakeListsApi,
   deals = fakeDealsApi(),
   history: FakeHistoryApi = fakeHistoryApi(),
-  onRouter?: (router: ReturnType<typeof createAppRouter>) => void,
+  onRouter?: (router: ReturnType<typeof createAppRouter>, queryClient: QueryClient) => void,
   preferences?: PreferencesApi,
 ) {
   const queryClient = new QueryClient()
@@ -63,7 +63,7 @@ async function renderAt(
       </QueryClientProvider>
     </I18nextProvider>,
   )
-  onRouter?.(router)
+  onRouter?.(router, queryClient)
   await screen.findByRole('heading', { level: 1 })
   return api
 }
@@ -248,6 +248,36 @@ describe('счётчик и предел времени (тикет crm-build/24
     fireEvent.click(screen.getByRole('button', { name: 'Масова дія' }))
     const dialog = await screen.findByRole('dialog', { name: 'Масова дія' })
     expect(within(dialog).getByText('Усі записи за фільтром: кількість невідома')).toBeTruthy()
+  }, 15_000)
+
+  it('выбрано всё по фильтру, число считается заново — «Рахуємо…» в выборе и в действии, отказ — «кількість невідома»', async () => {
+    const api = deals()
+    api.count = (async () => ({ count: 12_345, approximate: false })) as FakeListsApi['count']
+    let client: QueryClient | undefined
+    await renderAt('/deals/list', api, undefined, undefined, (_, queryClient) => {
+      client = queryClient
+    })
+    fireEvent.click(await screen.findByRole('checkbox', { name: 'Вибрати всі на сторінці' }))
+    fireEvent.click(
+      await screen.findByRole('button', { name: /^Вибрати всі 12\s345 за фільтром$/ }),
+    )
+    let refuse: () => void = () => {}
+    api.count = (() =>
+      new Promise((_, reject) => {
+        refuse = () => reject(new ListsApiError(503, 'QUERY_TIMEOUT'))
+      })) as FakeListsApi['count']
+    act(() => {
+      void client?.resetQueries({ predicate: ({ queryKey }) => queryKey.includes('count') })
+    })
+    expect(await screen.findByText('Вибрано всі за фільтром: Рахуємо…')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Масова дія' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Масова дія' })
+    expect(within(dialog).getByText('Усі записи за фільтром: Рахуємо…')).toBeTruthy()
+    await act(async () => refuse())
+    expect(
+      await within(dialog).findByText('Усі записи за фільтром: кількість невідома'),
+    ).toBeTruthy()
+    expect(screen.queryByText(/Рахуємо…/)).toBeNull()
   }, 15_000)
 
   it('403 на список — ни счётчика, ни строки итога, и после обновления, когда числа уже были', async () => {

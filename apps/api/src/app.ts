@@ -325,6 +325,12 @@ export function createApp({
       .use('*', (c, next) => {
         const { method, path } = c.req
         if (isFileUpload(method, path)) return next()
+        // Увеличенный предел — только телу с объявленным размером: размер сверяется по заголовку, и
+        // без входа такое тело не читается. Тело без размера предел читает целиком, до проверки
+        // входа, поэтому ему — обычный (тикет crm-build/26).
+        if (c.req.header('content-length') === undefined || c.req.header('transfer-encoding')) {
+          return usualBody(c, next)
+        }
         if (isBulkLaunch(method, path)) return bulkBody(c, next)
         if (isDealCreate(method, path)) return newDealBody(c, next)
         return hasLongText(method, path) ? longTextBody(c, next) : usualBody(c, next)

@@ -33,7 +33,7 @@ import {
   type UndoHandlerPart,
   type UndoRegistry,
 } from './registry.ts'
-import { undoCounts, undoItems } from './report.ts'
+import { undoCounts, undoItems, withoutClosedDeals } from './report.ts'
 
 // Движок отката (тикет crm-history/03) на настоящем PostgreSQL: движок и исполнитель массовых
 // операций ходят ролью приложения (член alpi_app, без BYPASSRLS), проверки — служебным
@@ -861,6 +861,32 @@ describe('движок отката операций', () => {
         .where('undone_by', '=', run.undoId)
         .executeTakeFirstOrThrow()
       expect(Number(marked.n)).toBe(66001)
+    }, 60_000)
+
+    it('сделок в отчёте больше предела параметров запроса (65535), у роли список воронок: сделки закрытой воронки убраны, остальные на месте', async () => {
+      const [open] = (await seedDeals(1)).map((d) => d?.id ?? '')
+      const closed = await createPipeline(projectA)
+      const { id: hidden } = await h.owner
+        .insertInto('deal')
+        .values({
+          project_id: projectA,
+          title: 'Вигадана угода закритої воронки',
+          pipeline_id: closed.id,
+          stage_id: closed.stages[0] ?? '',
+        })
+        .returning('id')
+        .executeTakeFirstOrThrow()
+      const items = [open ?? '', hidden, ...Array.from({ length: 66_000 }, () => randomUUID())].map(
+        (entityId) => ({ entityType: 'deal', entityId, mergedIntoId: null }),
+      )
+
+      const left = await withProject(h.appDb, projectA, (trx) =>
+        withoutClosedDeals(trx, [pipelineA.id], items),
+      )
+
+      expect(left).toHaveLength(items.length - 1)
+      expect(left[0]?.entityId).toBe(open)
+      expect(left.some((item) => item.entityId === hidden)).toBe(false)
     }, 60_000)
   })
 

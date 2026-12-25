@@ -2,9 +2,12 @@ import { randomUUID } from 'node:crypto'
 import { mkdir, mkdtemp, readdir, rm, utimes } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import type { Database } from '@alpi/db'
+import { type Database, withProject } from '@alpi/db'
 import { sql, type Transaction } from 'kysely'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+import { contactChains, lockContactChains } from '../contacts/chains.ts'
+import { lockDealChains, shareContacts } from '../deals/store.ts'
+import { rememberRemoved } from '../files/content.ts'
 import { type FileStorage, localDiskStorage, objectKey } from '../storage/storage.ts'
 import { type ApiHarness, type SignedInUser, startApiHarness } from '../testing/api-harness.ts'
 import { purgeProjectTrash, purgeTrash } from './purge.ts'
@@ -272,6 +275,66 @@ describe('ночная очистка корзины', () => {
       expect(await purgeProjectTrash(h.appDb, project, TRASH_PURGERS)).toMatchObject({ deal: 2 })
       expect(await left('deal', [survivor, merged, other])).toEqual([])
     })
+  })
+
+  // Просроченных записей бывает больше, чем параметров принимает один запрос (65 535), а стирает их
+  // очистка по одной: 66 тысяч настоящих заняли бы минуты. Здесь — её запросы по списку id.
+  describe('записей больше предела параметров запроса', () => {
+    const many = (...ids: string[]) => [...ids, ...Array.from({ length: 66_000 }, () => randomUUID())]
+
+    it('сделки: цепочка слитых заблокирована вместе с остальными', async () => {
+      const project = await createProject()
+      const contact = await createContact(project)
+      const survivor = await createDeal(project, { primary_contact_id: contact })
+      const merged = await createDeal(project, { merged_into_id: survivor, merged_at: daysAgo(5) })
+      const last = await createDeal(project, { merged_into_id: merged, merged_at: daysAgo(5) })
+      const other = await createDeal(project)
+      const locked = await withProject(h.appDb, project, (trx) =>
+        lockDealChains(trx, many(survivor, other)),
+      )
+      expect(locked.map((row) => row.id)).toEqual([survivor, merged, last, other].sort())
+    }, 60_000)
+
+    it('контакты: заблокированы и вместе со слитыми, и как основные контакты сделок', async () => {
+      const project = await createProject()
+      const survivor = await createContact(project)
+      const merged = await createContact(project, {
+        merged_into_id: survivor,
+        merged_at: daysAgo(5),
+      })
+      await withProject(h.appDb, project, async (trx) => {
+        await lockContactChains(trx, many(survivor))
+        await shareContacts(trx, many(merged))
+        expect(Object.fromEntries(await contactChains(trx, many(survivor)))).toEqual({
+          [survivor]: [survivor, merged].sort(),
+        })
+      })
+    }, 60_000)
+
+    it('файлы: у ссылки удалённого файла есть отметка, у остальных нет', async () => {
+      const project = await createProject()
+      const [gone, kept] = [randomUUID(), randomUUID()]
+      await h.owner
+        .insertInto('external_link')
+        .values(
+          [gone, kept].map((entity_id, index) => ({
+            project_id: project,
+            entity_type: 'file',
+            entity_id,
+            source: 'pipedrive',
+            external_id: String(index + 1),
+          })),
+        )
+        .execute()
+      await withProject(h.appDb, project, (trx) => rememberRemoved(trx, many(gone)))
+      const links = await h.owner
+        .selectFrom('external_link')
+        .select(['entity_id', 'removed_version'])
+        .where('project_id', '=', project)
+        .execute()
+      expect(links.find((link) => link.entity_id === gone)?.removed_version).not.toBeNull()
+      expect(links.find((link) => link.entity_id === kept)?.removed_version).toBeNull()
+    }, 60_000)
   })
 
   describe('запись изменилась, пока очистка её ждала', () => {
