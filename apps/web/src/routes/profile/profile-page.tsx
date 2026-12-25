@@ -8,14 +8,16 @@ import {
   type UserPreferencesUpdate,
 } from '@alpi/shared'
 import { Link } from '@tanstack/react-router'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
   useFormat,
   useLatestNextTask,
   usePreferences,
   useSavePreferences,
+  useZones,
 } from '../../format/format-provider.tsx'
+import { allZones, browserZone, zoneTitle } from '../../format/zones.ts'
 import { DEFAULT_LANGUAGE, isLanguage, LANGUAGES } from '../../i18n/index.ts'
 import { Checkbox } from '../../ui/checkbox.tsx'
 import { Notice } from '../../ui/feedback.tsx'
@@ -24,10 +26,10 @@ import { readThemeChoice, storeThemeChoice, THEME_CHOICES } from './theme-choice
 import './profile.css'
 
 // Страница «Особисті налаштування» (тикет crm-pipedrive-look/06; spec.md, «Профиль и личные
-// настройки»): имя и email только для чтения, язык, формат дат и чисел, формат времени, тема, окно
-// «Запланувати наступну задачу» и срок в нём (тикет crm-tasks/20), ссылки на смену пароля и настройку
-// 2FA. Изменение сохраняется сразу (`PUT /api/me/preferences`)
-// и применяется без перезагрузки; тема — в этом браузере (layout/theme.ts).
+// настройки»): имя и email только для чтения, язык, формат дат и чисел, формат времени, часовой пояс
+// (тикет crm-build/35), тема, окно «Запланувати наступну задачу» и срок в нём (тикет crm-tasks/20),
+// ссылки на смену пароля и настройку 2FA. Изменение сохраняется сразу (`PUT /api/me/preferences`) и
+// применяется без перезагрузки; тема — в этом браузере (layout/theme.ts).
 
 export interface ProfileUser {
   name: string
@@ -155,6 +157,10 @@ export function ProfilePage({ user }: { user: ProfileUser }) {
             ))}
           </Select>
         </Field>
+        <TimeZoneField
+          failed={failed.has('timeZone')}
+          onSave={(timeZone) => save({ timeZone, timeZoneOffered: browserZone() })}
+        />
         <Field label={t('theme.label')} hint={t('theme.hint')}>
           <Select
             value={theme}
@@ -219,5 +225,65 @@ export function ProfilePage({ user }: { user: ProfileUser }) {
         </ul>
       </section>
     </section>
+  )
+}
+
+/** Пояса по областям — первой части имени: Europe, America. */
+function zonesByArea(zones: readonly string[]): [string, string[]][] {
+  const areas = new Map<string, string[]>()
+  for (const zone of zones) {
+    const area = zone.split('/')[0] ?? zone
+    areas.set(area, [...(areas.get(area) ?? []), zone])
+  }
+  return [...areas]
+}
+
+/**
+ * Часовой пояс: проекта или свой. Новый действует, когда сервер его сохранил: до ответа выбор виден
+ * в списке, а время на экранах — прежнее. Выбрали сами — предложение пояса компьютера не нужно.
+ */
+function TimeZoneField({
+  failed,
+  onSave,
+}: {
+  failed: boolean
+  onSave: (timeZone: string | null) => Promise<void>
+}) {
+  const { t } = useTranslation('profile')
+  const { timeZone } = usePreferences()
+  const { project, viewer } = useZones()
+  const [saving, setSaving] = useState<string | null>(null)
+  const [now] = useState(() => new Date())
+  const computer = browserZone()
+  const areas = useMemo(() => zonesByArea(allZones([computer, viewer])), [computer, viewer])
+  const option = (zone: string) => (
+    <option key={zone} value={zone}>
+      {zoneTitle(zone, now)}
+    </option>
+  )
+  const choose = async (value: string) => {
+    setSaving(value)
+    await onSave(value === '' ? null : value)
+    setSaving(null)
+  }
+  return (
+    <>
+      <Field label={t('timeZone.label')} hint={t('timeZone.hint')}>
+        <Select
+          value={saving ?? timeZone ?? ''}
+          disabled={timeZone === undefined || saving !== null}
+          onChange={(event) => void choose(event.target.value)}
+        >
+          <option value="">{t('timeZone.project', { zone: zoneTitle(project, now) })}</option>
+          <optgroup label={t('timeZone.computer')}>{option(computer)}</optgroup>
+          {areas.map(([area, zones]) => (
+            <optgroup key={area} label={area}>
+              {zones.filter((zone) => zone !== computer).map(option)}
+            </optgroup>
+          ))}
+        </Select>
+      </Field>
+      {failed && <Notice kind="alert">{t('timeZone.saveFailed')}</Notice>}
+    </>
   )
 }

@@ -5,6 +5,7 @@ import type { DuplicatesApi } from '../routes/duplicates/duplicates-api.ts'
 import { AppHeader } from './app-header.tsx'
 import { AppNav } from './app-nav.tsx'
 import { MIRROR_API, type MirrorApi, MirrorBanner } from './mirror-banner.tsx'
+import { TimeZoneOffer } from './time-zone-offer.tsx'
 import { MOBILE_MEDIA_QUERY, useMediaQuery } from './use-media-query.ts'
 import { WebhookAlertBanner } from './webhook-alert-banner.tsx'
 import type { WebhookAlertsApi } from './webhook-alerts-api.ts'
@@ -15,7 +16,8 @@ import './app-layout.css'
 // предупреждение об отключённых адресах событий (тикет crm-api/06), если передан его клиент.
 // Счётчик дублей в шапке и пункт меню «Дублі» (тикет crm-intake/05) — если передан клиент дублей.
 // Над страницей — полоса режима зеркала Pipedrive (тикет crm-pipedrive-sync/04), когда проект в
-// зеркале; клиент по умолчанию — настоящий API.
+// зеркале; клиент по умолчанию — настоящий API. Там же — предложение часового пояса компьютера
+// (тикет crm-build/35).
 export function AppLayout({
   children,
   search,
@@ -55,6 +57,7 @@ export function AppLayout({
         }
       />
       <MirrorBanner api={mirror} />
+      <TimeZoneOffer />
       {webhookAlerts && <WebhookAlertBanner api={webhookAlerts} />}
       <div className="app-layout__body">
         <AppNav hidden={!navOpen} onNavigate={() => setMenuOpen(false)} duplicates={duplicates} />
