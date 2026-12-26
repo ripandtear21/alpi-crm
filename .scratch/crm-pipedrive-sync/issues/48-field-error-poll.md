@@ -1,7 +1,8 @@
 # Опрос Pipedrive: ошибка в одном поле не останавливает перенос изменений
 
 Type: task
-Status: open
+Status: done 2026-12-26T02:48Z
+PR: #560
 Blocked by: none
 Risk: high
 Source: решение управляющей сессии 2026-12-25 по разделу «Известные остатки» итогового отчёта, не слова владельца
@@ -22,13 +23,18 @@ Source: решение управляющей сессии 2026-12-25 по ра�
 
 - [ ] Тест: одно поле с постоянной ошибкой — сделки, контакты, задачи и остальные поля записаны, проблема одна и не множится, после исправления закрыта, значения дошли.
   - evidence: test-run pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51861002480, «тесты тикета» success: apps/api/src/pipedrive-sync/field-errors.test.ts — «одно поле база не принимает никогда» в опросе и ночной сверке · linux - · 79c6a945b59b237aeea61d1b6426ac0e184d16c3
+  - evidence: review pass · PR #560 · - - · 9effaa82794bad926dd4c463c7b5c9737fb9a3ff
 - [ ] Тест: временная ошибка — прежнее поведение.
   - evidence: test-run pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51861002480, «тесты тикета» success: apps/api/src/pipedrive-sync/field-errors.test.ts — «временная ошибка поля обрывает проход, как раньше», пять кодов в опросе · linux - · 79c6a945b59b237aeea61d1b6426ac0e184d16c3
+  - evidence: review pass · PR #560 · - - · 9effaa82794bad926dd4c463c7b5c9737fb9a3ff
 - [ ] Тест: опрос, сверка, перечитывание по id, первичная загрузка.
   - evidence: test-run pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51861002480, «тесты тикета» success: apps/api/src/pipedrive-sync/field-errors.test.ts — опрос, ночная сверка, перечитывание по id, первичная и прерванная загрузка · linux - · 79c6a945b59b237aeea61d1b6426ac0e184d16c3
+  - evidence: review pass · PR #560 · - - · 9effaa82794bad926dd4c463c7b5c9737fb9a3ff
 - [ ] Намеренные поломки пойманы.
   - evidence: test-run pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51861002480, «поломки 1–6» success, 49 из 49, исходные тесты зелёные · linux - · 79c6a945b59b237aeea61d1b6426ac0e184d16c3
+  - evidence: review pass · PR #560 · - - · 9effaa82794bad926dd4c463c7b5c9737fb9a3ff
 - [ ] `pnpm verify` зелёный (CI).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51863211698 · ci - · 9effaa82794bad926dd4c463c7b5c9737fb9a3ff
 
 Проверка: линза `correctness`.
 

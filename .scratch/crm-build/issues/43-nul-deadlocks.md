@@ -1,7 +1,8 @@
 # Символ NUL в тексте и взаимные блокировки в базе
 
 Type: task
-Status: open
+Status: done 2026-12-26T02:48Z
+PR: #559
 Blocked by: none
 Risk: high
 Source: решение управляющей сессии 2026-12-25 по разделу «Известные остатки» итогового отчёта, не слова владельца
@@ -24,13 +25,18 @@ Source: решение управляющей сессии 2026-12-25 по ра�
 
 - [ ] Таблица входов: где бывает NUL, что было, что стало; тест на каждый вид входа.
   - evidence: test-run pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51858139949, «тесты тикета» и «тесты 1–6» success; таблица входов с тестами — в разделе «Результат» · linux - · 09ae0d473e796d74911c0ade1b6412556a6e8316
+  - evidence: review pass · PR #559 · - - · f717f3d52c9fbf7910a20221a16df528cf8db7de
 - [ ] Причина блокировки очистки описана в тикете, тест на неё красный на старом коде и зелёный на новом.
   - evidence: test-run pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51858139949, apps/api/src/jobs/webhook-purge.test.ts зелёный; с прежним порядком блокировок (поломки «очистка не берёт адреса») красный, deadlock detected · linux - · 09ae0d473e796d74911c0ade1b6412556a6e8316
+  - evidence: review pass · PR #559 · - - · f717f3d52c9fbf7910a20221a16df528cf8db7de
 - [ ] По валюте — исправление с тестом или описанная причина.
   - evidence: test-run pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51858139949, apps/api/src/currencies/currencies.test.ts зелёный; с прежней блокировкой всего списка красный, deadlock detected · linux - · 09ae0d473e796d74911c0ade1b6412556a6e8316
+  - evidence: review pass · PR #559 · - - · f717f3d52c9fbf7910a20221a16df528cf8db7de
 - [ ] Намеренные поломки пойманы.
   - evidence: test-run pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51858139949, поломки 1–4 success, 30 из 30, исходные тесты зелёные · linux - · 09ae0d473e796d74911c0ade1b6412556a6e8316
+  - evidence: review pass · PR #559 · - - · f717f3d52c9fbf7910a20221a16df528cf8db7de
 - [ ] `pnpm verify` зелёный (CI).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51859646504 · ci - · f717f3d52c9fbf7910a20221a16df528cf8db7de
 
 ## Результат
 

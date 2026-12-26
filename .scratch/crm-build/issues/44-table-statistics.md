@@ -1,7 +1,8 @@
 # Свежая статистика базы после большой загрузки и после обновления
 
 Type: task
-Status: open
+Status: done 2026-12-26T02:48Z
+PR: #561
 Blocked by: none
 Risk: high
 Source: решение управляющей сессии 2026-12-25 по разделу «Известные остатки» итогового отчёта и замеру сортировки (запуск 51854977699), не слова владельца
@@ -38,14 +39,19 @@ PostgreSQL выбирает план запроса по статистике т
 
 - [ ] Тест: после загрузки и после миграций статистика свежая; без новых миграций сбор не идёт; ошибка сбора не мешает.
   - evidence: test-run pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51860719151, «тесты 1–6» success: analyze.test.ts, load.test.ts, local-stand.test.ts · linux - · 766143d61c828c566dd52647f2bf2f1784360c9c
+  - evidence: review pass · PR #561 · - - · ed2713fc8f7997766d8f77c521dc4e89bb79556b
 - [ ] Замер на полном объёме: сортировка по контакту у этой роли сразу после обновления и сразу после загрузки — не больше 1,3 с.
   - evidence: test-run pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51860719151, «полный объём, upgrade» и «полный объём, load» success: после обновления 957 и 954 мс, после загрузки 1004 и 950 мс · linux - · 766143d61c828c566dd52647f2bf2f1784360c9c
+  - evidence: review pass · PR #561 · - - · ed2713fc8f7997766d8f77c521dc4e89bb79556b
 - [ ] Намеренные поломки пойманы.
   - evidence: test-run pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51860719151, «поломки» success: 22 из 22, исходные тесты зелёные · linux - · 766143d61c828c566dd52647f2bf2f1784360c9c
+  - evidence: review pass · PR #561 · - - · ed2713fc8f7997766d8f77c521dc4e89bb79556b
 - [ ] `docs/setup/pipedrive-sync.md`, «Обновить программу», верен.
   - evidence: commit pass · crm-build/44: замер полного объёма после обновления — в тикете и документе · - - · 6ed8398eb670b0772739ab42a44e638fc175b53e
+  - evidence: review pass · PR #561 · - - · ed2713fc8f7997766d8f77c521dc4e89bb79556b
 - [ ] `pnpm verify` зелёный (CI).
   - evidence: test-run pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51864642153, CI запроса #561, ci-ok success · linux - · ab1b8998ca68f73cf84593f8f24fd80284b29d87
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51883572460 · ci - · ed2713fc8f7997766d8f77c521dc4e89bb79556b
 
 ## Результат
 
