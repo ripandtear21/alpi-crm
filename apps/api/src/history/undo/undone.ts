@@ -62,6 +62,8 @@ export interface UndoneQuery {
   fields?: readonly string[]
   /** Поля, которые возвращаются вместе: поле → имя группы (registry.ts, `linked` и `bulkLinked`). */
   groups?: ReadonlyMap<string, string>
+  /** Из них те, что вместе возвращает и отмена изменений ключа (registry.ts, `linked`). */
+  linked?: ReadonlyMap<string, string>
   /** Значения сейчас полей записей; `value` — то, что оставили отменяемые операции. */
   current: (records: readonly UndoInspectRecord[]) => Promise<CurrentValues>
 }
@@ -86,6 +88,8 @@ interface HistoryRow {
   undone: boolean
   /** Строка отменяемых операций. */
   own: boolean
+  /** Строка массовой операции. */
+  bulk: boolean
   /** Строка уже идущей отмены этих операций. */
   self: boolean
   /** Записана не раньше, чем началась первая из отменяемых операций. */
@@ -148,14 +152,15 @@ export async function undoneRows(db: Kysely<Database>, query: UndoneQuery): Prom
 }
 
 async function findUndone(db: Kysely<Database>, query: UndoneQuery): Promise<UndoneEdits> {
-  const { type, ids, operationIds, fields, groups = new Map<string, string>(), current } = query
+  const { type, ids, operationIds, fields, current } = query
+  const { groups = new Map<string, string>(), linked = groups } = query
   const ops = sql`${[...operationIds]}::uuid[]`
   const { rows } = await sql<HistoryRow>`
     select c.id, c.entity_id, c.field, c.before, c.after,
       c.before is null as no_before, c.after is null as no_after,
       coalesce(o.undone_by, o.id, c.id) as undo_id, o.undone_by is not null as undone,
       coalesce(o.undone_by is not null or o.kind = 'undo', false) as paired,
-      coalesce(o.id = any(${ops}), false) as own,
+      coalesce(o.id = any(${ops}), false) as own, coalesce(o.kind = 'bulk', false) as bulk,
       coalesce(o.id = any(array(
         select s.undone_by from history_operation s
         where s.id = any(${ops}) and s.undone_by is not null
@@ -207,7 +212,9 @@ async function findUndone(db: Kysely<Database>, query: UndoneQuery): Promise<Und
     if (found === undefined || !expected.some((value) => sameValue(field, value, found))) continue
     for (const id of rowIds) undone.add(id)
   }
-  return { rows: undone, stale: staleFields(rows, reverted, groups) }
+  // Группы — те же, что у движка в этой отмене (planGroup).
+  const bulk = rows.some((row) => row.own && row.bulk)
+  return { rows: undone, stale: staleFields(rows, reverted, bulk ? groups : linked) }
 }
 
 /** Поля записей, о которых отчёты отмен строк `rows` говорят «повернуто» (placeOf). */
@@ -227,13 +234,25 @@ async function revertedPlaces(
   return new Set(items.rows.map((item) => placeOf(item.undo_id, item.entity_id, item.field)))
 }
 
+/** Вернула ли отмена поле: `pair` — строки пары «операция и её отмена» в этом поле записи. */
+function isReturned(pair: readonly HistoryRow[], reverted: ReadonlySet<string>): boolean {
+  const [first] = pair
+  if (!first) return false
+  return (
+    reverted.has(pairOf(first)) ||
+    // Отчёт отмены, законченной до отменяемых операций, не читается: о ней говорит её строка, а если
+    // операция вернула значение сама, строки нет.
+    pair.some((row) => !row.undone) ||
+    sameValue(first.field, pair.at(-1)?.after, first.before)
+  )
+}
+
 /**
  * Поля групп (`groups`), которым отмена вернула бы значение операции, которую саму уже отменили: «запись/
- * поле». Возвращается то, что было в поле при первой правке группы отменяемыми операциями, — как в движке
- * (engine.ts, `base`). Чьё оно, говорит последняя строка до неё с этим значением; отменённое ещё до
- * отменяемых операций пропускается — от него ничего не осталось. Строк той операции в этом же поле после
- * отменяемых может и не быть: ключ сменил сумму, они её вернули, ключ сменил валюту — отмена ключа меняет
- * одну валюту, сумма уже прежняя.
+ * поле». Сравниваются два значения на момент первой правки группы отменяемыми операциями (как `base` в
+ * engine.ts): каким поле было и каким было бы без операций, которые отменили и вернули. Второе — в
+ * последней оставшейся строке, а нет её — «было» самой первой. Разошлись, и нынешнее поставила такая
+ * операция — возвращать его нельзя; не она — его записали мимо истории, и оно возвращается.
  */
 function staleFields(
   rows: readonly HistoryRow[],
@@ -244,19 +263,22 @@ function staleFields(
   for (const history of historiesOf(rows, (field) => groups.get(field)).values()) {
     const start = history.findIndex((row) => row.own)
     if (start === -1) continue
-    const earlier = history.slice(0, start)
     const since = history.slice(start)
-    /** Пары, от которых есть строки и позже: до отменяемых операций их ещё не отменили. */
-    const open = new Set(since.map((row) => row.undo_id))
-    for (const { entity_id, field } of since.filter((row) => row.own)) {
+    for (const field of new Set(since.flatMap((row) => (row.own ? [row.field] : [])))) {
       const base = since.find((row) => row.field === field && !row.self)
-      const author = earlier.findLast(
-        (row) =>
-          row.field === field &&
-          (!row.paired || open.has(row.undo_id)) &&
-          sameValue(field, row.after, base?.before),
-      )
-      if (author?.undone && reverted.has(pairOf(author))) stale.add(`${entity_id}/${field}`)
+      const earlier = history.slice(0, start).filter((row) => row.field === field)
+      const [first] = earlier
+      if (!base || !first) continue
+      const returned = new Set<HistoryRow>()
+      for (const undoId of new Set(earlier.flatMap((row) => (row.paired ? [row.undo_id] : [])))) {
+        const pair = earlier.filter((row) => row.undo_id === undoId)
+        if (isReturned(pair, reverted)) for (const row of pair) returned.add(row)
+      }
+      const last = earlier.findLast((row) => !returned.has(row))
+      if (sameValue(field, base.before, last ? last.after : first.before)) continue
+      if ([...returned].some((row) => row.undone && sameValue(field, row.after, base.before))) {
+        stale.add(`${base.entity_id}/${field}`)
+      }
     }
   }
   return stale
@@ -382,6 +404,7 @@ export async function undoneEdits(
       ids,
       operationIds,
       groups: new Map([...handler.linked, ...handler.bulkLinked]),
+      linked: handler.linked,
       current: (records) => valuesNow(trx, handler, ctx, operationIds, records),
     })
     for (const id of found.rows) undone.add(id)
