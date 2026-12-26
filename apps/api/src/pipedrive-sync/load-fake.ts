@@ -345,7 +345,11 @@ export function fakeLoadPipedrive(options: FakeLoadOptions = {}) {
     const lists: Record<string, () => Response> = {
       '/v1/users': () => ok(USERS),
       '/v1/activityTypes': () => ok(ACTIVITY_TYPES),
-      '/v1/notes': () => (options.notePages ? notePage(options.notePages) : v1List(notes)),
+      '/v1/notes': () => {
+        // Изменённые с начала загрузки (withReturned, entities.ts): все заметки давние.
+        if (url.searchParams.has('updated_since')) return v1List([])
+        return options.notePages ? notePage(options.notePages) : v1List(notes)
+      },
       '/v1/leads': () => v1List([]),
       '/v1/leads/archived': () => v1List([]),
       '/api/v2/pipelines': () => cursorList(PIPELINES),

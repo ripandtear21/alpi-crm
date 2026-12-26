@@ -135,6 +135,22 @@ describe('реестр сущностей', () => {
   })
 })
 
+describe('заметки целиком', () => {
+  it('за ними — изменённые с начала прохода; опрос второго чтения не делает', async () => {
+    const requests: URL[] = []
+    const c = client([[{ id: 1 }]], requests)
+    expect(await entityDef('note').fetchAll(c, STARTED as never)).toEqual({ notes: [{ id: 1 }] })
+    const asked = () => requests.map((r) => [r.pathname, r.searchParams.get('updated_since')])
+    expect(asked()).toEqual([
+      ['/v1/notes', null],
+      ['/v1/notes', '2026-12-14 08:55:00'],
+    ])
+    requests.length = 0
+    await entityDef('note').fetchChanged(c, STARTED.startedAt, STARTED as never)
+    expect(asked()).toEqual([['/v1/notes', '2026-12-14 09:00:00']])
+  })
+})
+
 describe('guardRepeatedPages', () => {
   it('страницы с новыми записями проходят все', async () => {
     const items = await readAll(

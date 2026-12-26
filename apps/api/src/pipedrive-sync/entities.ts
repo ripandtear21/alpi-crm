@@ -6,6 +6,7 @@ import {
   PipedriveError,
   type PipedriveSyncClient,
   type Query,
+  recordKey,
 } from '../pipedrive-filters/client.ts'
 import type { ArchiveList, ListLookup } from './archive.ts'
 import {
@@ -64,7 +65,7 @@ import {
 } from './leads.ts'
 import type { PipedriveEntityType } from './links.ts'
 import { fetchNotes, NOTES_PATH, upsertNote } from './notes.ts'
-import { pdTime, pipedriveIdSchema } from './pd-schema.ts'
+import { isNewer, pdTime, pipedriveIdSchema } from './pd-schema.ts'
 import { purchaseLines } from './purchases.ts'
 import { listRoutes, listSkippedPipelines, type PipedriveRoute } from './routes.ts'
 import { TASK_FIELDS_PATH, taskPriorities } from './task-priority.ts'
@@ -447,7 +448,10 @@ export function createLoadContext(
     if (pipelines.size === 0) return found
     for await (const raw of brief('deals')) {
       const id = recordId(raw)
-      if (id !== null && pipelines.has(idField(raw, 'pipeline_id') ?? 0)) found.add(id)
+      if (id === null) continue
+      // Сделка пришла дважды — решает последняя запись.
+      if (pipelines.has(idField(raw, 'pipeline_id') ?? 0)) found.add(id)
+      else found.delete(id)
     }
     return found
   })
@@ -578,6 +582,54 @@ export function maxUpdateTime(records: Iterable<unknown>): Date | null {
   return max
 }
 
+/**
+ * Номера, которые в списке не один раз: номер → сколько ещё записей о нём после первой. Запись
+ * могли изменить, пока список читали (withReturned), и судят о ней по последней (isEarlier).
+ */
+export async function repeats(
+  items: AsyncIterable<unknown>,
+  keyOf: (raw: unknown) => string | number | null,
+): Promise<Map<string | number, number>> {
+  const seen = new Set<string | number>()
+  const left = new Map<string | number, number>()
+  for await (const raw of items) {
+    const key = keyOf(raw)
+    if (key === null) continue
+    if (seen.has(key)) left.set(key, (left.get(key) ?? 0) + 1)
+    else seen.add(key)
+  }
+  return left
+}
+
+/** О номере `key` дальше в списке есть запись новее; `left` — repeats, обходом расходуется. */
+export function isEarlier(left: Map<string | number, number>, key: string | number): boolean {
+  const n = left.get(key) ?? 0
+  if (n > 0) left.set(key, n - 1)
+  return n > 0
+}
+
+/**
+ * Лиды, которые есть и среди активных, и среди архивных: id → список, чья запись верна. Архивные
+ * читаются первыми, поэтому при равной версии верна активная: лид вернули из архива. Архивная
+ * новее — лид ушёл в архив уже после чтения активных (так в архивах прежней версии).
+ */
+export async function leadsInBoth(ctx: LoadContext): Promise<Map<string, ArchiveList>> {
+  const active = new Map<string | number | null, Date | null>()
+  for await (const raw of ctx.items('leads')) {
+    const id = recordKey(raw)
+    active.set(id, laterUpdate(active.get(id) ?? null, raw))
+  }
+  const both = new Map<string, ArchiveList>()
+  if (active.size === 0) return both
+  for await (const raw of ctx.items('archived_leads')) {
+    const id = recordKey(raw)
+    if (!active.has(id)) continue
+    const [time, known] = [updateTime(raw), active.get(id)]
+    both.set(String(id), time && known && isNewer(time, known) ? 'archived_leads' : 'leads')
+  }
+  return both
+}
+
 /** Все страницы списка в один массив. */
 async function allPages(pages: AsyncIterable<unknown[]>): Promise<unknown[]> {
   const items: unknown[] = []
@@ -633,27 +685,36 @@ async function* v1Pages(
 }
 
 /** Запас на разницу часов с Pipedrive. */
-const CLOCK_GAP_MS = 5 * 60_000
+export const CLOCK_GAP_MS = 5 * 60_000
 
 /**
- * Страницы `pages`, а за ними — записи второго чтения, которых там не было. Сделку или лид могут
- * вернуть из архива, пока списки читаются: среди неархивных место записи уже позади, и в списках
- * её нет (тикет crm-pipedrive-sync/49). `again` — неархивные, изменённые с начала прохода.
+ * Страницы `pages`, а за ними — записи второго чтения, которых там не было или которые с тех пор
+ * изменились. Сделку или лид могут вернуть из архива, пока списки читаются: среди неархивных место
+ * записи уже позади, и в списках её нет (тикет crm-pipedrive-sync/49). Заметка, которую поправили,
+ * может перейти на прочитанную страницу: порядок заметок Pipedrive не описывает. `again` —
+ * неархивные, изменённые с начала прохода.
  */
 async function* withReturned(
   pages: AsyncIterable<unknown[]>,
   ctx: LoadContext,
-  again: (since: Query) => AsyncIterable<unknown[]>,
+  again: (since: Date) => AsyncIterable<unknown[]>,
 ): AsyncGenerator<unknown[]> {
-  const idOf = (raw: unknown) => (raw as { id?: unknown } | null)?.id
-  const seen = new Set<unknown>()
+  /** Номер записи → время самой новой прочитанной версии. */
+  const read = new Map<string | number | null, number>()
+  const isNew = (raw: unknown) => {
+    const id = recordKey(raw)
+    const time = updateTime(raw)?.getTime() ?? 0
+    if (time <= (read.get(id) ?? -1)) return false
+    read.set(id, time)
+    return true
+  }
   for await (const page of pages) {
-    for (const raw of page) seen.add(idOf(raw))
+    for (const raw of page) isNew(raw)
     yield page
   }
-  for await (const page of again(v2Since(new Date(ctx.startedAt.getTime() - CLOCK_GAP_MS)))) {
-    const returned = page.filter((raw) => !seen.has(idOf(raw)))
-    if (returned.length > 0) yield returned
+  for await (const page of again(new Date(ctx.startedAt.getTime() - CLOCK_GAP_MS))) {
+    const fresh = page.filter(isNew)
+    if (fresh.length > 0) yield fresh
   }
 }
 
@@ -1051,7 +1112,7 @@ export const ENTITIES: readonly EntityDef[] = [
       archived_leads: (client) => v1Pages(client, ARCHIVED_LEADS_PATH),
       leads: (client, ctx) =>
         withReturned(v1Pages(client, LEADS_PATH), ctx, (since) =>
-          v1Pages(client, LEADS_PATH, since),
+          v1Pages(client, LEADS_PATH, v2Since(since)),
         ),
     }),
     // Архивные — без updated_since: их опрос не читает, лид, ушедший в архив, догоняет сверка
@@ -1078,12 +1139,14 @@ export const ENTITIES: readonly EntityDef[] = [
         homes: homesOf(ctx),
         fresh: ctx.fresh,
       }
+      const both = await leadsInBoth(ctx)
       for (const list of ['leads', 'archived_leads'] as const) {
         for await (const raw of ctx.items(list)) {
           const id = (raw as { id?: unknown } | null)?.id
           await recordWrite(result, typeof id === 'string' ? id : 0, async () => {
             // Лиды — в проекте по умолчанию; он вне загрузки — не пишутся.
             if (!ctx.projects.has(projectId)) return ['outside']
+            if ((both.get(String(id)) ?? list) !== list) return ['skipped']
             return (await upsertLead(leadCtx, raw)).map((w) => w.outcome)
           })
         }
@@ -1247,7 +1310,12 @@ export const ENTITIES: readonly EntityDef[] = [
     needs: ['users', 'notes'],
     cursorList: 'notes',
     issueEntity: 'note',
-    ...fetchBoth({ notes: (client) => v1Pages(client, NOTES_PATH) }),
+    ...fetchBoth({
+      notes: (client, ctx) =>
+        withReturned(v1Pages(client, NOTES_PATH), ctx, (since) =>
+          v1Pages(client, NOTES_PATH, v1Since(since)),
+        ),
+    }),
     fetchChanged: async (client, since) => ({ notes: await fetchNotes(client, v1Since(since)) }),
     fetchOne: (client, id) => client.get(`/v1/notes/${id}`),
     references: (raw) => {

@@ -15,11 +15,14 @@ import {
   type EntityResult,
   entityDef,
   idField,
+  isEarlier,
   LOAD_ENTITIES,
   type LoadContext,
   type LoadEntity,
+  leadsInBoth,
   ownerOf,
   recordId,
+  repeats,
 } from './entities.ts'
 import { tableGroup } from './field-groups.ts'
 import { filledFieldKeys, isPurchaseField, LABEL_FIELD_KEY, UNMAPPED_FIELD } from './fields.ts'
@@ -49,7 +52,8 @@ import { trashedBySync } from './trash-links.ts'
 //   Причина, которой в списке нет, — тоже: новая проблема не должна пройти молча.
 // - Записанная с открытой PENDING_LINK (связанной записи нет) — записана и отдельно посчитана в
 //   `waiting`; не записанная из-за связи — `skipped` с этим кодом. Отложенного без следа нет.
-// - Повтор id в списке — та же запись: считается в `repeated`, а не второй раз.
+// - Повтор id в списке — та же запись: судят последнюю, прежние — в `repeated`. Лид из обоих
+//   списков — тоже одна запись (leadsInBoth).
 // - Поле Pipedrive записывается, только когда у него есть значения (entities.ts, filledByProject).
 // - Тем же проходом считаются записанные задачи по вариантам важности (тикет 38) и записанные поля,
 //   которым не нашлась группа в таблице (тикет 34), и записанные строки товаров — чего в них CRM не
@@ -351,6 +355,9 @@ const PAGE_ROWS = 10_000
 /** Ключ записи в наборе: номера — числами, иначе набор задач в несколько раз больше. */
 const idKey = (id: string): string | number => (/^[1-9]\d{0,14}$/.test(id) ? Number(id) : id)
 
+/** Номер записи списка: у поля — ключ, у поля v2 — код; нет — «0». */
+const listId = (raw: Raw): string => String(raw.id ?? raw.key ?? raw.field_code ?? 0)
+
 /** Страницы `read` по возрастанию `id`; пустая или неполная — последняя. */
 async function* byPages<T extends { id: string }>(
   read: (after: string) => Promise<T[]>,
@@ -486,8 +493,10 @@ async function newerThanArchive(
 /** Сумма сделки или лида в Pipedrive, если CRM такую не хранит; иначе null. */
 function outsideAmount(list: ArchiveList, raw: Raw): Omit<PdAmount, 'id'> | null {
   if (list !== 'deals' && list !== 'leads') return null
-  const money = list === 'deals' ? { ...raw, amount: raw.value } : ((raw.value ?? {}) as Raw)
-  const { amount, currency } = money
+  const { amount, currency } =
+    list === 'deals'
+      ? { amount: raw.value, currency: raw.currency }
+      : ((raw.value ?? {}) as { amount?: unknown; currency?: unknown })
   if (typeof amount !== 'number' || crmAmount(amount).outside === null) return null
   return { amount, currency: typeof currency === 'string' ? currency : null }
 }
@@ -498,7 +507,7 @@ async function amountIsZero(ctx: LoadContext, link: 'deal' | 'lead', id: string)
     const { rows } = await withProject(ctx.db, projectId, (trx) =>
       sql`
         select 1 from external_link l
-        join deal d on d.id = l.entity_id::uuid
+        join ${sql.table(TABLES[link])} d on d.id = l.entity_id::uuid
         where l.source = ${PIPEDRIVE_SOURCE} and l.entity_type = ${link} and l.external_id = ${id}
           and d.deleted_at is null and d.amount = 0
       `.execute(trx),
@@ -855,6 +864,20 @@ export async function checkLists(
   }
   let asked = 0
 
+  const both = state.written.has('lead') ? await leadsInBoth(ctx) : new Map<string, ArchiveList>()
+  /** Записи списка; `old` — о том же номере есть запись новее, судят её. */
+  async function* entries(list: ArchiveList) {
+    const left = await repeats(ctx.items(list), (item) => {
+      const id = listId((item ?? {}) as Raw)
+      return id === '0' ? null : idKey(id)
+    })
+    for await (const item of ctx.items(list)) {
+      const raw = (typeof item === 'object' && item !== null ? item : {}) as Raw
+      const id = listId(raw)
+      yield { raw, id, old: isEarlier(left, idKey(id)) || (both.get(id) ?? list) !== list }
+    }
+  }
+
   async function check(list: ArchiveList, entity: LoadEntity): Promise<ListCheck> {
     const out: ListCheck = {
       list,
@@ -888,20 +911,15 @@ export async function checkLists(
     const verdictOf = await judge(list)
     const waits = (id: string) =>
       has(RECORDS, list) && issues.get(`${RECORDS[list].issue}:${id}`)?.has(PENDING_LINK) === true
-    const seen = new Set<string | number>()
-    for await (const item of ctx.items(list)) {
-      const raw = (typeof item === 'object' && item !== null ? item : {}) as Raw
-      note(list, raw)
+    for await (const { raw, id, old } of entries(list)) {
       if (list === 'deal_products') withoutLines.delete(idField(raw, 'deal_id') ?? 0)
       if (list === 'deal_participants' && raw.asked === true) asked += 1
       out.records += 1
-      const id = String(raw.id ?? raw.key ?? raw.field_code ?? 0)
-      const key = idKey(id)
-      if (id !== '0' && seen.has(key)) {
+      if (old) {
         out.repeated += 1
         continue
       }
-      seen.add(key)
+      note(list, raw)
       // Ошибка строки товара — под номером её сделки; справочника меток — под одним ключом, а поле
       // меток Pipedrive называет и `label`, и `label_ids` (LABEL_FIELD_CODES, labels.ts).
       const recordKey = list === 'deal_labels' ? LABEL_FIELD_KEY : id
@@ -967,7 +985,7 @@ export async function checkLists(
     const entity = entityOf.get(list)
     if (entity !== undefined && !checks.has(list)) checks.set(list, await check(list, entity))
     else if (entity === undefined && wanted.delete(list)) {
-      for await (const raw of ctx.items(list)) note(list, (raw ?? {}) as Raw)
+      for await (const { raw, old } of entries(list)) if (!old) note(list, raw)
     }
   }
   return {

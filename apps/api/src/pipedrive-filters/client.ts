@@ -539,19 +539,21 @@ export function createPipedriveClient(options: PipedriveClientOptions): Pipedriv
    * остальные, и следующая страница пропустила бы живую (тикет crm-pipedrive-sync/49). Поэтому
    * страница начинается с последней прочитанной записи: её там нет — список сдвинулся, и чтение
    * отступает на страницу назад. Повторы не отдаются. Список в одну страницу — один запрос.
+   * Записей меньше, чем мест до `next_start` (часть Pipedrive не показал), — отступ больше на
+   * столько же: последняя прочитанная могла стоять раньше. Скрытых больше десятой части — без
+   * проверки: отступы удвоили бы число запросов.
    */
   async function* allPages(path: string, query?: Query): AsyncGenerator<unknown[]> {
     const seen = new Set<string | number>()
     let start = 0
-    /** Страница начинается с уже прочитанной записи: по ней видно, сдвинулся ли список. */
-    let overlaps = false
-    let size = 0
+    /** На сколько отступить, если страница началась не с прочитанной записи; 0 — не проверять. */
+    let back = 0
     for (let n = 0; n < maxPages; n++) {
       const body = await request(path, { ...query, start, limit: PAGE_LIMIT }, 'list')
       const { items, nextStart } = page(path, body, start)
       const first = recordKey(items[0])
-      if (overlaps && start > 0 && (first === null || !seen.has(first))) {
-        start = Math.max(0, start - Math.max(1, size - 1))
+      if (back > 0 && start > 0 && (first === null || !seen.has(first))) {
+        start = Math.max(0, start - back)
         continue
       }
       const fresh = items.filter((item) => {
@@ -564,10 +566,12 @@ export function createPipedriveClient(options: PipedriveClientOptions): Pipedriv
       }
       yield fresh
       if (nextStart === null) return
-      size = items.length
+      const hidden = Math.max(0, nextStart - start - items.length)
       // Страница без новых записей — дальше без перекрытия: иначе чтение могло бы ходить по кругу.
-      overlaps = fresh.length > 0 && size > 1 && recordKey(items.at(-1)) !== null
-      start = overlaps ? nextStart - 1 : nextStart
+      const overlaps =
+        fresh.length > 0 && recordKey(items.at(-1)) !== null && hidden * 10 <= items.length
+      back = overlaps ? items.length - 1 : 0
+      start = back > 0 ? nextStart - 1 - hidden : nextStart
     }
     throw new PipedriveError(`Слишком много страниц: GET ${path}`)
   }
@@ -629,7 +633,7 @@ export function createPipedriveClient(options: PipedriveClientOptions): Pipedriv
 }
 
 /** Номер записи списка; без номера — null. */
-function recordKey(item: unknown): string | number | null {
+export function recordKey(item: unknown): string | number | null {
   const id = (item as { id?: unknown } | null | undefined)?.id
   return typeof id === 'number' || typeof id === 'string' ? id : null
 }

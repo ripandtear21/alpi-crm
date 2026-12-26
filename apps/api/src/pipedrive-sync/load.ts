@@ -20,6 +20,7 @@ import {
   hasList,
   isRunName,
   listsStamp,
+  removeList,
   runExists,
 } from './archive.ts'
 import { DEFAULT_PROJECT_CODE, defaultProjectId as findDefaultProject } from './contacts.ts'
@@ -32,6 +33,7 @@ import {
 } from './deal-participants.ts'
 import { fetchDealProducts } from './deal-products.ts'
 import {
+  CLOCK_GAP_MS,
   createLoadContext,
   ENTITIES,
   type EntityDef,
@@ -41,6 +43,7 @@ import {
   fetchParticipants,
   fieldFailures,
   idField,
+  isEarlier,
   isNotFound,
   LOAD_ENTITIES,
   type LoadClient,
@@ -53,6 +56,7 @@ import {
   type References,
   recordId,
   refused,
+  repeats,
   type WritePlace,
 } from './entities.ts'
 import { FIELD_ENTITY_NAMES, PIPEDRIVE_FIELD_GROUP } from './field-groups.ts'
@@ -753,7 +757,7 @@ async function saveState(
     .execute()
 }
 
-/** Курсор опроса сущности: наибольший `update_time` записанного (не меньше прежнего). */
+/** Курсор опроса сущности: `last` — откуда опрос продолжит (не меньше прежнего). */
 async function saveCursor(db: Kysely<Database>, entity: LoadEntity, last: Date | null, at: Date) {
   await db
     .insertInto('pipedrive_cursor')
@@ -988,13 +992,13 @@ async function fillParticipants(
   const known = new Set<number>()
   for await (const raw of ctx.items(list)) known.add(recordId(raw) ?? 0)
   const routes = await ctx.routes()
+  const repeated = await repeats(ctx.items('deals'), recordId)
   async function* absent() {
-    const seen = new Set(known)
+    const left = new Map(repeated)
     for await (const raw of ctx.items('deals')) {
+      if (isEarlier(left, recordId(raw) ?? 0)) continue
       const record = participantsAsk(raw, routes)
-      if (!record || seen.has(record.id)) continue
-      seen.add(record.id)
-      yield record
+      if (record && !known.has(record.id)) yield record
     }
   }
   let rows = 0
@@ -1429,6 +1433,9 @@ export async function runLoad(options: LoadOptions): Promise<LoadResult> {
   } else {
     run = await createRun(root, startedAt)
   }
+  // Раньше списки не читались; у прежнего архива — с начала дня из имени его папки.
+  const listedFrom =
+    resumed || options.fromArchive !== undefined ? new Date(run.slice(0, 10)) : startedAt
   // Состояние прошлого запуска — только его же архива; у новой загрузки оно пустое.
   const progress = resumed && state ? state : emptyState(run)
   const { written, results, places } = progress
@@ -1495,6 +1502,13 @@ export async function runLoad(options: LoadOptions): Promise<LoadResult> {
     }
     const missing: ArchiveList[] = []
     for (const l of lists) if (!(await hasList(root, run, l))) missing.push(l)
+    // Активные лиды выгрузили раньше архивных (`load --dry-run --entities field`): лида, который с
+    // тех пор вернули из архива, не было бы ни в одном списке. Активные читаются снова, после
+    // архивных; прежний файл убирается до выгрузки, и обрыв посреди неё его не оставит.
+    if (missing.includes('archived_leads') && !missing.includes('leads')) {
+      await removeList(root, run, 'leads')
+      missing.push('leads')
+    }
     // Записанные без своего справочника (LATE_LISTS) — ещё раз: важность задач и метки контактов в
     // них пусты. Из записанных они уходят до выгрузки (обрыв после неё их не потеряет) и
     // возвращаются, если Pipedrive снова отказал.
@@ -1569,6 +1583,9 @@ export async function runLoad(options: LoadOptions): Promise<LoadResult> {
   }
   const finish = async (def: EntityDef, result: EntityResult) => {
     let last: Date | null = null
+    // Не позже начала выгрузки: изменённое, пока читались списки, в них могло и не попасть, а
+    // запись второго чтения (withReturned) новее их всех. Опрос перечитает всё с этого времени.
+    const latest = new Date(listedFrom.getTime() - CLOCK_GAP_MS)
     if (def.cursorList) {
       // Без дочитанных по id: они новее списка, и опрос пропустил бы правки, сделанные после него.
       const fetched = progress.fetched.get(def.name)
@@ -1576,7 +1593,7 @@ export async function runLoad(options: LoadOptions): Promise<LoadResult> {
         if (!fetched?.has(recordId(raw) ?? 0)) last = laterUpdate(last, raw)
       }
     }
-    await saveCursor(db, def.name, last, startedAt)
+    await saveCursor(db, def.name, last && last > latest ? latest : last, startedAt)
     written.add(def.name)
     writtenNow.add(def.name)
     results.set(def.name, result)

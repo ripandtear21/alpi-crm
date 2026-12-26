@@ -3,11 +3,19 @@ import { describe, expect, it } from 'vitest'
 import { createPipedriveClient } from '../pipedrive-filters/client.ts'
 import { loadFailures, loadReviews, renderLoadReport } from './load.ts'
 import { AMOUNT_OUTSIDE } from './load-check.ts'
-import { deal, LOAD_TOKEN } from './load-fake.ts'
+import { deal, LOAD_TOKEN, participantItems } from './load-fake.ts'
 import { runPoll } from './poll.ts'
 import { runReconcile } from './reconcile.ts'
 import { lead } from './sync-fake.ts'
-import { type Base, load, loadBench, NOW, openBase, syncOptions } from './testing/load-bench.ts'
+import {
+  type Base,
+  load,
+  loadBench,
+  NOW,
+  openBase,
+  setSettings,
+  syncOptions,
+} from './testing/load-bench.ts'
 
 // Загрузка находит или называет всё, что могла бы потерять молча (тикет crm-pipedrive-sync/49):
 // записи, которые пропали из списков, пока их читали, и суммы, которых CRM не хранит. Настоящий
@@ -144,6 +152,157 @@ describe('записи, которые пропали бы из списков �
     const result = await loaded(base, { client })
     expect([loadFailures(result), loadReviews(result)]).toEqual([[], []])
     expect(await alive(base, 'lead')).toEqual([between, behind, ...others])
+  })
+
+  it('лид вернули из архива без нового времени изменения, и он в обоих списках: в CRM жив, а не в корзине', async () => {
+    const [returned = '', ...others] = LEADS
+    const base = await openBase('same_version_lead', ({ leads }) => {
+      leads.set(returned, lead(returned, { is_archived: true }))
+      for (const id of others) leads.set(id, lead(id))
+    })
+    const { leads } = base.fake.state
+    const client = changing(base, (path, n) => {
+      if (path !== '/v1/leads' || n !== 1) return
+      leads.set(returned, { ...leads.get(returned), is_archived: false })
+    })
+    const result = await loaded(base, { client })
+    expect([loadFailures(result), loadReviews(result)]).toEqual([[], []])
+    expect(await alive(base, 'lead')).toEqual([returned, ...others])
+    expect(checkOf(result, 'archived_leads')).toMatchObject({ records: 1, repeated: 1 })
+    expect(loadFailures(await loaded(base))).toEqual([])
+    expect(await alive(base, 'lead')).toEqual([returned, ...others])
+  })
+
+  it('архивная запись лида новее активной: лид ушёл в архив и не переносится, потерей не назван', async () => {
+    const [left = '', ...others] = LEADS
+    const base = await openBase('left_lead', ({ leads }) => {
+      for (const id of LEADS) leads.set(id, lead(id))
+    })
+    const { leads } = base.fake.state
+    const before = leads.get(left) ?? {}
+    // Так выглядит архив прежней версии: активные выгружены раньше архивных.
+    const client = changing(base, (path, n) => {
+      if (path === '/v1/leads/archived' && n === 1) {
+        leads.set(left, { ...before, is_archived: true, update_time: DURING })
+      }
+      if (path === '/v1/leads' && n === 1) leads.set(left, before)
+    })
+    const result = await loaded(base, { client })
+    expect([loadFailures(result), loadReviews(result)]).toEqual([[], []])
+    expect(await alive(base, 'lead')).toEqual(others)
+    expect(checkOf(result, 'leads')).toMatchObject({ records: 5, written: 4, repeated: 1 })
+  })
+
+  it('активных лидов выгрузила короткая проверка, потом лид вернули из архива: загрузка читает их снова, и после обрыва тоже', async () => {
+    const [returned = '', ...others] = LEADS
+    const base = await openBase('lead_after_check', ({ leads }) => {
+      leads.set(returned, lead(returned, { is_archived: true }))
+      for (const id of others) leads.set(id, lead(id))
+    })
+    const { leads } = base.fake.state
+    const { run } = await loaded(base, {
+      dryRun: true,
+      entities: ['user', 'dictionary', 'field'],
+    })
+    leads.set(returned, { ...leads.get(returned), is_archived: false })
+    // Архивные уже выгружены, а на активных связь пропала.
+    const torn = changing(base, (path, n) => {
+      if (path === '/v1/leads' && n === 1) throw new TypeError('обрыв теста')
+    })
+    await expect(load(base, { client: torn, fromArchive: run })).rejects.toThrow(
+      'Pipedrive недоступен',
+    )
+    const result = await loaded(base, { fromArchive: run })
+    expect([loadFailures(result), loadReviews(result)]).toEqual([[], []])
+    expect(await alive(base, 'lead')).toEqual([returned, ...others])
+  })
+
+  it('заметку поправили во время чтения, и она перешла в начало списка: она в CRM', async () => {
+    const base = await openBase('moved_note', () => {})
+    const { notes } = base.fake.state
+    const all = [...notes.keys()]
+    const last = all.at(-1) ?? 0
+    const client = changing(
+      base,
+      (path, n) => {
+        if (path !== '/v1/notes' || n !== 2) return
+        const others = [...notes].filter(([id]) => id !== last)
+        const moved = { ...notes.get(last), update_time: '2026-12-14 09:00:30' }
+        notes.clear()
+        for (const [id, note] of [[last, moved] as const, ...others]) notes.set(id, note)
+      },
+      4,
+    )
+    const result = await loaded(base, { client })
+    expect(loadFailures(result)).toEqual([])
+    expect(await alive(base, 'note')).toEqual(all.map(String).sort())
+    expect(checkOf(result, 'notes')).toMatchObject({ records: all.length, repeated: 0 })
+  })
+
+  it.each([
+    ['за один запуск', 'edited_deals', null, '2026-12-14T08:55:00.000Z'],
+    ['с обрывом', 'edited_torn', '2026-12-15T09:00:00Z', '2026-12-13T23:55:00.000Z'],
+  ])('сделку правят, пока читаются списки, %s: верна новая', async (_, name, next, cursor) => {
+    const base = await openBase(name, ({ deals }) => {
+      deals.set(1007, { ...deals.get(1007), value: -150 })
+    })
+    const { fake } = base
+    const client = changing(base, (path, n) => {
+      if (n !== 1) return
+      if (path === '/api/v2/deals/archived') {
+        fake.change('deals', 1007, { value: 150, update_time: DURING })
+        fake.change('deals', 1008, { value: -20, update_time: DURING })
+        fake.state.participants.set(1010, participantItems([910, 912]))
+        fake.change('deals', 1010, { update_time: DURING })
+      }
+      // Сделки прочитаны оба раза; эта правка раньше самой новой прочитанной записи.
+      if (path === '/v1/leads/archived') {
+        fake.change('deals', 1009, { title: 'Після списків', update_time: '2026-12-14T09:00:10Z' })
+      }
+      if (path === '/v1/notes' && next) throw new TypeError('обрыв теста')
+    })
+    if (next) await expect(load(base, { client })).rejects.toThrow('Pipedrive недоступен')
+    const result = await loaded(base, next ? { now: () => new Date(next) } : { client })
+    expect(loadFailures(result)).toEqual([])
+    expect(checkOf(result, 'deals')).toMatchObject({ records: 53, written: 50, repeated: 3 })
+    // Сумму 1007 исправили, у 1008 испортили: судит последняя запись.
+    expect(loadReviews(result)).toEqual([
+      expect.stringContaining(`deals: ${AMOUNT_OUTSIDE} — 1 (id 1008: -20 UAH). `),
+    ])
+    const { rows } = await sql<{ id: string; amount: string }>`
+      select l.external_id as id, d.amount from external_link l
+      join deal d on d.id = l.entity_id::uuid
+      where l.entity_type = 'deal' and l.external_id in ('1007', '1008') order by 1
+    `.execute(base.owner)
+    expect(rows.map((row) => Number(row.amount))).toEqual([150, 0])
+    // Второй участник появился в новой версии: спрошены и они.
+    expect(fake.paths()).toContain('/v1/deals/1010/participants')
+
+    const { rows: cursors } = await sql<{ at: Date }>`
+      select last_update_time as at from pipedrive_cursor where entity = 'deal'
+    `.execute(base.owner)
+    expect(cursors.map(({ at }) => new Date(at).toISOString())).toEqual([cursor])
+    expect((await runPoll(syncOptions(base))).status).toBe('done')
+    const { rows: titles } = await sql<{ title: string }>`
+      select d.title from external_link l join deal d on d.id = l.entity_id::uuid
+      where l.entity_type = 'deal' and l.external_id = '1009'
+    `.execute(base.owner)
+    expect(titles).toEqual([{ title: 'Після списків' }])
+  })
+
+  it('сделку перенесли из воронки «не переносить», пока списки читались: её заметка в CRM', async () => {
+    const base = await openBase('unskipped_deal', () => {})
+    await setSettings(base, { routes: { 1: ['alpi'] }, skipped: [2] })
+    const { fake } = base
+    const client = changing(base, (path, n) => {
+      if (path !== '/api/v2/deals/archived' || n !== 1) return
+      fake.change('deals', 1002, { pipeline_id: 1, stage_id: 11, update_time: DURING })
+    })
+    const result = await loaded(base, { client })
+    expect(loadFailures(result)).toEqual([])
+    expect(await alive(base, 'deal')).toContain('1002')
+    expect(await alive(base, 'note')).toContain('4002')
+    expect(await alive(base, 'note')).not.toContain('4004')
   })
 
   it('выгрузку оборвали на второй странице, а список тем временем сдвинулся: новый запуск читает его с начала', async () => {

@@ -386,6 +386,30 @@ describe('createPipedriveClient', () => {
     expect(calls).toHaveLength(201)
   })
 
+  it.each([
+    ['каждую двадцатую', 20, 11],
+    ['каждую вторую', 2, 10],
+  ])('Pipedrive прячет %s запись: видимые все, запросов не вдвое', async (_, every, count) => {
+    const all = Array.from({ length: 1000 }, (_, i) => i + 1)
+    const visible = (id: number) => id % every !== 0
+    const { fetch, calls } = fakeFetch((url) => {
+      const start = Number(url.searchParams.get('start'))
+      const next = start + 100
+      const shown = all.slice(start, next).filter(visible)
+      return json({
+        success: true,
+        data: shown.map((id) => ({ id })),
+        additional_data: {
+          pagination: { more_items_in_collection: next < all.length, next_start: next },
+        },
+      })
+    })
+    const client = createPipedriveClient({ token: TOKEN, fetch, maxPages: 50, ...fakeClock() })
+    const read = (await client.getAll('/v1/notes')) as { id: number }[]
+    expect(read.map((item) => item.id)).toEqual(all.filter(visible))
+    expect(calls).toHaveLength(count)
+  })
+
   it('getAll: data = null — пустой список; не массив — ошибка', async () => {
     const empty = fakeFetch(() => json({ success: true, data: null }))
     expect(
