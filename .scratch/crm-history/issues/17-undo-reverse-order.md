@@ -1,7 +1,8 @@
 # Отмена двух операций в обратном порядке возвращает состояние до первой
 
 Type: task
-Status: open
+Status: done 2026-12-26T02:48Z
+PR: #562
 Blocked by: none
 Risk: high
 Source: решение управляющей сессии 2026-12-25 по разделу «Известные остатки» итогового отчёта, не слова владельца
@@ -33,16 +34,22 @@ Source: решение управляющей сессии 2026-12-25 по ра�
 
 - [ ] Тесты: этап, свои поля, статус с датой закрытия, метки, задачи, корзина, создание; А, Б, В в разном порядке; частичная и остановленная отмена; правка человека между А и Б, между Б и её отменой, после неё; отмена изменений ключа API.
   - evidence: test-run pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51866799324, «тесты 1–6» success: apps/api/src/history/undo/reverse-order.test.ts, 59 из 59 · linux - · 069c890ae923094d32c5d41832d249703d326b31
+  - evidence: review pass · PR #562 · - - · 03d8e22006b58c58526eddb5d5bbb8aeede473e0
 - [ ] Предпросмотр отмены показывает то же, что сделает отмена.
   - evidence: test-run pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51866799324, «тесты 1–6» success: каждая отмена в reverse-order.test.ts сверяет числа и строки предпросмотра с отчётом · linux - · 069c890ae923094d32c5d41832d249703d326b31
+  - evidence: review pass · PR #562 · - - · 03d8e22006b58c58526eddb5d5bbb8aeede473e0
 - [ ] Замер 10 000 сделок до и после.
   - evidence: test-run pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51866799324, задания 160354323395 и 160354323578 success: одна операция +1 % и −3 %, отмена Б +1 % и +5 % · linux - · 069c890ae923094d32c5d41832d249703d326b31
+  - evidence: review pass · PR #562 · - - · 03d8e22006b58c58526eddb5d5bbb8aeede473e0
 - [ ] Замер отмены изменений ключа у 10 000 контактов с телефонами и почтой до и после.
   - evidence: test-run pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51866799324, задание 160354323559 (пара 1, сначала main): одна операция +2,7 %, отмена Б +5,4 %; пара 2 ещё идёт · linux - · 069c890ae923094d32c5d41832d249703d326b31
+  - evidence: review pass · PR #562 · - - · 03d8e22006b58c58526eddb5d5bbb8aeede473e0
 - [ ] Намеренные поломки пойманы.
   - evidence: test-run pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51866799324, «поломки» success, 29 из 29, исходные тесты зелёные · linux - · 069c890ae923094d32c5d41832d249703d326b31
+  - evidence: review pass · PR #562 · - - · 03d8e22006b58c58526eddb5d5bbb8aeede473e0
 - [ ] `pnpm verify` зелёный (CI).
   - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51877424788 · ci - · 0f7155baacd5e3871304c6d32dbaf363f2e5f96f
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51882296958 · ci - · 03d8e22006b58c58526eddb5d5bbb8aeede473e0
 
 Проверка: линза правильности (`correctness`) с вниманием к потере данных.
 
