@@ -1068,6 +1068,22 @@ describe('отмена нескольких операций', () => {
     expect(await dealOf(id)).toMatchObject({ amount: 100, currency: 'UAH' })
   })
 
+  it('сумма и валюта: между правками ключа ту же сумму ставила Б, её отмену остановили — отмена А сумму ключа не ставит', async () => {
+    const ids = [await insertDeal(), await insertDeal()]
+    const key = await newKey()
+    for (const id of ids) await send(key, 'PATCH', `/deals/${id}`, { amount: 130 })
+    await stopUndo(await bulk(ids, ['deals.amount', { amount: 150, currency: 'UAH' }]))
+    const amounts = await Promise.all(ids.map(async (id) => (await dealOf(id)).amount))
+    expect([...amounts].sort()).toEqual([130, 150])
+    const id = ids[amounts.indexOf(130)] ?? ''
+    await send(key, 'PATCH', `/deals/${id}`, { amount: 150 })
+    const a = await bulk([id], ['deals.amount', { amount: 100, currency: 'UAH' }])
+    await send(key, 'PATCH', `/deals/${id}`, { currency: 'EUR' })
+    expect(outcomes(await undo(key), id)).toEqual({ amount: 'reverted', currency: 'reverted' })
+    expect(outcomes(await undo(a), id)).toEqual({ amount: 'CHANGED_AFTER' })
+    expect(await dealOf(id)).toMatchObject({ amount: 100, currency: 'UAH' })
+  })
+
   it('сумма и валюта: до ключа ту же сумму ставила Б, вернули её мимо истории — отмена А сумму ключа не ставит', async () => {
     const id = await insertDeal()
     const key = await newKey()
