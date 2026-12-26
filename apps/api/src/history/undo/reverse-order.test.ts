@@ -737,14 +737,121 @@ describe('отмена нескольких операций', () => {
     },
   )
 
-  it.each([
-    ['ключ до А менял только валюту', [{ currency: 'EUR' }, { currency: 'UAH' }]],
-    ['ключ до А менял и сумму', [{ amount: 130 }]],
-  ])('сумма и валюта: %s, сумму сменил человек — отмена А возвращает её', async (_name, edits) => {
+  it.each<[string, object[], object, object, string]>([
+    ['сумму', [{ amount: 200, currency: 'UAH' }], { amount: 150 }, { currency: 'EUR' }, 'amount'],
+    [
+      'валюту',
+      [{ amount: 100, currency: 'USD' }],
+      { currency: 'EUR' },
+      { amount: 200 },
+      'currency',
+    ],
+    [
+      'сумму дважды',
+      [
+        { amount: 200, currency: 'UAH' },
+        { amount: 250, currency: 'UAH' },
+      ],
+      { amount: 150 },
+      { currency: 'EUR' },
+      'amount',
+    ],
+  ])(
+    'сумма и валюта: между ключом и А меняли %s и отменили — отмена А значение ключа не ставит',
+    async (_name, nested, first, second, field) => {
+      const id = await insertDeal()
+      const key = await newKey()
+      await send(key, 'PATCH', `/deals/${id}`, first)
+      const jobs: string[] = []
+      for (const params of nested) jobs.push(await bulk([id], ['deals.amount', { ...params }]))
+      for (const job of jobs.reverse()) {
+        expect(outcomes(await undo(job), id)).toEqual({ [field]: 'reverted' })
+      }
+      const a = await bulk([id], ['deals.amount', { amount: 100, currency: 'UAH' }])
+      await send(key, 'PATCH', `/deals/${id}`, second)
+      expect(outcomes(await undo(key), id)).toEqual({ amount: 'reverted', currency: 'reverted' })
+
+      const report = await undo(a)
+
+      expect(await dealOf(id)).toMatchObject({ amount: 100, currency: 'UAH' })
+      expect(outcomes(report, id)).toEqual({ [field]: 'CHANGED_AFTER' })
+    },
+  )
+
+  it.each<[string, object, object, object, object]>([
+    ['сумму', { amount: 150 }, { amount: 100 }, { currency: 'EUR' }, { amount: 300 }],
+    ['валюту', { currency: 'EUR' }, { currency: 'UAH' }, { amount: 200 }, { currency: 'USD' }],
+  ])(
+    'сумма и валюта: после отмены Б ключ А ещё раз сменил %s — отмена А значение Б не ставит',
+    async (_name, first, back, second, last) => {
+      const id = await insertDeal()
+      const [a, b] = [await newKey(), await newKey()]
+      await send(b, 'PATCH', `/deals/${id}`, first)
+      await send(a, 'PATCH', `/deals/${id}`, back)
+      await send(b, 'PATCH', `/deals/${id}`, second)
+      expect(outcomes(await undo(b), id)).toEqual({ amount: 'reverted', currency: 'reverted' })
+      await send(a, 'PATCH', `/deals/${id}`, last)
+      const left = await dealOf(id)
+
+      const report = await undo(a)
+
+      expect(await dealOf(id)).toEqual(left)
+      expect(outcomes(report, id)).toEqual({ [Object.keys(last)[0] ?? '']: 'CHANGED_AFTER' })
+    },
+  )
+
+  it('сумма и валюта: А сменила валюту до правок Б, а сумму после — отмена А возвращает обе', async () => {
+    const id = await insertDeal()
+    const [a, b] = [await newKey(), await newKey()]
+    await send(a, 'PATCH', `/deals/${id}`, { currency: 'USD' })
+    await send(b, 'PATCH', `/deals/${id}`, { amount: 150 })
+    await send(a, 'PATCH', `/deals/${id}`, { amount: 100 })
+    await send(b, 'PATCH', `/deals/${id}`, { currency: 'EUR' })
+    expect(outcomes(await undo(b), id)).toEqual({ amount: 'reverted', currency: 'reverted' })
+    expect(await dealOf(id)).toMatchObject({ amount: 100, currency: 'USD' })
+    expect(outcomes(await undo(a), id)).toEqual({ amount: 'reverted', currency: 'reverted' })
+    expect(await dealOf(id)).toMatchObject({ amount: 100, currency: 'UAH' })
+  })
+
+  it('сумма и валюта: отмена Б сумму не вернула — отмена А возвращает сумму Б', async () => {
+    const id = await insertDeal()
+    const [a, b] = [await newKey(), await newKey()]
+    await send(b, 'PATCH', `/deals/${id}`, { amount: 150 })
+    await send(a, 'PATCH', `/deals/${id}`, { amount: 100 })
+    for (const currency of ['EUR', 'UAH']) await send(b, 'PATCH', `/deals/${id}`, { currency })
+    await send(b, 'PATCH', `/deals/${id}`, { title: 'Від ключа' })
+    await setDeal(id, { amount: 170 })
+    expect(outcomes(await undo(b), id)).toEqual({
+      title: 'reverted',
+      amount: 'CHANGED_AFTER',
+      currency: 'CHANGED_AFTER',
+    })
+    await send(a, 'PATCH', `/deals/${id}`, { amount: 300 })
+    expect(outcomes(await undo(a), id)).toEqual({ amount: 'reverted' })
+    expect(await dealOf(id)).toMatchObject({ amount: 150, currency: 'UAH' })
+  })
+
+  it('сумма и валюта: сумму до А записали мимо истории — отмена А возвращает её', async () => {
+    const id = await insertDeal()
+    const key = await newKey()
+    await send(key, 'PATCH', `/deals/${id}`, { amount: 150 })
+    await setDeal(id, { amount: 170 })
+    const a = await bulk([id], ['deals.amount', { amount: 100, currency: 'UAH' }])
+    await send(key, 'PATCH', `/deals/${id}`, { currency: 'EUR' })
+    expect(outcomes(await undo(key), id)).toEqual({ amount: 'reverted', currency: 'reverted' })
+    expect(outcomes(await undo(a), id)).toEqual({ amount: 'reverted' })
+    expect(await dealOf(id)).toMatchObject({ amount: 170, currency: 'UAH' })
+  })
+
+  it.each<[string, object[], number[]]>([
+    ['ключ до А менял только валюту', [{ currency: 'EUR' }, { currency: 'UAH' }], [150]],
+    ['ключ до А менял и сумму', [{ amount: 130 }], [150]],
+    ['ключ до А ставил ту же сумму', [{ amount: 150 }], [120, 150]],
+  ])('сумма и валюта: %s, сумму сменил человек — отмена А возвращает её', async (_, edits, own) => {
     const id = await insertDeal()
     const key = await newKey()
     for (const edit of edits) await send(key, 'PATCH', `/deals/${id}`, edit)
-    await send(human, 'PATCH', `/deals/${id}`, { amount: 150 })
+    for (const amount of own) await send(human, 'PATCH', `/deals/${id}`, { amount })
     const a = await bulk([id], ['deals.amount', { amount: 100, currency: 'UAH' }])
     await send(key, 'PATCH', `/deals/${id}`, { currency: 'USD' })
     expect(outcomes(await undo(key), id)).toMatchObject({ currency: 'reverted' })
@@ -999,6 +1106,22 @@ describe('отмена нескольких операций', () => {
     expect(outcomes(report, written)).toEqual({ запись: 'CHANGED_AFTER_CREATE' })
     const trashed = await Promise.all(ids.map(async (id) => (await dealOf(id)).trashed))
     expect(trashed).toEqual([true, false, false])
+  })
+
+  it('созданное ключом: правки суммы и валюты вокруг его собственной отменили — в корзину', async () => {
+    const [a, b] = [await newKey(), await newKey()]
+    const { id } = await send<{ id: string }>(a, 'POST', '/deals', {
+      title: 'Створена',
+      pipelineId: main.id,
+      amount: 100,
+      currency: 'UAH',
+    })
+    await send(b, 'PATCH', `/deals/${id}`, { amount: 150 })
+    await send(a, 'PATCH', `/deals/${id}`, { amount: 100 })
+    await send(b, 'PATCH', `/deals/${id}`, { currency: 'EUR' })
+    expect(outcomes(await undo(b), id)).toEqual({ amount: 'reverted', currency: 'reverted' })
+    expect(outcomes(await undo(a), id)).toEqual({ запись: 'reverted' })
+    expect((await dealOf(id)).trashed).toBe(true)
   })
 
   it('задачи, созданные операцией: перенос дат отменили — убираются', async () => {

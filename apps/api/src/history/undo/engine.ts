@@ -26,7 +26,13 @@ import type {
 } from './registry.ts'
 import { countItems, type PlannedItem, withoutClosedDeals, writeItems } from './report.ts'
 import { returningFromTrash } from './returning.ts'
-import { STATE_FIELDS, sameValue, type UndoneRows, undoneEdits } from './undone.ts'
+import {
+  STATE_FIELDS,
+  sameValue,
+  type UndoneEdits,
+  type UndoneRows,
+  undoneEdits,
+} from './undone.ts'
 
 // Движок отката операций истории (тикет crm-history/03; .scratch/crm-history/spec.md, «Как идёт
 // откат», «Права»; ADR 0003, 0006). Получает, что откатить (операцию или ключ и период) и кто
@@ -485,11 +491,15 @@ export const skipWhole = (
 /** Почему сверяемое поле не вернуть. */
 type FieldProblem = Pick<PlannedItem, 'reason'> & Partial<Pick<PlannedItem, 'detail'>>
 
-/** Сверка поля с историей и обработчиком; null — вернуть можно (или уже как было). */
+/**
+ * Сверка поля с историей и обработчиком; null — вернуть можно (или уже как было). `stale` — прежнее
+ * значение поставила операция, которую саму уже отменили (undone.ts).
+ */
 function fieldProblem(
   field: string,
   target: TargetField,
   state: UndoFieldState | undefined,
+  stale: boolean,
 ): FieldProblem | null {
   if (target.unknown || !state) return { reason: 'NOT_UNDOABLE' }
   if (state.unavailable && state.refusal !== undefined) {
@@ -499,6 +509,8 @@ function fieldProblem(
   if (sameValue(field, state.current, target.before)) return null
   // Значение записали мимо истории (синхронизация Pipedrive): тоже поздняя правка, автора нет.
   if (!sameValue(field, state.current, target.after)) return { reason: 'CHANGED_AFTER' }
+  // Вернулось бы значение операции, которую уже отменили: у отмены нет и автора правки.
+  if (stale) return { reason: 'CHANGED_AFTER' }
   if (state.refusal !== undefined && !target.settled) {
     return { reason: 'REFUSED', detail: state.refusal }
   }
@@ -539,8 +551,8 @@ async function untouchedPartners(
 
 /**
  * План по записям `refs` (запись в отчёт и изменения не делаются): одна функция для предпросмотра
- * и отката. `lock` — заблокировать строки записей до конца транзакции (откат); `undone` — строки
- * истории, которые откату не мешают (undone.ts): вызывающий находит их один раз на порцию.
+ * и отката. `lock` — заблокировать строки записей до конца транзакции (откат); `undone` —
+ * операции, отменённые позже (undone.ts): вызывающий находит их один раз на порцию.
  */
 export async function planRecords(
   trx: Transaction<Database>,
@@ -548,7 +560,7 @@ export async function planRecords(
   ctx: UndoContext,
   operationIds: readonly string[],
   refs: readonly RecordRef[],
-  { lock, undone }: { lock: boolean; undone: UndoneRows },
+  { lock, undone }: { lock: boolean; undone: UndoneEdits },
 ): Promise<RecordPlan[]> {
   const plans = new Map<string, RecordPlan>()
   const types = [...new Set(refs.map((r) => r.entityType))]
@@ -616,7 +628,7 @@ async function planGroup(
   operationIds: readonly string[],
   type: string,
   group: readonly RecordRef[],
-  { lock, bulk, undone }: { lock: boolean; bulk: boolean; undone: UndoneRows },
+  { lock, bulk, undone }: { lock: boolean; bulk: boolean; undone: UndoneEdits },
 ): Promise<RecordPlan[]> {
   const linked = bulk ? new Map([...handler.linked, ...handler.bulkLinked]) : handler.linked
   const returnable = (field: string) =>
@@ -655,7 +667,7 @@ async function planGroup(
   const at = (alias: string) => sql.raw(`coalesce(${alias}recorded_at, ${alias}occurred_at)`)
 
   /** Строки операций, отменённых позже, и их отмен: чужие, но откату не мешают. */
-  const undoneIds = sql`${[...undone]}::uuid[]`
+  const undoneIds = sql`${[...undone.rows]}::uuid[]`
 
   // Поле → значение до изменений операций и «итог уже равен ему»: последнее значение в истории
   // совпадает с ним (поменяли и вернули). Такое поле возвращать не нужно — обработчик его не
@@ -862,7 +874,8 @@ async function planGroup(
     const problems = new Map<string, FieldProblem>()
     for (const [field, target] of fields) {
       if (!inspects(field) || problems.has(groupOf(field))) continue
-      const problem = fieldProblem(field, target, inspected?.get(field))
+      const stale = undone.stale.has(`${id}/${field}`)
+      const problem = fieldProblem(field, target, inspected?.get(field), stale)
       if (problem) problems.set(groupOf(field), problem)
     }
     for (const [field, value] of partners.get(id) ?? []) {
@@ -975,7 +988,7 @@ async function planAll(
   for (let i = 0; i < refs.length; i += PLAN_BATCH) {
     const batch = refs.slice(i, i + PLAN_BATCH)
     const found = await undoneEdits(trx, registry, ctx, operationIds, batch)
-    for (const id of found) undone.add(id)
+    for (const id of found.rows) undone.add(id)
     const options = { lock: false, undone: found }
     plans.push(...(await planRecords(trx, registry, ctx, operationIds, batch, options)))
   }

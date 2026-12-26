@@ -45,7 +45,7 @@ export async function trashedByOperations(
   `.execute(db)
   if (inTrash.rows.length === 0) return new Set()
   const trashedIds = inTrash.rows.map((row) => row.id)
-  const sought = await undoneRows(db, {
+  const { rows: sought } = await undoneRows(db, {
     type,
     ids: trashedIds.filter((id) => !found?.ids.has(id)),
     operationIds,

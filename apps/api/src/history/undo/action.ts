@@ -26,7 +26,7 @@ import { emitOperationUndone } from './events.ts'
 import { lockPortion } from './locks.ts'
 import type { UndoContext, UndoRegistry } from './registry.ts'
 import { reportedKeys, undoCounts, writeItems } from './report.ts'
-import { type UndoneRows, undoneEdits } from './undone.ts'
+import { type UndoneEdits, undoneEdits } from './undone.ts'
 import { executeUnit, refusalCode, unitsOf } from './units.ts'
 
 // Действие исполнителя массовых операций `history.undo` (тикет crm-history/03): откат идёт
@@ -106,8 +106,8 @@ interface PortionUnits {
   done: Set<string>
   /** Записи всех этих групп. */
   members: readonly RecordRef[]
-  /** Строки их истории, которые отмене не мешают (undone.ts): ищутся перед первой записью порции. */
-  undone?: UndoneRows
+  /** Операции, отменённые позже (undone.ts): ищутся перед первой записью порции. */
+  undone?: UndoneEdits
 }
 
 /** Действие отката с обработчиками видов записей `registry`. */
