@@ -13,7 +13,13 @@ import { createServer, type Server } from 'node:http'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { inspect } from 'node:util'
-import { assertRestrictedRole, createDb, ensureAppLoginRole, migrateToLatest } from '@alpi/db'
+import {
+  analyzeDatabase,
+  assertRestrictedRole,
+  createDb,
+  ensureAppLoginRole,
+  migrateToLatest,
+} from '@alpi/db'
 import { type PersistentDatabase, startPersistentDatabase } from '@alpi/db/testing'
 import {
   databaseUrls,
@@ -131,7 +137,10 @@ async function start(): Promise<void> {
   const serviceDb = createDb(urls.service)
   try {
     const applied = await migrateToLatest(serviceDb)
-    if (applied.length > 0) say(`Применено миграций: ${applied.length}`)
+    if (applied.length > 0) {
+      say(`Применено миграций: ${applied.length}`)
+      await analyzeDatabase(serviceDb, say)
+    }
     await ensureAppLoginRole(serviceDb, { user: urls.appUser, password: secrets.appPassword })
     const appDb = createDb(urls.app)
     try {

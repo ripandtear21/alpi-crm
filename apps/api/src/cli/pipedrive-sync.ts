@@ -45,7 +45,7 @@ import { chmod, mkdir, rm, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
-import { assertRestrictedRole, createDb, type Database } from '@alpi/db'
+import { analyzeDatabase, assertRestrictedRole, createDb, type Database } from '@alpi/db'
 import type { Kysely } from 'kysely'
 import { MIN_FREE_MB_WRONG, readMinFreeMb } from '../config.ts'
 import { createPipedriveClient, PipedriveError } from '../pipedrive-filters/client.ts'
@@ -467,6 +467,9 @@ async function runLoadCommand(
     const failures = loadFailures(result)
     const reviews = loadReviews(result)
     for (const line of [...failures, ...reviews]) out.error(line)
+    // Последние записи загрузки в статистику базы ещё не попали (тикет crm-build/44). После итога:
+    // прерванный сбор его не отнимет.
+    if (!dryRun) await analyzeDatabase(serviceDb, (message) => out.log(redact(message)))
     return failures.length > 0 ? 1 : reviews.length > 0 ? LOAD_REVIEW : 0
   } catch (error) {
     out.error(`Загрузка остановлена: ${redact(describeError(error))}`)

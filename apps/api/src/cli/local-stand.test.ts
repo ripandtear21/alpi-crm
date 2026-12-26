@@ -222,6 +222,12 @@ afterAll(async () => {
 })
 
 onPosix('поднятый стенд', () => {
+  it('первый запуск применил миграции и собрал статистику базы', () => {
+    expect(output).toMatch(
+      /Применено миграций: \d+\nСобираю статистику базы…\nСтатистика базы собрана за /,
+    )
+  })
+
   it('база, API и клиент отвечают только на 127.0.0.1', async () => {
     const apiPort = Number(/API слушает порт (\d+)/.exec(standLog())?.[1])
     const ports = [run().dbPort, apiPort, Number(new URL(webUrl).port)]
@@ -443,7 +449,10 @@ onPosix('остановка, повторный запуск и удаление
 
     // Вкладка CRM осталась открытой и спрашивает раньше, чем поднялся API.
     const early = firstAnswer(`${webUrl}/api/health`)
+    const before = output.length
     webUrl = await up()
+    // Новых миграций нет: статистика не собирается, запуск не дольше прежнего.
+    expect(output.slice(before)).not.toContain('Собираю статистику')
     expect([200, 502]).toContain(await early)
     expect(standLog()).toContain('database system was shut down at')
     // Вход прошлого запуска действует: ключ подписи cookie тот же.
