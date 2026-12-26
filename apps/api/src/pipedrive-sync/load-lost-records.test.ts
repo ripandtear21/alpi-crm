@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest'
 import { createPipedriveClient } from '../pipedrive-filters/client.ts'
 import { loadFailures, loadReviews, renderLoadReport } from './load.ts'
 import { AMOUNT_OUTSIDE } from './load-check.ts'
-import { deal, LOAD_TOKEN, participantItems } from './load-fake.ts'
+import { CITY_KEY, deal, LOAD_TOKEN } from './load-fake.ts'
 import { runPoll } from './poll.ts'
 import { runReconcile } from './reconcile.ts'
 import { lead } from './sync-fake.ts'
@@ -252,7 +252,7 @@ describe('записи, которые пропали бы из списков �
       if (path === '/api/v2/deals/archived') {
         fake.change('deals', 1007, { value: 150, update_time: DURING })
         fake.change('deals', 1008, { value: -20, update_time: DURING })
-        fake.state.participants.set(1010, participantItems([910, 912]))
+        fake.state.participants.set(1010, [910, 912])
         fake.change('deals', 1010, { update_time: DURING })
       }
       // Сделки прочитаны оба раза; эта правка раньше самой новой прочитанной записи.
@@ -288,6 +288,47 @@ describe('записи, которые пропали бы из списков �
       where l.entity_type = 'deal' and l.external_id = '1009'
     `.execute(base.owner)
     expect(titles).toEqual([{ title: 'Після списків' }])
+  })
+
+  it('сделку, лид и заметку перенесли в другой проект, пока списки читались: в прежнем следов нет', async () => {
+    const [moved = ''] = LEADS
+    const base = await openBase('moved_deal', ({ deals, leads }) => {
+      // У контакта 922 это единственная сделка, а «Місто» во «Франче» заполнено только у неё.
+      deals.set(1022, { ...deals.get(1022), custom_fields: { [CITY_KEY]: 'Львів' } })
+      // Контакт 924 — «Франча»; лиды — в ALPI.
+      leads.set(moved, lead(moved, { person_id: 924 }))
+    })
+    const { fake } = base
+    const { leads } = fake.state
+    const client = changing(base, (path, n) => {
+      if (path === '/api/v2/deals/archived' && n === 1) {
+        fake.change('deals', 1022, { pipeline_id: 1, stage_id: 11, update_time: DURING })
+      }
+      if (path === '/v1/leads' && n === 2) {
+        leads.set(moved, { ...leads.get(moved), person_id: 911, update_time: DURING })
+      }
+      // Сделка 1003 — ALPI, 1004 — «Франч».
+      if (path === '/v1/notes' && n === 2) {
+        fake.change('notes', 4003, { deal_id: 1004, update_time: '2026-12-14 09:00:30' })
+      }
+    })
+    const result = await loaded(base, { client })
+    expect([loadFailures(result), loadReviews(result)]).toEqual([[], []])
+    // Со ссылками записей из корзины: и там её быть не должно.
+    const { rows } = await sql<{ type: string; code: string }>`
+      select l.entity_type as type, p.code from external_link l
+      join project p on p.id = l.project_id
+      where (l.entity_type, l.external_id) in (('deal', '1022'), ('contact', '922'),
+        ('contact', '924'), ('field', ${CITY_KEY}), ('note', '4003'))
+      order by 1, 2
+    `.execute(base.owner)
+    expect(rows).toEqual([
+      { type: 'contact', code: 'alpi' },
+      { type: 'contact', code: 'franch' },
+      { type: 'deal', code: 'alpi' },
+      { type: 'field', code: 'alpi' },
+      { type: 'note', code: 'franch' },
+    ])
   })
 
   it('сделку перенесли из воронки «не переносить», пока списки читались: её заметка в CRM', async () => {

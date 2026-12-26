@@ -43,7 +43,6 @@ import {
   fetchParticipants,
   fieldFailures,
   idField,
-  isEarlier,
   isNotFound,
   LOAD_ENTITIES,
   type LoadClient,
@@ -56,7 +55,6 @@ import {
   type References,
   recordId,
   refused,
-  repeats,
   type WritePlace,
 } from './entities.ts'
 import { FIELD_ENTITY_NAMES, PIPEDRIVE_FIELD_GROUP } from './field-groups.ts'
@@ -992,13 +990,13 @@ async function fillParticipants(
   const known = new Set<number>()
   for await (const raw of ctx.items(list)) known.add(recordId(raw) ?? 0)
   const routes = await ctx.routes()
-  const repeated = await repeats(ctx.items('deals'), recordId)
   async function* absent() {
-    const left = new Map(repeated)
-    for await (const raw of ctx.items('deals')) {
-      if (isEarlier(left, recordId(raw) ?? 0)) continue
+    const seen = new Set(known)
+    for await (const raw of ctx.latest('deals')) {
       const record = participantsAsk(raw, routes)
-      if (record && !known.has(record.id)) yield record
+      if (!record || seen.has(record.id)) continue
+      seen.add(record.id)
+      yield record
     }
   }
   let rows = 0

@@ -15,14 +15,12 @@ import {
   type EntityResult,
   entityDef,
   idField,
-  isEarlier,
   LOAD_ENTITIES,
   type LoadContext,
   type LoadEntity,
   leadsInBoth,
   ownerOf,
   recordId,
-  repeats,
 } from './entities.ts'
 import { tableGroup } from './field-groups.ts'
 import { filledFieldKeys, isPurchaseField, LABEL_FIELD_KEY, UNMAPPED_FIELD } from './fields.ts'
@@ -52,7 +50,7 @@ import { trashedBySync } from './trash-links.ts'
 //   Причина, которой в списке нет, — тоже: новая проблема не должна пройти молча.
 // - Записанная с открытой PENDING_LINK (связанной записи нет) — записана и отдельно посчитана в
 //   `waiting`; не записанная из-за связи — `skipped` с этим кодом. Отложенного без следа нет.
-// - Повтор id в списке — та же запись: судят последнюю, прежние — в `repeated`. Лид из обоих
+// - Повтор id в списке — та же запись: судят самую новую, остальные — в `repeated`. Лид из обоих
 //   списков — тоже одна запись (leadsInBoth).
 // - Поле Pipedrive записывается, только когда у него есть значения (entities.ts, filledByProject).
 // - Тем же проходом считаются записанные задачи по вариантам важности (тикет 38) и записанные поля,
@@ -354,9 +352,6 @@ const PAGE_ROWS = 10_000
 
 /** Ключ записи в наборе: номера — числами, иначе набор задач в несколько раз больше. */
 const idKey = (id: string): string | number => (/^[1-9]\d{0,14}$/.test(id) ? Number(id) : id)
-
-/** Номер записи списка: у поля — ключ, у поля v2 — код; нет — «0». */
-const listId = (raw: Raw): string => String(raw.id ?? raw.key ?? raw.field_code ?? 0)
 
 /** Страницы `read` по возрастанию `id`; пустая или неполная — последняя. */
 async function* byPages<T extends { id: string }>(
@@ -865,16 +860,17 @@ export async function checkLists(
   let asked = 0
 
   const both = state.written.has('lead') ? await leadsInBoth(ctx) : new Map<string, ArchiveList>()
-  /** Записи списка; `old` — о том же номере есть запись новее, судят её. */
+  /** Записи списка; `repeat` — о том же номере судят по другой записи. */
   async function* entries(list: ArchiveList) {
-    const left = await repeats(ctx.items(list), (item) => {
-      const id = listId((item ?? {}) as Raw)
-      return id === '0' ? null : idKey(id)
-    })
+    const isOld = await ctx.outdated(list)
+    const seen = new Set<string | number>()
     for await (const item of ctx.items(list)) {
       const raw = (typeof item === 'object' && item !== null ? item : {}) as Raw
-      const id = listId(raw)
-      yield { raw, id, old: isEarlier(left, idKey(id)) || (both.get(id) ?? list) !== list }
+      const id = String(raw.id ?? raw.key ?? raw.field_code ?? 0)
+      const key = idKey(id)
+      const repeat = isOld(raw) || seen.has(key) || (both.get(id) ?? list) !== list
+      if (!repeat && id !== '0') seen.add(key)
+      yield { raw, id, repeat }
     }
   }
 
@@ -911,11 +907,11 @@ export async function checkLists(
     const verdictOf = await judge(list)
     const waits = (id: string) =>
       has(RECORDS, list) && issues.get(`${RECORDS[list].issue}:${id}`)?.has(PENDING_LINK) === true
-    for await (const { raw, id, old } of entries(list)) {
+    for await (const { raw, id, repeat } of entries(list)) {
       if (list === 'deal_products') withoutLines.delete(idField(raw, 'deal_id') ?? 0)
       if (list === 'deal_participants' && raw.asked === true) asked += 1
       out.records += 1
-      if (old) {
+      if (repeat) {
         out.repeated += 1
         continue
       }
@@ -985,7 +981,7 @@ export async function checkLists(
     const entity = entityOf.get(list)
     if (entity !== undefined && !checks.has(list)) checks.set(list, await check(list, entity))
     else if (entity === undefined && wanted.delete(list)) {
-      for await (const { raw, old } of entries(list)) if (!old) note(list, raw)
+      for await (const { raw, repeat } of entries(list)) if (!repeat) note(list, raw)
     }
   }
   return {

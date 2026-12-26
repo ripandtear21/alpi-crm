@@ -246,6 +246,9 @@ export async function* inParts(
   if (part.length > 0) yield part
 }
 
+/** Списки со вторым чтением (withReturned): одна запись бывает в них в двух версиях. */
+const READ_TWICE: ReadonlySet<ArchiveList> = new Set<ArchiveList>(['deals', 'leads', 'notes'])
+
 /**
  * Списки, которые загрузка и ночная сверка читают записью за записью: по расчёту все вместе — больше 3 ГБ
  * в памяти. Остальные — справочники и описания полей.
@@ -305,6 +308,14 @@ export interface LoadContext {
   items(name: ArchiveList, skip?: number, only?: ReadonlySet<number>): AsyncIterable<unknown>
   /** Те же записи для прохода, которому `custom_fields` не нужны: у сверки их в записях нет. */
   brief(name: ArchiveList): AsyncIterable<unknown>
+  /**
+   * Проверка записи списка: в нём же есть версия новее. Сделку, лид или заметку, которые изменили, пока
+   * список читали, он держит дважды (withReturned): решает новая, иначе сделка, которую перенесли в
+   * воронку другого проекта, оставила бы след в обоих.
+   */
+  outdated(name: ArchiveList): Promise<(raw: unknown) => boolean>
+  /** Записи списка без прежних версий; без `full` — как `brief`. */
+  latest(name: ArchiveList, full?: 'full'): AsyncIterable<unknown>
   /** Записей в списке. */
   count(name: ArchiveList): Promise<number>
   /** Строки товаров сделок `deals` в порядке списка `deal_products`. */
@@ -403,6 +414,18 @@ export function createLoadContext(
   }
   const brief = (name: ArchiveList) =>
     archive?.brief && !lists.has(name) ? stored(name, archive.brief(name)) : items(name)
+  const versions = new Map<ArchiveList, ReturnType<typeof repeatedVersions>>()
+  const outdated = async (name: ArchiveList) => {
+    if (!READ_TWICE.has(name)) return () => false
+    const found = versions.get(name) ?? repeatedVersions(brief(name))
+    versions.set(name, found)
+    const newest = await found
+    return (raw: unknown) => versionOf(raw) < (newest.get(recordKey(raw) ?? '') ?? 0)
+  }
+  async function* latest(name: ArchiveList, full?: 'full'): AsyncGenerator<unknown> {
+    const isOld = await outdated(name)
+    for await (const raw of full ? items(name) : brief(name)) if (!isOld(raw)) yield raw
+  }
   const lines = once(async () => (archive ? archive.dealLines() : null))
   const users = once(async () => {
     const result = emptyResult()
@@ -423,7 +446,7 @@ export function createLoadContext(
     const homes = new Set<PartyEntity>()
     const unread = await unreadPlaces(db, ctx.unread)
     const complete = ctx.complete && !unread.lost
-    for await (const raw of brief('deals')) {
+    for await (const raw of latest('deals')) {
       if (complete) homes.add('contact')
       indexer.addDeal(raw)
     }
@@ -433,7 +456,7 @@ export function createLoadContext(
     }
     for (const person of unread.persons) indexer.addPerson(person)
     for await (const raw of items('deal_participants')) indexer.addParticipants(raw)
-    for await (const raw of items('leads')) indexer.addLead(raw)
+    for await (const raw of latest('leads')) indexer.addLead(raw)
     return { ...indexer.index, complete, homes, short: await hasIncompleteList(db), unread }
   })
   const routes = once(async () => {
@@ -446,16 +469,14 @@ export function createLoadContext(
     const pipelines = await skippedPipelines.get()
     const found = new Set<number>()
     if (pipelines.size === 0) return found
-    for await (const raw of brief('deals')) {
+    for await (const raw of latest('deals')) {
       const id = recordId(raw)
-      if (id === null) continue
-      // Сделка пришла дважды — решает последняя запись.
-      if (pipelines.has(idField(raw, 'pipeline_id') ?? 0)) found.add(id)
-      else found.delete(id)
+      if (id !== null && pipelines.has(idField(raw, 'pipeline_id') ?? 0)) found.add(id)
     }
     return found
   })
   const changed = (name: ArchiveList) => {
+    versions.delete(name)
     if (['deals', 'persons', 'deal_participants', 'leads'].includes(name)) index.reset()
     if (name === 'deals') skippedDeals.reset()
     if (name === 'deal_products') lines.reset()
@@ -471,6 +492,8 @@ export function createLoadContext(
     list,
     items,
     brief,
+    outdated,
+    latest,
     count: async (name) =>
       archive && !lists.has(name) ? archive.count(name) : (await list(name)).length,
     async dealLines(deals) {
@@ -582,30 +605,24 @@ export function maxUpdateTime(records: Iterable<unknown>): Date | null {
   return max
 }
 
-/**
- * Номера, которые в списке не один раз: номер → сколько ещё записей о нём после первой. Запись
- * могли изменить, пока список читали (withReturned), и судят о ней по последней (isEarlier).
- */
-export async function repeats(
-  items: AsyncIterable<unknown>,
-  keyOf: (raw: unknown) => string | number | null,
-): Promise<Map<string | number, number>> {
-  const seen = new Set<string | number>()
-  const left = new Map<string | number, number>()
-  for await (const raw of items) {
-    const key = keyOf(raw)
-    if (key === null) continue
-    if (seen.has(key)) left.set(key, (left.get(key) ?? 0) + 1)
-    else seen.add(key)
-  }
-  return left
-}
+/** Версия записи: `update_time`, мс; нет — 0. */
+const versionOf = (raw: unknown): number => updateTime(raw)?.getTime() ?? 0
 
-/** О номере `key` дальше в списке есть запись новее; `left` — repeats, обходом расходуется. */
-export function isEarlier(left: Map<string | number, number>, key: string | number): boolean {
-  const n = left.get(key) ?? 0
-  if (n > 0) left.set(key, n - 1)
-  return n > 0
+/** Номера, которые в `items` не один раз: номер → самая новая версия. */
+async function repeatedVersions(
+  items: AsyncIterable<unknown>,
+): Promise<Map<string | number, number>> {
+  const seen = new Map<string | number, number>()
+  const repeated = new Map<string | number, number>()
+  for await (const raw of items) {
+    const id = recordKey(raw)
+    if (id === null) continue
+    const known = seen.get(id)
+    const version = Math.max(known ?? 0, versionOf(raw))
+    seen.set(id, version)
+    if (known !== undefined) repeated.set(id, version)
+  }
+  return repeated
 }
 
 /**
@@ -692,27 +709,29 @@ export const CLOCK_GAP_MS = 5 * 60_000
  * изменились. Сделку или лид могут вернуть из архива, пока списки читаются: среди неархивных место
  * записи уже позади, и в списках её нет (тикет crm-pipedrive-sync/49). Заметка, которую поправили,
  * может перейти на прочитанную страницу: порядок заметок Pipedrive не описывает. `again` —
- * неархивные, изменённые с начала прохода.
+ * неархивные, изменённые с начала прохода: готовый параметр `updated_since`, вид которого у v1 и v2
+ * разный (`format`).
  */
 async function* withReturned(
   pages: AsyncIterable<unknown[]>,
   ctx: LoadContext,
-  again: (since: Date) => AsyncIterable<unknown[]>,
+  format: (since: Date) => Query,
+  again: (since: Query) => AsyncIterable<unknown[]>,
 ): AsyncGenerator<unknown[]> {
   /** Номер записи → время самой новой прочитанной версии. */
   const read = new Map<string | number | null, number>()
   const isNew = (raw: unknown) => {
     const id = recordKey(raw)
-    const time = updateTime(raw)?.getTime() ?? 0
-    if (time <= (read.get(id) ?? -1)) return false
-    read.set(id, time)
+    const version = versionOf(raw)
+    if (version <= (read.get(id) ?? -1)) return false
+    read.set(id, version)
     return true
   }
   for await (const page of pages) {
     for (const raw of page) isNew(raw)
     yield page
   }
-  for await (const page of again(new Date(ctx.startedAt.getTime() - CLOCK_GAP_MS))) {
+  for await (const page of again(format(new Date(ctx.startedAt.getTime() - CLOCK_GAP_MS)))) {
     const fresh = page.filter(isNew)
     if (fresh.length > 0) yield fresh
   }
@@ -929,7 +948,7 @@ export const ENTITIES: readonly EntityDef[] = [
       // Каталог товаров — в проекты, где у сделок есть товары (тикет 07 оставил выбор тикету
       // 15): products_count > 0, а без него (список прочитан без include_fields) — тоже.
       const productProjectIds = new Set<string>()
-      for await (const raw of ctx.brief('deals')) {
+      for await (const raw of ctx.latest('deals')) {
         const deal = raw as {
           pipeline_id?: unknown
           products_count?: unknown
@@ -944,7 +963,7 @@ export const ENTITIES: readonly EntityDef[] = [
         stages: await ctx.list('stages'),
         activityTypes: await ctx.list('activity_types'),
         products: await ctx.list('products'),
-        deals: ctx.brief('deals'),
+        deals: ctx.latest('deals'),
         // Воронка непрочитанной сделки не пустая.
         dealsComplete: ctx.complete && ctx.unread.deal.size === 0,
         productProjectIds,
@@ -1049,7 +1068,7 @@ export const ENTITIES: readonly EntityDef[] = [
     ...fetchBoth({
       deals: (client, ctx) => {
         const query = { include_fields: DEAL_INCLUDE_FIELDS }
-        return withReturned(dealPages(client, query), ctx, (since) =>
+        return withReturned(dealPages(client, query), ctx, v2Since, (since) =>
           client.getAllCursor('/api/v2/deals', { ...query, ...since }),
         )
       },
@@ -1081,10 +1100,12 @@ export const ENTITIES: readonly EntityDef[] = [
         fresh: ctx.fresh,
         confirmed: ctx.confirmed.deal,
       }
+      const isOld = await ctx.outdated('deals')
       return writeInSteps(ctx, 'deals', only, progress, async (part, result) => {
         for (const raw of part) {
           const id = recordId(raw) ?? 0
           await recordWrite(result, id, async () => {
+            if (isOld(raw)) return ['skipped']
             // Маршрут в проект вне загрузки — не пишется; без маршрута — NO_ROUTE пишет deals.ts.
             const project = routes.get(idField(raw, 'pipeline_id') ?? 0)
             if (project !== undefined && !ctx.projects.has(project)) return ['outside']
@@ -1111,8 +1132,8 @@ export const ENTITIES: readonly EntityDef[] = [
     ...fetchBoth({
       archived_leads: (client) => v1Pages(client, ARCHIVED_LEADS_PATH),
       leads: (client, ctx) =>
-        withReturned(v1Pages(client, LEADS_PATH), ctx, (since) =>
-          v1Pages(client, LEADS_PATH, v2Since(since)),
+        withReturned(v1Pages(client, LEADS_PATH), ctx, v2Since, (since) =>
+          v1Pages(client, LEADS_PATH, since),
         ),
     }),
     // Архивные — без updated_since: их опрос не читает, лид, ушедший в архив, догоняет сверка
@@ -1140,13 +1161,14 @@ export const ENTITIES: readonly EntityDef[] = [
         fresh: ctx.fresh,
       }
       const both = await leadsInBoth(ctx)
+      const isOld = await ctx.outdated('leads')
       for (const list of ['leads', 'archived_leads'] as const) {
         for await (const raw of ctx.items(list)) {
           const id = (raw as { id?: unknown } | null)?.id
           await recordWrite(result, typeof id === 'string' ? id : 0, async () => {
             // Лиды — в проекте по умолчанию; он вне загрузки — не пишутся.
             if (!ctx.projects.has(projectId)) return ['outside']
-            if ((both.get(String(id)) ?? list) !== list) return ['skipped']
+            if (isOld(raw) || (both.get(String(id)) ?? list) !== list) return ['skipped']
             return (await upsertLead(leadCtx, raw)).map((w) => w.outcome)
           })
         }
@@ -1312,8 +1334,8 @@ export const ENTITIES: readonly EntityDef[] = [
     issueEntity: 'note',
     ...fetchBoth({
       notes: (client, ctx) =>
-        withReturned(v1Pages(client, NOTES_PATH), ctx, (since) =>
-          v1Pages(client, NOTES_PATH, v1Since(since)),
+        withReturned(v1Pages(client, NOTES_PATH), ctx, v1Since, (since) =>
+          v1Pages(client, NOTES_PATH, since),
         ),
     }),
     fetchChanged: async (client, since) => ({ notes: await fetchNotes(client, v1Since(since)) }),
@@ -1335,11 +1357,12 @@ export const ENTITIES: readonly EntityDef[] = [
         projects: ctx.projects,
         skippedDeals: await ctx.skippedDeals(),
       }
+      const isOld = await ctx.outdated('notes')
       return writeInSteps(ctx, 'notes', only, progress, async (part, result) => {
         const own = { ...noteCtx, homes: homesOf(ctx) }
         for (const raw of part) {
           await recordWrite(result, recordId(raw) ?? 0, async () =>
-            (await upsertNote(own, raw)).map((w) => w.outcome),
+            isOld(raw) ? ['skipped'] : (await upsertNote(own, raw)).map((w) => w.outcome),
           )
         }
       })
@@ -1370,13 +1393,13 @@ async function filledByProject(ctx: LoadContext): Promise<Map<string, Set<string
     const key = `${projectId}:${entity}`
     filled.set(key, filledFieldKeys([record], filled.get(key)))
   }
-  for await (const raw of ctx.items('deals')) {
+  for await (const raw of ctx.latest('deals', 'full')) {
     const project = routes.get(idField(raw, 'pipeline_id') ?? 0)
     if (project) fill(project, 'deal', raw)
   }
   // Лиды — сделки проекта по умолчанию (тикет 17); их поля — поля сделок.
   const dealFields = await ctx.fields('deal')
-  for await (const raw of ctx.items('leads')) {
+  for await (const raw of ctx.latest('leads', 'full')) {
     fill(fallback, 'deal', { custom_fields: leadCustomFields(raw, dealFields) })
   }
   // Старые копии не спрашиваются (away пуст): лишнее поле в проекте по умолчанию безвредно.
