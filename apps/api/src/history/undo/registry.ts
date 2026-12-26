@@ -4,6 +4,7 @@ import type { Transaction } from 'kysely'
 import type { MemberAccess } from '../../roles/access.ts'
 import type { Viewer } from '../../roles/scope.ts'
 import type { RecordPlan } from './engine.ts'
+import type { CurrentValues, UndoneRows } from './undone.ts'
 
 // Реестр обработчиков отката (тикет crm-history/03): вид записи (`change_log.entity_type`,
 // `history_operation_created.entity_type`) → обработчик. Движок (engine.ts) сам решает, что
@@ -127,6 +128,12 @@ export interface UndoEntityHandler {
     options: { lock: boolean },
   ): Promise<UndoInspection>
   /**
+   * Значения сейчас полей без сверки (`inspect`) — в том же виде, что в истории: по ним движок
+   * решает, не мешают ли отмене операции, отменённые позже (undone.ts; тикет crm-history/17). Поля в
+   * ответе нет — их строки мешают.
+   */
+  current?(trx: Transaction<Database>, ids: readonly string[]): Promise<CurrentValues>
+  /**
    * Группы записей, которые откатываются только вместе, одной транзакцией: одна отдаёт значение,
    * другая его получает (телефон контакта). Каждая из `ids` — ровно в одной группе; в группе бывают
    * и другие записи тех же операций. Нет метода — каждая запись сама по себе, по id.
@@ -139,12 +146,14 @@ export interface UndoEntityHandler {
   /**
    * Согласовать планы записей между собой: то, чего не вернуть из-за других записей, — пропуск с
    * причиной. Ответ — все планы в порядке выполнения. Группа `units` приходит целиком: в
-   * предпросмотре — вместе с остальными записями вида, при откате — одна.
+   * предпросмотре — вместе с остальными записями вида, при откате — одна. `undone` — строки истории
+   * этих записей, которые отмене не мешают (undone.ts).
    */
   settle?(
     trx: Transaction<Database>,
     plans: readonly RecordPlan[],
     operationIds: readonly string[],
+    undone: UndoneRows,
   ): Promise<RecordPlan[]>
   /** Состояние записей `ids`; `lock` — заблокировать строки до конца порции (откат, не предпросмотр). */
   states(
@@ -221,6 +230,8 @@ export interface UndoHandlerPart {
   bulkLinked?: readonly (readonly string[])[]
   /** Сверка полей этой части; часть с `inspect` получает только свои значения. */
   inspect?: UndoEntityHandler['inspect']
+  /** Значения сейчас полей этой части; нужны части без `inspect`. */
+  current?: UndoEntityHandler['current']
   states?: UndoEntityHandler['states']
   inScope?: UndoEntityHandler['inScope']
   units?: UndoEntityHandler['units']
@@ -364,6 +375,18 @@ function mergeParts(type: string, parts: readonly UndoHandlerPart[]): UndoEntity
         const found = await part.inspect?.(trx, own, ctx, operationIds, options)
         for (const [id, states] of found ?? []) {
           merged.set(id, new Map([...(merged.get(id) ?? []), ...states]))
+        }
+      }
+      return merged
+    }
+  }
+  const readers = parts.flatMap((p) => (p.current ? [p.current] : []))
+  if (readers.length > 0) {
+    handler.current = async (trx, ids) => {
+      const merged = new Map<string, Map<string, unknown>>()
+      for (const read of readers) {
+        for (const [id, values] of await read(trx, ids)) {
+          merged.set(id, new Map([...(merged.get(id) ?? []), ...values]))
         }
       }
       return merged

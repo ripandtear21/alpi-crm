@@ -18,6 +18,7 @@ import {
   type UndoHandlerPart,
   UndoRefusal,
 } from '../undo/registry.ts'
+import type { UndoneRows } from '../undo/undone.ts'
 
 // Откат массовых операций со сделками (тикет crm-history/04; .scratch/crm-history/spec.md,
 // «Откат массовой операции»): часть обработчика сделки для движка отката тикета 03
@@ -310,12 +311,14 @@ async function isFilling(
 /**
  * Сделки из `ids`, у которых после операций `operationIds` сменили этап, воронку или статус, — с
  * последней такой строкой истории. Воронка без этапа не меняется, поэтому отдельно её не ищем. «После» —
- * как у движка отката: не раньше последней строки операций у этой сделки, по времени вставки.
+ * как у движка отката: не раньше последней строки операций у этой сделки, по времени вставки. Строки
+ * `undone` — операций, которые уже отменили, и их отмен — не считаются.
  */
 async function movedAfter(
   trx: Transaction<Database>,
   ids: readonly string[],
   operationIds: readonly string[],
+  undone: UndoneRows,
 ): Promise<Map<string, LaterRow>> {
   const { rows } = await sql<LaterRow>`
     with own as (
@@ -334,6 +337,7 @@ async function movedAfter(
       and c.field in ('stageId', 'status')
       and coalesce(c.recorded_at, c.occurred_at) >= own.last_at
       and (c.operation_id is null or not ${anyOf('c.operation_id', operationIds)})
+      and c.id <> all(${[...undone]}::uuid[])
     order by c.entity_id, coalesce(c.recorded_at, c.occurred_at) desc, c.id desc
   `.execute(trx)
   return new Map(rows.map((row) => [row.entity_id, row]))
@@ -372,14 +376,32 @@ export const DEAL_BULK_UNDO_PART: UndoHandlerPart = {
   fields: new Set(DEAL_BULK_UNDO_FIELDS),
   bulkFields: new Set(['pipelineId']),
   bulkLinked: [['pipelineId', 'stageId']],
-  async settle(trx, plans, operationIds) {
+  async current(trx, ids) {
+    const rows = await trx
+      .selectFrom('deal')
+      .select(['id', 'pipeline_id', 'stage_id', 'owner_id', 'archived_at'])
+      .where('id', 'in', [...ids])
+      .execute()
+    return new Map(
+      rows.map((row) => [
+        row.id,
+        new Map([
+          ['archivedAt', iso(row.archived_at)],
+          ['pipelineId', row.pipeline_id],
+          ['stageId', row.stage_id],
+          ['ownerId', row.owner_id],
+        ]),
+      ]),
+    )
+  },
+  async settle(trx, plans, operationIds, undone) {
     const ids = plans.flatMap(({ ref, action }) =>
       action.kind === 'revert' && action.values.some(({ field }) => isFilled(field))
         ? [ref.entityId]
         : [],
     )
     if (ids.length === 0 || !(await isFilling(trx, operationIds))) return [...plans]
-    const moved = await movedAfter(trx, ids, operationIds)
+    const moved = await movedAfter(trx, ids, operationIds, undone)
     return plans.map((plan) => keepFilled(plan, moved.get(plan.ref.entityId)))
   },
   revert: revertDeal,
@@ -390,6 +412,10 @@ const DEAL_LABELS_UNDO_PART: UndoHandlerPart = {
   entityType: 'deal',
   fields: new Set([LABELS_HISTORY_FIELD]),
   bulkFields: new Set([LABELS_HISTORY_FIELD]),
+  async current(trx, ids) {
+    const labels = await dealLabelIds(trx, ids)
+    return new Map(ids.map((id) => [id, new Map([[LABELS_HISTORY_FIELD, labels.get(id) ?? []]])]))
+  },
   async revert(trx, id, _values, ctx) {
     const { rows } = await sql<{ before: string[]; after: string[] }>`
       select c.before, c.after from change_log c

@@ -26,6 +26,7 @@ import { emitOperationUndone } from './events.ts'
 import { lockPortion } from './locks.ts'
 import type { UndoContext, UndoRegistry } from './registry.ts'
 import { reportedKeys, undoCounts, writeItems } from './report.ts'
+import { type UndoneRows, undoneEdits } from './undone.ts'
 import { executeUnit, refusalCode, unitsOf } from './units.ts'
 
 // Действие исполнителя массовых операций `history.undo` (тикет crm-history/03): откат идёт
@@ -103,12 +104,22 @@ interface PortionUnits {
   units: Map<string, RecordRef[]>
   /** Записи этих групп, которые уже в отчёте: группа выполняется целиком на первой из них. */
   done: Set<string>
+  /** Записи всех этих групп. */
+  members: readonly RecordRef[]
+  /** Строки их истории, которые отмене не мешают (undone.ts): ищутся перед первой записью порции. */
+  undone?: UndoneRows
 }
 
 /** Действие отката с обработчиками видов записей `registry`. */
 export function undoBulkAction(registry: UndoRegistry): BulkAction {
   const portions = new WeakMap<BulkContext, Promise<PortionState>>()
   const portionUnits = new WeakMap<BulkContext, PortionUnits>()
+
+  function stateOf(trx: Transaction<Database>, bulk: BulkContext): Promise<PortionState> {
+    const state = portions.get(bulk) ?? portionState(trx, bulk)
+    portions.set(bulk, state)
+    return state
+  }
 
   async function portionState(trx: Transaction<Database>, bulk: BulkContext) {
     const undo = await undoOf(trx, bulk)
@@ -144,27 +155,31 @@ export function undoBulkAction(registry: UndoRegistry): BulkAction {
       const refs = ids.map(parseRecordKey).filter((ref) => ref !== null)
       const undoId = undoIdOf(bulk.params)
       const units = await unitsOf(trx, registry, await targetsOf(trx, undoId), refs)
-      const members = new Map([...units.values()].flat().map((ref) => [recordKey(ref), ref]))
-      const done = await reportedKeys(trx, undoId, [...members.values()])
-      portionUnits.set(bulk, { units, done })
-      await lockPortion(trx, undoId, [...members.values()])
+      const byKey = new Map([...units.values()].flat().map((ref) => [recordKey(ref), ref]))
+      const members = [...byKey.values()]
+      const done = await reportedKeys(trx, undoId, members)
+      await lockPortion(trx, undoId, members)
+      portionUnits.set(bulk, { units, done, members })
       return new Set(ids)
     },
     async apply(trx, key, bulk) {
       const ref = parseRecordKey(key)
       if (!ref) throw new BulkRecordError('INVALID_RECORD', `запись отката: ${key}`)
-      let state = portions.get(bulk)
-      if (!state) {
-        state = portionState(trx, bulk)
-        portions.set(bulk, state)
+      const { ctx, operationIds, allowed } = await stateOf(trx, bulk)
+      const portion: PortionUnits = portionUnits.get(bulk) ?? {
+        units: new Map(),
+        done: new Set(),
+        members: [ref],
       }
-      const { ctx, operationIds, allowed } = await state
-      const { units, done } = portionUnits.get(bulk) ?? { units: new Map(), done: new Set() }
+      const { units, done, members } = portion
       if (done.has(key)) return
       if (!allowed) {
         await writeItems(trx, ctx.projectId, ctx.undoId, [skipWhole(ref, 'NO_PERMISSION')])
         return
       }
+      // Под блокировками порции: значения, с которыми сверяются отменённые операции, не изменятся.
+      portion.undone ??= await undoneEdits(trx, registry, ctx, operationIds, members)
+      const { undone } = portion
       const unit: RecordRef[] = units.get(key) ?? [ref]
       for (const member of unit) done.add(recordKey(member))
       // Ошибка базы вне точки сохранения группы (отказ чтения в planRecords) — тоже отказ записи в
@@ -172,7 +187,7 @@ export function undoBulkAction(registry: UndoRegistry): BulkAction {
       // порцию, и очередь её повторяет (тикет crm-build/25).
       await sql`savepoint undo_apply`.execute(trx)
       try {
-        await executeUnit(trx, registry, ctx, operationIds, unit)
+        await executeUnit(trx, registry, ctx, operationIds, unit, undone)
         await sql`release savepoint undo_apply`.execute(trx)
       } catch (error) {
         if (isConcurrencyFailure(error)) throw error
