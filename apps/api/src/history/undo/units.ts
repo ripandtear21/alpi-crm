@@ -12,7 +12,7 @@ import {
 } from './engine.ts'
 import { type UndoContext, UndoRefusal, type UndoRegistry } from './registry.ts'
 import { writeItems } from './report.ts'
-import type { UndoneRows } from './undone.ts'
+import type { UndoneEdits } from './undone.ts'
 
 // Выполнение отката по группам записей (тикет crm-history/16). Обычно группа — одна запись. Контакты,
 // между которыми ключ перенёс телефон или email, — одна группа (registry.ts, `units`): она
@@ -95,8 +95,8 @@ async function runPlans(
 }
 
 /**
- * Откатить группу `refs` и записать её строки отчёта; `undone` — строки истории порции, которые отмене
- * не мешают (undone.ts). Взаимная блокировка и ошибка сериализации —
+ * Откатить группу `refs` и записать её строки отчёта; `undone` — операции, отменённые позже, у записей
+ * порции (undone.ts). Взаимная блокировка и ошибка сериализации —
  * не отказ: пробрасываются и откатывают порцию.
  */
 export async function executeUnit(
@@ -105,12 +105,12 @@ export async function executeUnit(
   ctx: UndoContext,
   operationIds: readonly string[],
   refs: readonly RecordRef[],
-  undone: UndoneRows,
+  undone: UndoneEdits,
 ): Promise<void> {
   let plans = await planRecords(trx, registry, ctx, operationIds, refs, { lock: true, undone })
   // Каждый проход, кроме последнего, добавляет одну запись с отказом: цикл конечен.
   for (;;) {
-    const settled = await settlePlans(trx, registry, operationIds, plans, undone)
+    const settled = await settlePlans(trx, registry, operationIds, plans, undone.rows)
     await sql`savepoint undo_unit`.execute(trx)
     const failed = await runPlans(trx, registry, ctx, settled)
     if (failed === null) {
