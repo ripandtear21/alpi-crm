@@ -277,9 +277,9 @@ function isReturned(
  * Поля групп (`groups`), которым отмена вернула бы значение операции, которую саму уже отменили: «запись/
  * поле». Сравниваются два значения на момент первой правки группы отменяемыми операциями (как `base` в
  * engine.ts): каким поле было и каким было бы без операций, которые отменили и вернули. Второе — в
- * последней оставшейся строке, а нет её — «было» самой первой. Разошлись, и нынешнее последней поставила
- * операция, о которой отчёт отмены говорит «повернуто», — возвращать его нельзя. Не она — значение
- * записали мимо истории или вернула остановленная отмена, и оно возвращается.
+ * последней оставшейся строке, а нет её — «было» самой первой. Разошлись или совпали случайно, и нынешнее
+ * последней поставила операция, о которой отчёт отмены говорит «повернуто», — возвращать его нельзя. Не
+ * она — значение записали мимо истории или вернула остановленная отмена, и оно возвращается.
  */
 function staleFields(
   rows: readonly HistoryRow[],
@@ -300,12 +300,18 @@ function staleFields(
       const returned = new Set([...undoIds].filter((id) => isReturned(id, earlier, reports)))
       const left = earlier.filter((row) => !returned.has(row.undo_id))
       const last = left.at(-1)
-      if (sameValue(field, base.before, last ? last.after : first.before)) continue
+      const expected = last ? last.after : first.before
       const isStale = (row: HistoryRow) => row.undone && reports.reverted.has(pairOf(row))
       const source = earlier.findLast(
         (row) => sameValue(field, row.after, base.before) && (left.includes(row) || isStale(row)),
       )
-      if (source && isStale(source)) stale.add(`${base.entity_id}/${field}`)
+      if (!source || !isStale(source)) continue
+      // То же значение могла оставить и другая строка, а поле до отменённой операции уже сменилось: её
+      // первая правка после той строки застала другое.
+      const rest = last ? earlier.slice(earlier.indexOf(last)) : earlier
+      const found = rest.find((row) => row.undo_id === source.undo_id)?.before
+      if (sameValue(field, base.before, expected) && sameValue(field, base.before, found)) continue
+      stale.add(`${base.entity_id}/${field}`)
     }
   }
   return stale
