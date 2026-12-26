@@ -27,6 +27,7 @@ Source: решение управляющей сессии 2026-12-25 по ра�
 - `apps/api/src/tasks/deal-transfer.ts`
 - Тесты: `apps/api/src/history/undo/reverse-order.test.ts` (новый), `apps/api/src/tasks/bulk.test.ts`, `apps/api/src/files/task-files.test.ts`, `apps/api/src/history/key-undo/key-undo.test.ts`
 - `docs/adr/0006-zashchita-ot-poteri-dannykh.md`
+- `packages/db/src/testing/leftovers.ts`, `leftovers.test.ts` — не по теме, упавший CI этого PR
 
 ## Done when
 
@@ -65,6 +66,8 @@ Source: решение управляющей сессии 2026-12-25 по ра�
 
   Замер на контактах (отмена изменений ключа, 10 000 контактов) ещё идёт, чисел нет.
 - **Проверка**: прогон 51866799324 на `069c890a` — формат, типы и все тесты зелёные, поймано 29 намеренных поломок из 29.
+
+Не по теме тикета, отдельным коммитом: `packages/db/src/testing/leftovers.ts` — уборка временных папок тестов принимала завершающийся сервер PostgreSQL за чужой (ps уже не видит его командную строку и пишет `[postgres]`), и из-за этого упал CI этого PR; теперь она спрашивает о таком процессе ещё раз.
 
 Изменено ожидание прежнего теста `apps/api/src/tasks/bulk.test.ts`: вторая из двух отмен подряд теперь возвращает дату до первой операции, раньше не возвращала ничего.
 
