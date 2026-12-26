@@ -71,8 +71,15 @@ export async function createTempDir(parentDir: string, kind: TempDirKind): Promi
   return dir
 }
 
-/** Убирает в `parentDir` папки вида `kind` от прерванных прогонов. Не отклоняется. */
-export async function removeLeftovers(parentDir: string, kind: TempDirKind): Promise<void> {
+/**
+ * Убирает в `parentDir` папки вида `kind` от прерванных прогонов. Не отклоняется. `stopServerMs` —
+ * сколько ждать завершения одного сервера.
+ */
+export async function removeLeftovers(
+  parentDir: string,
+  kind: TempDirKind,
+  { stopServerMs = STOP_SERVER_MS }: { stopServerMs?: number } = {},
+): Promise<void> {
   const uid = process.getuid?.()
   if (uid === undefined) return
   const deadline = Date.now() + BUDGET_MS
@@ -83,7 +90,7 @@ export async function removeLeftovers(parentDir: string, kind: TempDirKind): Pro
       if (Date.now() > deadline) return
       const dir = path.join(path.resolve(parentDir), name)
       try {
-        await removeLeftover(dir, path.join(realParent, name), kind, uid)
+        await removeLeftover(dir, path.join(realParent, name), kind, uid, stopServerMs)
       } catch (error) {
         // Папки уже нет: её убрал соседний запуск.
         if (code(error) === 'ENOENT') continue
@@ -109,6 +116,7 @@ async function removeLeftover(
   real: string,
   kind: TempDirKind,
   uid: number,
+  stopServerMs: number,
 ): Promise<void> {
   // lstat: символическая ссылка — не папка, даже если ведёт в папку.
   const info = await lstat(dir)
@@ -130,7 +138,7 @@ async function removeLeftover(
 
   const owner = await readOwner(dir)
   if (owner ? await isRunning(owner) : !isOlder(changed, MIN_AGE_UNKNOWN_MS)) return
-  await stopOrphan(dir, real, owner, uid)
+  await stopOrphan(dir, real, owner, uid, stopServerMs)
   await claimAndRemove(dir)
 }
 
@@ -165,6 +173,7 @@ async function stopOrphan(
   real: string,
   owner: Owner | null,
   uid: number,
+  stopServerMs: number,
 ): Promise<void> {
   const text = await readOrNull(path.join(dir, 'data', 'postmaster.pid'))
   if (text === null) return
@@ -173,7 +182,7 @@ async function stopOrphan(
   const pid = /^-?\d+$/.test(line) ? Math.abs(Number(line)) : 0
   if (!isPid(pid)) throw new Error('в postmaster.pid нет номера процесса')
 
-  const info = await processInfo(pid)
+  const info = await serverInfo(pid, stopServerMs)
   // Номер достался другой программе: сервер завершился, а программу не трогаем.
   if (!info || (info.args !== '' && !/postgres|postmaster/i.test(info.args))) return
 
@@ -195,12 +204,30 @@ async function stopOrphan(
   } catch (error) {
     if (code(error) !== 'ESRCH') throw error
   }
-  const deadline = Date.now() + STOP_SERVER_MS
+  const deadline = Date.now() + stopServerMs
   while ((await processInfo(pid))?.started === info.started) {
     if (Date.now() > deadline) throw new Error(`её сервер ${pid} не остановился`)
     await sleep(100)
   }
 }
+
+/**
+ * Процесс `pid`, как processInfo, но без командной строки — ещё раз. Процесс Linux, который
+ * завершается, сначала отдаёт память и только потом исчезает; в этот миг ps пишет вместо командной
+ * строки имя в скобках: `[postgres]`. Так бывает, когда сервер останавливает соседний запуск. Ждём
+ * не дольше `waitMs`: что это за процесс, без командной строки не сказать.
+ */
+async function serverInfo(pid: number, waitMs: number): Promise<ProcessInfo | null> {
+  let info = await processInfo(pid)
+  const deadline = Date.now() + waitMs
+  while (info && NO_COMMAND_LINE.test(info.args) && Date.now() <= deadline) {
+    await sleep(100)
+    info = await processInfo(pid)
+  }
+  return info
+}
+
+const NO_COMMAND_LINE = /^\[(postgres|postmaster)\]$/
 
 /**
  * Переименование достаётся одному из соседних запусков, второй получает ENOENT. Уборку тоже могут

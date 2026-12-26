@@ -341,6 +341,68 @@ describe('уборка папок прерванных прогонов', () => 
     )
   }, 120_000)
 
+  /** Подставной ps: на каждый вопрос — следующий ответ, последний повторяется. */
+  async function fakePs(...answers: string[]): Promise<{ asked: () => Promise<number> }> {
+    const bin = await mkdirIn('bin')
+    const [asked, replies] = [path.join(bin, 'asked'), path.join(bin, 'replies')]
+    await writeFile(asked, '')
+    await writeFile(replies, answers.map((line) => `${line}\n`).join(''))
+    const script = [
+      '#!/bin/sh',
+      `echo >> '${asked}'`,
+      `n=$(($(wc -l < '${asked}')))`,
+      `head -n "$n" '${replies}' | tail -n 1`,
+    ]
+    await writeFile(path.join(bin, 'ps'), `${script.join('\n')}\n`, { mode: 0o755 })
+    vi.stubEnv('PATH', `${bin}:${process.env.PATH}`)
+    return { asked: async () => (await readFile(asked, 'utf8')).length }
+  }
+
+  /** Ответ ps о своём процессе. */
+  const psLine = (state: string, args: string) =>
+    `${state} 1 ${process.getuid?.()} Thu Dec 24 09:00:00 2026 ${args}`
+
+  it('сервер завершается, и ps уже не видит его командную строку — папка убрана без предупреждений', async () => {
+    await folder('alpi-pg-aaaaaa', { pid: await otherProgram() })
+    const ps = await fakePs(psLine('S', '[postgres]'), psLine('Z', '[postgres] <defunct>'))
+
+    await clean()
+
+    expect(await left()).toEqual(['bin'])
+    expect(warnings()).toEqual([])
+    expect(await ps.asked()).toBe(2)
+  })
+
+  it('командной строки у процесса нет и дальше — папка остаётся с предупреждением, процесс работает', async () => {
+    const pid = await otherProgram()
+    await folder('alpi-pg-aaaaaa', { pid })
+    const ps = await fakePs(psLine('S', '[postgres]'))
+
+    await removeLeftovers(parentDir, DATABASE_DIRS, { stopServerMs: 300 })
+
+    expect(await left()).toEqual(['alpi-pg-aaaaaa', 'bin'])
+    expect(warnings()).toEqual([
+      expect.stringMatching(/alpi-pg-aaaaaa оставлена: процесс \d+ похож на PostgreSQL/),
+    ])
+    expect(await ps.asked()).toBeGreaterThan(1)
+    vi.unstubAllEnvs()
+    expect(isAlive(pid)).toBe(true)
+  })
+
+  it('командная строка появилась: PostgreSQL с другой папкой — папка остаётся с предупреждением', async () => {
+    await folder('alpi-pg-aaaaaa', { pid: await otherProgram() })
+    const other = '/usr/lib/postgresql/18/bin/postgres -D /srv/other/data -p 5432'
+    const ps = await fakePs(psLine('S', '[postgres]'), psLine('S', other))
+
+    await clean()
+
+    expect(await left()).toEqual(['alpi-pg-aaaaaa', 'bin'])
+    expect(warnings()).toEqual([
+      expect.stringMatching(/alpi-pg-aaaaaa оставлена: процесс \d+ похож на PostgreSQL/),
+    ])
+    expect(await ps.asked()).toBe(2)
+  })
+
   it('папка не удаляется — предупреждение, остальные убраны, база запускается', async () => {
     const stuck = path.join(await folder('alpi-pg-aaaaaa'), 'data')
     await chmod(stuck, 0o500)
