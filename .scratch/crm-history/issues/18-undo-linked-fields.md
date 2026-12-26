@@ -1,7 +1,8 @@
 # Отмена в обратном порядке не возвращает сумму или валюту отменённой операции
 
 Type: task
-Status: open
+Status: done 2026-12-26T05:49Z
+PR: #565
 Blocked by: none
 Risk: high
 Source: решение управляющей сессии 2026-12-26 по независимой проверке b9dd4c29, не слова владельца
@@ -61,13 +62,18 @@ Source: решение управляющей сессии 2026-12-26 по не�
 
 - [ ] Тесты на оба сценария; без правки они падают.
   - evidence: test-run pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51895949966, «тесты 1–6» success: apps/api/src/history/undo/reverse-order.test.ts, 96 из 96; без правки оба теста упали: https://github.com/ripandtear21/alpi-crm/actions/runs/51889159420 · linux - · 9fc7c9571a54c574723e0ffde6c891f7bda198f4
+  - evidence: review pass · PR #565 · - - · 7c7d6956f23fa9b60c4abfdbb2c95e510be049cb
 - [ ] Тесты на пункты 8–11 и 13–19.
   - evidence: test-run pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51895949966, «тесты 1–6» success: apps/api/src/history/undo/reverse-order.test.ts, 96 из 96 · linux - · 9fc7c9571a54c574723e0ffde6c891f7bda198f4
+  - evidence: review pass · PR #565 · - - · 7c7d6956f23fa9b60c4abfdbb2c95e510be049cb
 - [ ] Остальные группы полей проверены: тест или объяснение, почему ошибки там нет.
   - evidence: test-run pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51895949966, «тесты 1–6» success: тесты на воронку с этапом и поля закрытия; задачи, телефоны и email — вывод по коду в таблице «Остальные группы» · linux - · 9fc7c9571a54c574723e0ffde6c891f7bda198f4
+  - evidence: review pass · PR #565 · - - · 7c7d6956f23fa9b60c4abfdbb2c95e510be049cb
 - [ ] Намеренные поломки пойманы: прежние 29 и новые.
   - evidence: test-run pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51895949966, «поломки» success, 53 из 53, исходные тесты зелёные · linux - · 9fc7c9571a54c574723e0ffde6c891f7bda198f4
+  - evidence: review pass · PR #565 · - - · 7c7d6956f23fa9b60c4abfdbb2c95e510be049cb
 - [ ] `pnpm verify` зелёный (CI).
+  - evidence: ci-check pass · https://github.com/ripandtear21/alpi-crm/actions/runs/51899024714 · ci - · 7c7d6956f23fa9b60c4abfdbb2c95e510be049cb
 
 Проверка: линза правильности (`correctness`) с вниманием к потере данных.
 
@@ -96,7 +102,7 @@ Source: решение управляющей сессии 2026-12-26 по не�
   | Обычные | от −3,3 до −0,7 % | от −2,3 до +7,0 % |
   | Длинная история: у каждой сделки по 20 правок человека в сумме, в валюте и в этапе | от −9,7 до +7,1 % | отмена одной операции с этапом 2,8 → 3,7 с (+30 %) и 3,5 → 5,0 с (+43 %); в остальных сценариях от −25 до +6 % |
 
-  Оба задания с длинной историей в прогоне красные: в них стоит предел 20 %, его превысил только этот предпросмотр. Контакты ещё считаются, результата нет.
+  Оба задания с длинной историей в прогоне красные: в них стоит предел 20 %, его превысил только этот предпросмотр. Отмена изменений ключа на 10 000 контактов: сравнения с прежней версией на 26.12.2026, 05:50 UTC, ещё нет. Одна машина из четырёх не уложилась в предел времени теста, 100 минут: на ней новая версия отменяла их 23–27 минут, прежнюю она измерить не успела. Три машины ещё считали, итог — в самом замере.
 
 Остальные группы:
 
