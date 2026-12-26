@@ -16,7 +16,8 @@ import type { UndoContext, UndoEntityHandler, UndoInspectRecord, UndoRegistry } 
 // - отчёт отмены говорит «повернуто» именно об этой записи и этом поле: пропущенное и то, о чём
 //   отчёт молчит (задачи, перешедшие со сделкой; строки товаров в истории сделки), мешает;
 // - между строками пары нет строк самих отменяемых операций по этому полю: иначе отмена вернула
-//   значение, которое было до них, а не то, что оставили они;
+//   значение, которое было до них, а не то, что оставили они. У полей, которые возвращаются только
+//   вместе (сумма и валюта), это видно и по другому полю группы (placesAround; тикет crm-history/18);
 // - значение сейчас — то, что оставили отменяемые операции (или уже прежнее, до них). Разошлось —
 //   его записали мимо истории (синхронизация Pipedrive), и оно остаётся: CHANGED_AFTER. Поле, которого
 //   отменяемые операции не меняли (валюта, когда они меняли сумму), при них было таким, каким его
@@ -49,8 +50,10 @@ export interface UndoneQuery {
   operationIds: readonly string[]
   /** Только эти поля; не названы — все. */
   fields?: readonly string[]
-  /** Поля, которые возвращаются вместе: поле → имя группы (registry.ts, `linked`). */
+  /** Поля, которые возвращаются вместе: поле → имя группы (registry.ts, `linked` и `bulkLinked`). */
   groups?: ReadonlyMap<string, string>
+  /** Из них те, что вместе возвращает любая отмена, и ключа тоже (registry.ts, `linked`). */
+  linked?: ReadonlyMap<string, string>
   /** Значения сейчас полей записей; `value` — то, что оставили отменяемые операции. */
   current: (records: readonly UndoInspectRecord[]) => Promise<CurrentValues>
 }
@@ -111,7 +114,7 @@ export async function undoneRows(db: Kysely<Database>, query: UndoneQuery): Prom
 }
 
 async function findUndone(db: Kysely<Database>, query: UndoneQuery): Promise<Set<string>> {
-  const { type, ids, operationIds, fields, groups, current } = query
+  const { type, ids, operationIds, fields, groups, linked = new Map(), current } = query
   const ops = sql`${[...operationIds]}::uuid[]`
   const { rows } = await sql<HistoryRow>`
     select c.id, c.entity_id, c.field, c.before, c.after,
@@ -147,6 +150,7 @@ async function findUndone(db: Kysely<Database>, query: UndoneQuery): Promise<Set
     if (history) history.push(row)
     else places.set(place, [row])
   }
+  for (const place of placesAround(rows, linked)) reverted.delete(place)
   const claims = [...places.values()].flatMap((history) => claimOf(history, reverted) ?? [])
   const untouched = claims.filter(({ expected }) => expected === null)
   const left = await valuesLeft(db, type, untouched, operationIds, groups)
@@ -193,6 +197,41 @@ async function revertedPlaces(
       and entity_id = any(${entityIds}::uuid[]) and field is not null and outcome = 'reverted'
   `.execute(db)
   return new Set(items.rows.map((item) => placeOf(item.undo_id, item.entity_id, item.field)))
+}
+
+/**
+ * Поля групп `linked`, у которых пара «операция и её отмена» (placeOf) окружила отменяемые операции:
+ * первая их правка поля застала в нём значение операции этой пары, а позже пара меняла любое поле той
+ * же группы. Отмена вернула бы значение операции, которую уже отменили. В самом поле строки пары после
+ * них может и не быть: ключ сменил сумму, они её вернули, ключ сменил валюту — отмена ключа меняет одну
+ * валюту, сумма уже прежняя. Пару с обеих сторон в одном поле находит claimOf.
+ */
+function placesAround(
+  rows: readonly HistoryRow[],
+  linked: ReadonlyMap<string, string>,
+): Set<string> {
+  /** Поле записи → последняя строка пар в нём. */
+  const latest = new Map<string, HistoryRow>()
+  const changed = new Set<string>()
+  const entered = new Set<string>()
+  const around = new Set<string>()
+  for (const row of rows) {
+    const group = linked.get(row.field)
+    if (group === undefined) continue
+    const field = `${row.entity_id}/${row.field}`
+    if (row.own) {
+      const last = changed.has(field) ? undefined : latest.get(field)
+      changed.add(field)
+      if (last && sameValue(row.field, last.after, row.before)) {
+        entered.add(placeOf(last.undo_id, row.entity_id, group))
+      }
+      continue
+    }
+    latest.set(field, row)
+    if (!entered.has(placeOf(row.undo_id, row.entity_id, group))) continue
+    around.add(placeOf(row.undo_id, row.entity_id, row.field))
+  }
+  return around
 }
 
 /** Что из истории одного поля записи (по порядку) отменено после отменяемых операций; null — ничего. */
@@ -314,6 +353,7 @@ export async function undoneEdits(
       ids,
       operationIds,
       groups: new Map([...handler.linked, ...handler.bulkLinked]),
+      linked: handler.linked,
       current: (records) => valuesNow(trx, handler, ctx, operationIds, records),
     })
     for (const id of rows) undone.add(id)

@@ -737,16 +737,32 @@ describe('отмена нескольких операций', () => {
     },
   )
 
-  it('сумма и валюта: ключ менял только валюту, сумму до А сменил человек — отмена А возвращает её', async () => {
+  it.each([
+    ['ключ до А менял только валюту', [{ currency: 'EUR' }, { currency: 'UAH' }]],
+    ['ключ до А менял и сумму', [{ amount: 130 }]],
+  ])('сумма и валюта: %s, сумму сменил человек — отмена А возвращает её', async (_name, edits) => {
     const id = await insertDeal()
     const key = await newKey()
-    for (const currency of ['EUR', 'UAH']) await send(key, 'PATCH', `/deals/${id}`, { currency })
+    for (const edit of edits) await send(key, 'PATCH', `/deals/${id}`, edit)
     await send(human, 'PATCH', `/deals/${id}`, { amount: 150 })
     const a = await bulk([id], ['deals.amount', { amount: 100, currency: 'UAH' }])
     await send(key, 'PATCH', `/deals/${id}`, { currency: 'USD' })
-    expect(outcomes(await undo(key), id)).toEqual({ currency: 'reverted' })
+    expect(outcomes(await undo(key), id)).toMatchObject({ currency: 'reverted' })
+    expect(await dealOf(id)).toMatchObject({ amount: 100, currency: 'UAH' })
     expect(outcomes(await undo(a), id)).toEqual({ amount: 'reverted' })
     expect(await dealOf(id)).toMatchObject({ amount: 150, currency: 'UAH' })
+  })
+
+  it('сумма и валюта: А сменила сумму раньше ключа и вернула её после — отмена А возвращает сумму до А', async () => {
+    const id = await insertDeal()
+    const [a, b] = [await newKey(), await newKey()]
+    await send(a, 'PATCH', `/deals/${id}`, { amount: 120 })
+    await send(b, 'PATCH', `/deals/${id}`, { amount: 150 })
+    await send(a, 'PATCH', `/deals/${id}`, { amount: 120 })
+    await send(b, 'PATCH', `/deals/${id}`, { currency: 'EUR' })
+    expect(outcomes(await undo(b), id)).toEqual({ amount: 'reverted', currency: 'reverted' })
+    expect(outcomes(await undo(a), id)).toEqual({ amount: 'reverted' })
+    expect(await dealOf(id)).toMatchObject({ amount: 100, currency: 'UAH' })
   })
 
   // Остальные группы вместе возвращает только массовая операция, а изменения ключа — каждое поле само:
