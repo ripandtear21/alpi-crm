@@ -26,6 +26,7 @@ import type {
 } from './registry.ts'
 import { countItems, type PlannedItem, withoutClosedDeals, writeItems } from './report.ts'
 import { returningFromTrash } from './returning.ts'
+import { STATE_FIELDS, sameValue, type UndoneRows, undoneEdits } from './undone.ts'
 
 // Движок отката операций истории (тикет crm-history/03; .scratch/crm-history/spec.md, «Как идёт
 // откат», «Права»; ADR 0003, 0006). Получает, что откатить (операцию или ключ и период) и кто
@@ -41,13 +42,18 @@ import { returningFromTrash } from './returning.ts'
 //   ключа — такой же конфликт, если она поставила другое значение, чем было до ключа; вернула
 //   прежнее — не конфликт (тикет 16, пункт 10; правило одно для всех полей). У массовой операции
 //   строка поля записи одна, «между» у неё не бывает.
+// - Операция, которую отменили после откатываемых, и её отмена — не чужая правка там, где отчёт
+//   отмены говорит «повернуто» (та же запись, то же поле), а значение сейчас — то, что оставили
+//   откатываемые (undone.ts; тикет crm-history/17). Так отмена А, Б, В в обратном порядке возвращает
+//   состояние до А. Неотменённое, пропущенное и записанное мимо истории мешает как прежде.
 // - Запись целиком: нет строки — PURGED, а удалённая окончательно самими откатываемыми операциями
 //   (строка истории `deleted` заметки ключа, записанная до тикета 12) — NOT_UNDOABLE; вне прав — NO_PERMISSION; слита —
 //   MERGED; в корзине не из-за откатываемых операций — TRASHED_AFTER. Созданная операцией — в
 //   корзину, если после создания её никто не правил: ни строки истории записи, ни правки сверх
 //   истории (обработчик, editAfter) не от откатываемых операций и не от самого отката — от
 //   человека, другого ключа, того же ключа вне периода, источника регистраций, массовой
-//   операции, другого отката, системы (ответ владельца 1 от 2026-12-02, тикет 11); иначе
+//   операции, другого отката, системы (ответ владельца 1 от 2026-12-02, тикет 11); правка,
+//   которую саму отменили (undone.ts), — не правка; иначе
 //   CHANGED_AFTER_CREATE с автором и временем самой поздней правки. Созданная, которую в корзину
 //   положили сами откатываемые операции (`deletedAt` в их строках, без конфликта по нему), —
 //   «повернуто» без действия: она уже там (тикет 13). Изменённую запись, которая до операций была в
@@ -92,9 +98,6 @@ const ENTITY_ORDER = [
   'task_result',
   'contact_language',
 ]
-
-/** Поля-состояния: значение — время, но важно только, есть ли оно (в корзине, в архиве). */
-const STATE_FIELDS = ['deletedAt', 'archivedAt'] as const
 
 /** Записей в одном расчёте предпросмотра (как порция отката). */
 const PLAN_BATCH = 100
@@ -483,15 +486,19 @@ export const skipWhole = (
 type FieldProblem = Pick<PlannedItem, 'reason'> & Partial<Pick<PlannedItem, 'detail'>>
 
 /** Сверка поля с историей и обработчиком; null — вернуть можно (или уже как было). */
-function fieldProblem(target: TargetField, state: UndoFieldState | undefined): FieldProblem | null {
+function fieldProblem(
+  field: string,
+  target: TargetField,
+  state: UndoFieldState | undefined,
+): FieldProblem | null {
   if (target.unknown || !state) return { reason: 'NOT_UNDOABLE' }
   if (state.unavailable && state.refusal !== undefined) {
     return { reason: 'REFUSED', detail: state.refusal }
   }
   // Уже как было: сделке вернул контакт его собственный возврат из корзины раньше в этом откате.
-  if (isDeepStrictEqual(state.current, target.before)) return null
+  if (sameValue(field, state.current, target.before)) return null
   // Значение записали мимо истории (синхронизация Pipedrive): тоже поздняя правка, автора нет.
-  if (!isDeepStrictEqual(state.current, target.after)) return { reason: 'CHANGED_AFTER' }
+  if (!sameValue(field, state.current, target.after)) return { reason: 'CHANGED_AFTER' }
   if (state.refusal !== undefined && !target.settled) {
     return { reason: 'REFUSED', detail: state.refusal }
   }
@@ -532,7 +539,8 @@ async function untouchedPartners(
 
 /**
  * План по записям `refs` (запись в отчёт и изменения не делаются): одна функция для предпросмотра
- * и отката. `lock` — заблокировать строки записей до конца транзакции (откат).
+ * и отката. `lock` — заблокировать строки записей до конца транзакции (откат); `undone` — строки
+ * истории, которые откату не мешают (undone.ts): вызывающий находит их один раз на порцию.
  */
 export async function planRecords(
   trx: Transaction<Database>,
@@ -540,7 +548,7 @@ export async function planRecords(
   ctx: UndoContext,
   operationIds: readonly string[],
   refs: readonly RecordRef[],
-  { lock }: { lock: boolean },
+  { lock, undone }: { lock: boolean; undone: UndoneRows },
 ): Promise<RecordPlan[]> {
   const plans = new Map<string, RecordPlan>()
   const types = [...new Set(refs.map((r) => r.entityType))]
@@ -561,7 +569,7 @@ export async function planRecords(
       }
       continue
     }
-    const options = { lock, bulk }
+    const options = { lock, bulk, undone }
     for (const plan of await planGroup(trx, handler, ctx, operationIds, type, group, options)) {
       plans.set(recordKey(plan.ref), plan)
     }
@@ -590,11 +598,13 @@ export async function settlePlans(
   registry: UndoRegistry,
   operationIds: readonly string[],
   plans: readonly RecordPlan[],
+  undone: UndoneRows,
 ): Promise<RecordPlan[]> {
   const settled: RecordPlan[] = []
   for (const type of new Set(plans.map((plan) => plan.ref.entityType))) {
     const own = plans.filter((plan) => plan.ref.entityType === type)
-    settled.push(...((await registry.get(type)?.settle?.(trx, own, operationIds)) ?? own))
+    const settle = registry.get(type)?.settle
+    settled.push(...((await settle?.(trx, own, operationIds, undone)) ?? own))
   }
   return settled
 }
@@ -606,7 +616,7 @@ async function planGroup(
   operationIds: readonly string[],
   type: string,
   group: readonly RecordRef[],
-  { lock, bulk }: { lock: boolean; bulk: boolean },
+  { lock, bulk, undone }: { lock: boolean; bulk: boolean; undone: UndoneRows },
 ): Promise<RecordPlan[]> {
   const linked = bulk ? new Map([...handler.linked, ...handler.bulkLinked]) : handler.linked
   const returnable = (field: string) =>
@@ -644,9 +654,14 @@ async function planGroup(
   // recorded_at пуст — берётся occurred_at.
   const at = (alias: string) => sql.raw(`coalesce(${alias}recorded_at, ${alias}occurred_at)`)
 
+  /** Строки операций, отменённых позже, и их отмен: чужие, но откату не мешают. */
+  const undoneIds = sql`${[...undone]}::uuid[]`
+
   // Поле → значение до изменений операций и «итог уже равен ему»: последнее значение в истории
   // совпадает с ним (поменяли и вернули). Такое поле возвращать не нужно — обработчик его не
-  // получает, в отчёте оно вернувшееся. У связанных полей отсчёт общий — с первой строки операций по
+  // получает, в отчёте оно вернувшееся. Операция, которую саму отменили, итога не меняет: значение
+  // могли вернуть мимо истории, и строки у её отмены тогда нет.
+  // У связанных полей отсчёт общий — с первой строки операций по
   // любому из них: второе поле пары человек мог сменить раньше, чем его тронули операции.
   const groupOf = (field: string) => linked.get(field) ?? field
   const touched = sql`
@@ -679,7 +694,7 @@ async function planGroup(
   const firsts = await sql<{ entity_id: string; field: string } & TargetField>`
     with ${touched}, final as (
       select distinct on (entity_id, field) entity_id, field, after
-      from line where field = any(fields)
+      from line where field = any(fields) and id <> all(${undoneIds})
       order by entity_id, field, recorded desc, own, id desc
     )
     select f.entity_id, f.field, b.before, f.after, b.before is null as unknown,
@@ -705,7 +720,7 @@ async function planGroup(
   const later = await sql<ConflictRow>`
     with ${touched}, foreign_last as (
       select distinct on (entity_id, field) *
-      from line where not own
+      from line where not own and id <> all(${undoneIds})
       order by entity_id, field, recorded desc, id desc
     )
     select distinct on (l.entity_id, l.name) l.id, l.entity_id, l.name as field,
@@ -748,7 +763,8 @@ async function planGroup(
     { lock },
   )
 
-  // Созданное: самая поздняя правка после создания от любого автора, кроме своих (ownIds).
+  // Созданное: самая поздняя правка после создания от любого автора, кроме своих (ownIds) и тех,
+  // что сами отменены (undoneIds).
   // «После» — по времени вставки строки правки: created_at — начало транзакции создания, а правка
   // из транзакции, начатой раньше создания, записана всё равно после него.
   const edited = new Map<string, LaterRow>()
@@ -760,7 +776,7 @@ async function planGroup(
       join (${createdRows}) h on h.entity_id = c.entity_id
       where c.entity_type = ${type} and c.entity_id in (${sql.join(createdIds)})
         and (c.operation_id is null or not ${anyOf('c.operation_id', ownIds)})
-        and ${at('c.')} > h.created_at and c.source is null
+        and ${at('c.')} > h.created_at and c.source is null and c.id <> all(${undoneIds})
       order by c.entity_id, ${at('c.')} desc
     `.execute(trx)
     for (const row of rows.rows) edited.set(row.entity_id, row)
@@ -846,7 +862,7 @@ async function planGroup(
     const problems = new Map<string, FieldProblem>()
     for (const [field, target] of fields) {
       if (!inspects(field) || problems.has(groupOf(field))) continue
-      const problem = fieldProblem(target, inspected?.get(field))
+      const problem = fieldProblem(field, target, inspected?.get(field))
       if (problem) problems.set(groupOf(field), problem)
     }
     for (const [field, value] of partners.get(id) ?? []) {
@@ -955,14 +971,15 @@ async function planAll(
   refs: readonly RecordRef[],
 ): Promise<RecordPlan[]> {
   const plans: RecordPlan[] = []
+  const undone = new Set<string>()
   for (let i = 0; i < refs.length; i += PLAN_BATCH) {
-    plans.push(
-      ...(await planRecords(trx, registry, ctx, operationIds, refs.slice(i, i + PLAN_BATCH), {
-        lock: false,
-      })),
-    )
+    const batch = refs.slice(i, i + PLAN_BATCH)
+    const found = await undoneEdits(trx, registry, ctx, operationIds, batch)
+    for (const id of found) undone.add(id)
+    const options = { lock: false, undone: found }
+    plans.push(...(await planRecords(trx, registry, ctx, operationIds, batch, options)))
   }
-  return settlePlans(trx, registry, operationIds, plans)
+  return settlePlans(trx, registry, operationIds, plans, undone)
 }
 
 /**

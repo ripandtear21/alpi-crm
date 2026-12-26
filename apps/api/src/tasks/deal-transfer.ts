@@ -211,12 +211,27 @@ export async function lockReturningTasks(
 }
 
 /**
+ * Поздняя строка истории `l` ответственного задачи — операции, которую потом отменили вместе с этой
+ * задачей, или самой той отмены (тикет crm-history/17): новой отмене она не мешает. Своей строки
+ * отчёта у задачи сделки нет, её заменяет строка истории, которую отмена пишет вместе с возвратом.
+ * `is not distinct from` — чтобы база искала строки по задаче, а не среди всех строк большой отмены.
+ */
+const returnedSince = sql<boolean>`exists (
+  select 1 from history_operation lo
+  join history_operation u on u.project_id = lo.project_id and u.id = coalesce(lo.undone_by, lo.id)
+    and u.kind = 'undo'
+  join change_log r on r.project_id = lo.project_id and r.entity_type = 'task'
+    and r.entity_id = l.entity_id and r.field = 'ownerId'
+    and r.operation_id is not distinct from u.id
+  where lo.project_id = l.project_id and lo.id = l.operation_id)`
+
+/**
  * Отмена `undoId` вернула сделку `dealId` прежнему ответственному: задачи, которые перешли с ней
  * той же операцией, возвращаются каждая к тому, у кого была, — по истории операции. В сделку могли
  * потом слить другую сделку операции, и у задач той прежний ответственный свой (тикет
  * crm-pipedrive-look/86). Кому вернуть нельзя (`mayReturn`), задачи того остаются у нового. Поздние
  * изменения человека остаются: выполненная, убранная в корзину и переданная потом кому-либо (даже
- * если её вернули) задача не трогается.
+ * если её вернули) задача не трогается. Передача операцией, которую саму отменили, не считается.
  */
 export async function returnDealTasks(
   author: ChangeAuthor,
@@ -235,6 +250,7 @@ export async function returnDealTasks(
         select 1 from change_log l
         where l.project_id = c.project_id and l.entity_type = 'task' and l.entity_id = c.entity_id
           and l.field = 'ownerId' and l.id <> c.id and ${at('l')} >= ${at('c')}
+          and not ${returnedSince}
       )
     order by t.id for update of t
   `.execute(author.db)

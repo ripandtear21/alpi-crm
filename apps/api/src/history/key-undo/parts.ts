@@ -7,6 +7,7 @@ import { dealContextOf } from '../../deals/store.ts'
 import { FILE_RECORD_COLUMN, FILE_RECORD_TYPES, type FileRecordType } from '../../files/record.ts'
 import { editedBy } from '../../notes/edited.ts'
 import { noteTextFromInput } from '../../notes/note-text.ts'
+import { isoOrNull } from '../../pipelines/directory.ts'
 import {
   type AttachedType,
   attachedTask,
@@ -16,6 +17,7 @@ import {
 import { skipWhole } from '../undo/engine.ts'
 import {
   CONTACT_UNDO_BASE,
+  currentTrash,
   DEAL_UNDO_BASE,
   ORGANIZATION_UNDO_BASE,
   refused,
@@ -190,6 +192,22 @@ async function untrashAttached(
 export const NOTE_UNDO_BASE: UndoHandlerPart = {
   ...attachedBase('note', 'NOTE_NOT_FOUND'),
   fields: new Set(['deletedAt', 'text']),
+  async current(trx, ids) {
+    const rows = await trx
+      .selectFrom('note')
+      .select(['id', 'text', 'deleted_at'])
+      .where('id', 'in', [...ids])
+      .execute()
+    return new Map(
+      rows.map((row) => [
+        row.id,
+        new Map([
+          ['text', row.text],
+          ['deletedAt', isoOrNull(row.deleted_at)],
+        ]),
+      ]),
+    )
+  },
   async revert(trx, id, values, ctx) {
     const author = { db: trx, projectId: ctx.projectId, actorId: ctx.actorId }
     // Сначала корзина, потом текст: заметка, которую ключ переписал и удалил, возвращается целиком.
@@ -243,6 +261,7 @@ const FILE_BASE = attachedBase('file', 'FILE_NOT_FOUND')
 export const FILE_UNDO_BASE: UndoHandlerPart = {
   ...FILE_BASE,
   fields: new Set(['deletedAt']),
+  current: currentTrash('file'),
   async revert(trx, id, values, ctx) {
     const author = { db: trx, projectId: ctx.projectId, actorId: ctx.actorId }
     for (const { value } of values) {
