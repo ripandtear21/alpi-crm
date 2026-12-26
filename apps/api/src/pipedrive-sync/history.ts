@@ -3,7 +3,7 @@ import { cutText } from '@alpi/shared'
 import { type Kysely, sql, type Transaction } from 'kysely'
 import { z } from 'zod'
 import { pipedriveIds } from '../contacts/contacts.ts'
-import { MAX_AMOUNT, MAX_TITLE_LENGTH } from '../deals/store.ts'
+import { MAX_TITLE_LENGTH } from '../deals/store.ts'
 import {
   type PipedriveClient,
   PipedriveError,
@@ -14,7 +14,7 @@ import {
 } from '../pipedrive-filters/client.ts'
 import { sqlState } from '../roles/roles.ts'
 import { withSyncProject } from './context.ts'
-import { calendarDate } from './deals.ts'
+import { calendarDate, crmAmount } from './deals.ts'
 import { lostReasonId } from './dictionaries.ts'
 import { isNotFound, pipedriveStatus } from './entities.ts'
 import { customValueMapper, fetchPdFields, isEmpty, type PdField, pdInt } from './fields.ts'
@@ -220,8 +220,7 @@ const SYSTEM_FIELDS: Readonly<Record<string, { field: string; value: Convert }>>
       if (isEmpty(raw)) return 0
       const n = typeof raw === 'number' ? raw : typeof raw === 'string' ? Number(raw) : Number.NaN
       if (Number.isNaN(n)) return undefined
-      const amount = Math.round(n * 100) / 100
-      return Number.isFinite(amount) && amount >= 0 && amount <= MAX_AMOUNT ? amount : 0
+      return crmAmount(n).amount
     },
   },
   currency: { field: 'currency', value: text },

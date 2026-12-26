@@ -3,13 +3,14 @@ import { cutText } from '@alpi/shared'
 import { type Kysely, sql, type Transaction } from 'kysely'
 import { z } from 'zod'
 import { defaultCurrency, projectCurrencies } from '../currencies/store.ts'
-import { MAX_AMOUNT, MAX_TITLE_LENGTH } from '../deals/store.ts'
+import { MAX_TITLE_LENGTH } from '../deals/store.ts'
 import type { PipedriveSyncClient, Query } from '../pipedrive-filters/client.ts'
 import { OUT_OF_TRASH } from '../trash/mark.ts'
 import { defaultProjectId, ownerIn, type PartyHomes, partyHomes } from './contacts.ts'
 import { withSyncProject } from './context.ts'
 import {
   calendarDate,
+  crmAmount,
   dealContact,
   linkedParty,
   UNKNOWN_CURRENCY,
@@ -158,11 +159,8 @@ export function toLead(raw: unknown): PdLead {
     title = cutText(title, MAX_TITLE_LENGTH).trimEnd()
   }
 
-  let amount = Math.round((pd.value?.amount ?? 0) * 100) / 100
-  if (!Number.isFinite(amount) || amount < 0 || amount > MAX_AMOUNT) {
-    unmapped.value = pd.value
-    amount = 0
-  }
+  const { amount, outside } = crmAmount(pd.value?.amount)
+  if (outside) unmapped.value = pd.value
 
   const expectedCloseDate = calendarDate(pd.expected_close_date)
   if (pd.expected_close_date && expectedCloseDate === null) {

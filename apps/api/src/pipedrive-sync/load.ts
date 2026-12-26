@@ -20,6 +20,7 @@ import {
   hasList,
   isRunName,
   listsStamp,
+  removeList,
   runExists,
 } from './archive.ts'
 import { DEFAULT_PROJECT_CODE, defaultProjectId as findDefaultProject } from './contacts.ts'
@@ -32,6 +33,7 @@ import {
 } from './deal-participants.ts'
 import { fetchDealProducts } from './deal-products.ts'
 import {
+  CLOCK_GAP_MS,
   createLoadContext,
   ENTITIES,
   type EntityDef,
@@ -67,6 +69,7 @@ import {
   type LineCheck,
   type ListCheck,
   type LoadCheck,
+  type PdAmount,
   type PipelineCheck,
   type PriorityCheck,
   reasonOf,
@@ -752,7 +755,7 @@ async function saveState(
     .execute()
 }
 
-/** Курсор опроса сущности: наибольший `update_time` записанного (не меньше прежнего). */
+/** Курсор опроса сущности: `last` — откуда опрос продолжит (не меньше прежнего). */
 async function saveCursor(db: Kysely<Database>, entity: LoadEntity, last: Date | null, at: Date) {
   await db
     .insertInto('pipedrive_cursor')
@@ -989,7 +992,7 @@ async function fillParticipants(
   const routes = await ctx.routes()
   async function* absent() {
     const seen = new Set(known)
-    for await (const raw of ctx.items('deals')) {
+    for await (const raw of ctx.latest('deals')) {
       const record = participantsAsk(raw, routes)
       if (!record || seen.has(record.id)) continue
       seen.add(record.id)
@@ -1428,6 +1431,9 @@ export async function runLoad(options: LoadOptions): Promise<LoadResult> {
   } else {
     run = await createRun(root, startedAt)
   }
+  // Раньше списки не читались; у прежнего архива — с начала дня из имени его папки.
+  const listedFrom =
+    resumed || options.fromArchive !== undefined ? new Date(run.slice(0, 10)) : startedAt
   // Состояние прошлого запуска — только его же архива; у новой загрузки оно пустое.
   const progress = resumed && state ? state : emptyState(run)
   const { written, results, places } = progress
@@ -1463,7 +1469,7 @@ export async function runLoad(options: LoadOptions): Promise<LoadResult> {
   }
 
   const archive = loadArchive(root, run, options.secret)
-  const ctx = createLoadContext(db, new Set(ids), archive)
+  const ctx = createLoadContext(db, new Set(ids), archive, startedAt)
 
   // Шаг 1 — архив: недостающие списки, нужные выбранным сущностям.
   const needed = new Set<ArchiveList>()
@@ -1494,6 +1500,15 @@ export async function runLoad(options: LoadOptions): Promise<LoadResult> {
     }
     const missing: ArchiveList[] = []
     for (const l of lists) if (!(await hasList(root, run, l))) missing.push(l)
+    // Активные лиды выгрузили раньше архивных (`load --dry-run --entities field`): лида, который с
+    // тех пор вернули из архива, не было бы ни в одном списке. Активные читаются снова, после
+    // архивных; прежний файл убирается до выгрузки, и обрыв посреди неё его не оставит. Но после
+    // проверки аккаунта: отказ (чужой токен, нет связи) архива не портит.
+    if (missing.includes('archived_leads') && !missing.includes('leads')) {
+      await sameAccount()
+      await removeList(root, run, 'leads')
+      missing.push('leads')
+    }
     // Записанные без своего справочника (LATE_LISTS) — ещё раз: важность задач и метки контактов в
     // них пусты. Из записанных они уходят до выгрузки (обрыв после неё их не потеряет) и
     // возвращаются, если Pipedrive снова отказал.
@@ -1568,6 +1583,9 @@ export async function runLoad(options: LoadOptions): Promise<LoadResult> {
   }
   const finish = async (def: EntityDef, result: EntityResult) => {
     let last: Date | null = null
+    // Не позже начала выгрузки: изменённое, пока читались списки, в них могло и не попасть, а
+    // запись второго чтения (withReturned) новее их всех. Опрос перечитает всё с этого времени.
+    const latest = new Date(listedFrom.getTime() - CLOCK_GAP_MS)
     if (def.cursorList) {
       // Без дочитанных по id: они новее списка, и опрос пропустил бы правки, сделанные после него.
       const fetched = progress.fetched.get(def.name)
@@ -1575,7 +1593,7 @@ export async function runLoad(options: LoadOptions): Promise<LoadResult> {
         if (!fetched?.has(recordId(raw) ?? 0)) last = laterUpdate(last, raw)
       }
     }
-    await saveCursor(db, def.name, last, startedAt)
+    await saveCursor(db, def.name, last && last > latest ? latest : last, startedAt)
     written.add(def.name)
     writtenNow.add(def.name)
     results.set(def.name, result)
@@ -1797,9 +1815,21 @@ const casesOf = (result: LoadResult, level: CaseLevel) =>
 const caseIds = ({ ids, count }: CheckCase) =>
   `${ids.join(', ')}${count > ids.length ? ` и ещё ${count - ids.length}` : ''}`
 
+const amountText = ({ amount, currency }: PdAmount) =>
+  `${amount}${currency === null ? '' : ` ${cell(currency)}`}`
+
+/** Номера случая для вывода: у суммы вне пределов — с самой суммой, а весь их список — в файле. */
+function caseRecords(c: CheckCase): string {
+  if (!c.amounts) return caseIds(c)
+  const first = c.amounts.slice(0, c.ids.length)
+  const text = first.map((a) => `${a.id}: ${amountText(a)}`).join(', ')
+  const rest = c.count - first.length
+  return rest > 0 ? `${text} и ещё ${rest}, все — в файле итога, раздел «Что проверить»` : text
+}
+
 const caseLine = (c: CheckCase & { list: ArchiveList }) => {
   const { fix, retry } = reasonOf(c.reason)
-  return `${c.list}: ${c.reason} — ${c.count} (id ${caseIds(c)}). ${fix}. Исправит ли сама новая загрузка: ${retry}`
+  return `${c.list}: ${c.reason} — ${c.count} (id ${caseRecords(c)}). ${fix}. Исправит ли сама новая загрузка: ${retry}`
 }
 
 const unroutedLine = (p: PipelineCheck) =>
@@ -1885,6 +1915,17 @@ function caseTable(result: LoadResult): string[] {
       const { fix, retry } = reasonOf(c.reason)
       lines.push(
         `| ${c.list} | ${c.reason} | ${LEVELS[c.level]} | ${c.count} | ${caseIds(c)} | ${retry} | ${fix} |`,
+      )
+    }
+    const outside = cases.flatMap((c) => (c.amounts ?? []).map((a) => ({ list: c.list, ...a })))
+    if (outside.length > 0) {
+      lines.push(
+        '',
+        `Все записи с суммой вне пределов CRM: ${outside.length}. В CRM у них сумма 0.`,
+        '',
+        '| Список | id Pipedrive | Сумма в Pipedrive |',
+        '|---|---|---:|',
+        ...outside.map((a) => `| ${a.list} | ${a.id} | ${amountText(a)} |`),
       )
     }
   }
@@ -1999,8 +2040,20 @@ export function ungroupedSummary({ ungrouped }: LoadResult): string[] {
 }
 
 /**
- * Итог `load-<папка>.md`: только числа, коды, id воронок и этапов Pipedrive, коды проектов и
- * названия вариантов важности — без имён, других названий, телефонов и email.
+ * Правки, сделанные в Pipedrive во время загрузки, она видит не все, и какие пропустила, не знает
+ * (docs/setup/pipedrive-sync.md, «Что загрузка могла не увидеть»). Справка: код выхода не меняет.
+ */
+function repeatAdvice({ dryRun, projects }: LoadResult): string[] {
+  if (dryRun) return []
+  const args = projects.map((p) => `--project ${p.code}=${p.id}`).join(' ')
+  return [
+    `Если во время загрузки в Pipedrive что-то меняли, возвращали из архива или превращали лиды в сделки, запустите её ещё раз: на стенде — pnpm stand load, на сервере — pnpm --filter @alpi/api pipedrive-sync load ${args}`,
+  ]
+}
+
+/**
+ * Итог `load-<папка>.md`: только числа, коды, id Pipedrive, коды проектов, названия вариантов
+ * важности и суммы, которых CRM не хранит, — без имён, других названий, телефонов и email.
  */
 export function renderLoadReport(result: LoadResult): string {
   const lines: string[] = [
@@ -2011,6 +2064,7 @@ export function renderLoadReport(result: LoadResult): string {
       : 'Режим: запись.',
     `Продолжение прерванной загрузки: ${result.resumed ? 'да' : 'нет'}.`,
     `Проекты: ${result.projects.map((p) => p.code).join(', ')}; зеркало ${result.dryRun ? 'не включалось' : 'включено'}.`,
+    ...repeatAdvice(result).flatMap((line) => ['', line]),
   ]
   if (result.pendingJobs > 0) {
     lines.push(
@@ -2120,6 +2174,7 @@ export function loadSummary(result: LoadResult): string[] {
     ...linesSummary(result),
     ...participantsSummary(result),
     ...ungroupedSummary(result),
+    ...repeatAdvice(result),
   )
   return lines
 }

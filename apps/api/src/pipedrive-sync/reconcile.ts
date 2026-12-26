@@ -573,7 +573,7 @@ async function staleParticipants(opts: SyncOptions, ctx: LoadContext): Promise<u
   const routes = await ctx.routes()
   const stale: unknown[] = []
   const differing: unknown[] = []
-  for await (const part of inParts(ctx.brief('deals'), COPIES_STEP)) {
+  for await (const part of inParts(ctx.latest('deals'), COPIES_STEP)) {
     const copies = await crmCopies(opts.db, 'deal', part)
     const counts = await participantCounts(opts.db, ctx.projects, copies)
     for (const raw of part) {

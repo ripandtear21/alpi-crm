@@ -621,7 +621,10 @@ describe('pipedrive-sync load', () => {
     )
     expect(run.errors).toEqual([])
     expect(run.exit).toBe(0)
-    expect(run.fake.requests.filter((r) => r.path === '/v1/notes')).toHaveLength(1001)
+    const asked = run.fake.requests.filter((r) => r.path === '/v1/notes')
+    expect(asked.filter((r) => !r.query.has('updated_since'))).toHaveLength(1001)
+    // И один — за изменёнными, пока список читали (тикет 49).
+    expect(asked).toHaveLength(1002)
     expect(run.output).toContain('note: в архиве 1001')
 
     // Pipedrive, который всё время отвечает «есть ещё», останавливается на LOAD_MAX_PAGES.
