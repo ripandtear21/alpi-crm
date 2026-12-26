@@ -714,6 +714,75 @@ describe('отмена нескольких операций', () => {
     expect((await dealOf(id)).stage).toBe(main.stages[0])
   })
 
+  // То же у полей, которые возвращаются только вместе (тикет crm-history/18): правки ключа до А и после
+  // неё — в разных полях пары, и в поле, которое меняла А, строк ключа после неё нет.
+  it.each<[string, object, object, string]>([
+    ['сумму, после А — валюту', { amount: 150 }, { currency: 'EUR' }, 'amount'],
+    ['валюту, после А — сумму', { currency: 'EUR' }, { amount: 200 }, 'currency'],
+  ])(
+    'сумма и валюта: ключ до А сменил %s, его отменили — отмена А значение ключа не возвращает',
+    async (_name, first, second, field) => {
+      const id = await insertDeal()
+      const key = await newKey()
+      await send(key, 'PATCH', `/deals/${id}`, first)
+      const a = await bulk([id], ['deals.amount', { amount: 100, currency: 'UAH' }])
+      await send(key, 'PATCH', `/deals/${id}`, second)
+      expect(outcomes(await undo(key), id)).toEqual({ amount: 'reverted', currency: 'reverted' })
+      expect(await dealOf(id)).toMatchObject({ amount: 100, currency: 'UAH' })
+
+      const report = await undo(a)
+
+      expect(await dealOf(id)).toMatchObject({ amount: 100, currency: 'UAH' })
+      expect(outcomes(report, id)).toEqual({ [field]: 'CHANGED_AFTER' })
+    },
+  )
+
+  it('сумма и валюта: ключ менял только валюту, сумму до А сменил человек — отмена А возвращает её', async () => {
+    const id = await insertDeal()
+    const key = await newKey()
+    for (const currency of ['EUR', 'UAH']) await send(key, 'PATCH', `/deals/${id}`, { currency })
+    await send(human, 'PATCH', `/deals/${id}`, { amount: 150 })
+    const a = await bulk([id], ['deals.amount', { amount: 100, currency: 'UAH' }])
+    await send(key, 'PATCH', `/deals/${id}`, { currency: 'USD' })
+    expect(outcomes(await undo(key), id)).toEqual({ currency: 'reverted' })
+    expect(outcomes(await undo(a), id)).toEqual({ amount: 'reverted' })
+    expect(await dealOf(id)).toMatchObject({ amount: 150, currency: 'UAH' })
+  })
+
+  // Остальные группы вместе возвращает только массовая операция, а изменения ключа — каждое поле само:
+  // то, что ключ менял до А, его отмена возвращает, только если он менял это поле и после неё.
+  it('воронка и этап: А — между изменениями ключа, он уводил сделку в другую воронку — остаются', async () => {
+    const id = await insertDeal()
+    const before = await dealOf(id)
+    const key = await newKey()
+    await toStage(key, id, 1)
+    const a = await bulk([id], ['deals.stage', { stageId: main.stages[0] }])
+    for (const { id: pipelineId, stages } of [other, main]) {
+      await send(key, 'POST', `/deals/${id}/move`, { pipelineId, stageId: stages[0] })
+    }
+    await toStage(key, id, 2)
+    expect(outcomes(await undo(key), id)).toEqual({ pipelineId: 'reverted', stageId: 'reverted' })
+    expect(outcomes(await undo(a), id)).toEqual({ stageId: 'CHANGED_AFTER' })
+    expect(await dealOf(id)).toEqual(before)
+  })
+
+  it('проигрыш: комментарий ключа до А его отмена не вернула, вернула дату — отмена А возвращает комментарий', async () => {
+    const id = await insertDeal()
+    const lose = (lostComment: string): Step => ['deals.lose', { lostComment }]
+    await bulk([id], lose('Спочатку'))
+    const { lost } = await dealOf(id)
+    const key = await newKey()
+    await send(key, 'POST', `/deals/${id}/lose`, { lostComment: 'Від ключа' })
+    const a = await bulk([id], lose('Спочатку'))
+    await send(key, 'PATCH', `/deals/${id}`, { lostAt: '2026-12-01T10:00:00.000Z' })
+    expect(outcomes(await undo(key), id)).toEqual({
+      lostAt: 'reverted',
+      lostComment: 'CHANGED_AFTER',
+    })
+    expect(outcomes(await undo(a), id)).toEqual({ lostComment: 'reverted' })
+    expect(await dealOf(id)).toMatchObject({ lost, comment: 'Від ключа' })
+  })
+
   it('участники: отмена Б вернула человека в конец списка — порядок не мешает', async () => {
     const [id, kept, added] = [await insertDeal(), await insertContact(), await insertContact()]
     const url = `/deals/${id}/participants`
