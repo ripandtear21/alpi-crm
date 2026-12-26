@@ -206,14 +206,6 @@ describe('записи, которые пропали бы из списков �
       entities: ['user', 'dictionary', 'field'],
     })
     leads.set(returned, { ...leads.get(returned), is_archived: false })
-    // Аккаунт не проверен: прежние файлы архива целы.
-    const offline = changing(base, (path) => {
-      if (path === '/v1/users/me') throw new TypeError('обрыв теста')
-    })
-    await expect(load(base, { client: offline, fromArchive: run })).rejects.toThrow(
-      'Pipedrive недоступен',
-    )
-    expect(await hasList(base.archive, run, 'leads')).toBe(true)
     // Архивные уже выгружены, а на активных связь пропала.
     const torn = changing(base, (path, n) => {
       if (path === '/v1/leads' && n === 1) throw new TypeError('обрыв теста')
@@ -224,6 +216,24 @@ describe('записи, которые пропали бы из списков �
     const result = await loaded(base, { fromArchive: run })
     expect([loadFailures(result), loadReviews(result)]).toEqual([[], []])
     expect(await alive(base, 'lead')).toEqual([returned, ...others])
+  })
+
+  it('аккаунт не проверен, нет связи: активные лиды прежнего архива не стёрты', async () => {
+    const base = await openBase('lead_offline', ({ leads }) => {
+      for (const id of LEADS) leads.set(id, lead(id))
+    })
+    // С `contact` в архиве есть всё, что читается раньше лидов: первая проверка аккаунта — на них.
+    const { run } = await loaded(base, {
+      dryRun: true,
+      entities: ['user', 'dictionary', 'field', 'contact'],
+    })
+    const offline = changing(base, (path) => {
+      if (path === '/v1/users/me') throw new TypeError('обрыв теста')
+    })
+    await expect(load(base, { client: offline, fromArchive: run })).rejects.toThrow(
+      'Pipedrive недоступен',
+    )
+    expect(await hasList(base.archive, run, 'leads')).toBe(true)
   })
 
   it('заметку поправили во время чтения, и она перешла в начало списка: она в CRM', async () => {
