@@ -1502,8 +1502,10 @@ export async function runLoad(options: LoadOptions): Promise<LoadResult> {
     for (const l of lists) if (!(await hasList(root, run, l))) missing.push(l)
     // Активные лиды выгрузили раньше архивных (`load --dry-run --entities field`): лида, который с
     // тех пор вернули из архива, не было бы ни в одном списке. Активные читаются снова, после
-    // архивных; прежний файл убирается до выгрузки, и обрыв посреди неё его не оставит.
+    // архивных; прежний файл убирается до выгрузки, и обрыв посреди неё его не оставит. Но после
+    // проверки аккаунта: отказ (чужой токен, нет связи) архива не портит.
     if (missing.includes('archived_leads') && !missing.includes('leads')) {
+      await sameAccount()
       await removeList(root, run, 'leads')
       missing.push('leads')
     }
@@ -2038,6 +2040,18 @@ export function ungroupedSummary({ ungrouped }: LoadResult): string[] {
 }
 
 /**
+ * Правки, сделанные в Pipedrive во время загрузки, она видит не все, и какие пропустила, не знает
+ * (docs/setup/pipedrive-sync.md, «Что загрузка могла не увидеть»). Справка: код выхода не меняет.
+ */
+function repeatAdvice({ dryRun, projects }: LoadResult): string[] {
+  if (dryRun) return []
+  const args = projects.map((p) => `--project ${p.code}=${p.id}`).join(' ')
+  return [
+    `Если во время загрузки в Pipedrive что-то меняли, возвращали из архива или превращали лиды в сделки, запустите её ещё раз: на стенде — pnpm stand load, на сервере — pnpm --filter @alpi/api pipedrive-sync load ${args}`,
+  ]
+}
+
+/**
  * Итог `load-<папка>.md`: только числа, коды, id Pipedrive, коды проектов, названия вариантов
  * важности и суммы, которых CRM не хранит, — без имён, других названий, телефонов и email.
  */
@@ -2050,6 +2064,7 @@ export function renderLoadReport(result: LoadResult): string {
       : 'Режим: запись.',
     `Продолжение прерванной загрузки: ${result.resumed ? 'да' : 'нет'}.`,
     `Проекты: ${result.projects.map((p) => p.code).join(', ')}; зеркало ${result.dryRun ? 'не включалось' : 'включено'}.`,
+    ...repeatAdvice(result).flatMap((line) => ['', line]),
   ]
   if (result.pendingJobs > 0) {
     lines.push(
@@ -2159,6 +2174,7 @@ export function loadSummary(result: LoadResult): string[] {
     ...linesSummary(result),
     ...participantsSummary(result),
     ...ungroupedSummary(result),
+    ...repeatAdvice(result),
   )
   return lines
 }

@@ -1,7 +1,8 @@
 import { sql } from 'kysely'
 import { describe, expect, it } from 'vitest'
 import { createPipedriveClient } from '../pipedrive-filters/client.ts'
-import { loadFailures, loadReviews, renderLoadReport } from './load.ts'
+import { hasList } from './archive.ts'
+import { loadFailures, loadReviews, loadSummary, renderLoadReport } from './load.ts'
 import { AMOUNT_OUTSIDE } from './load-check.ts'
 import { CITY_KEY, deal, LOAD_TOKEN } from './load-fake.ts'
 import { runPoll } from './poll.ts'
@@ -205,6 +206,14 @@ describe('записи, которые пропали бы из списков �
       entities: ['user', 'dictionary', 'field'],
     })
     leads.set(returned, { ...leads.get(returned), is_archived: false })
+    // Аккаунт не проверен: прежние файлы архива целы.
+    const offline = changing(base, (path) => {
+      if (path === '/v1/users/me') throw new TypeError('обрыв теста')
+    })
+    await expect(load(base, { client: offline, fromArchive: run })).rejects.toThrow(
+      'Pipedrive недоступен',
+    )
+    expect(await hasList(base.archive, run, 'leads')).toBe(true)
     // Архивные уже выгружены, а на активных связь пропала.
     const torn = changing(base, (path, n) => {
       if (path === '/v1/leads' && n === 1) throw new TypeError('обрыв теста')
@@ -295,6 +304,9 @@ describe('записи, которые пропали бы из списков �
     const base = await openBase('moved_deal', ({ deals, leads }) => {
       // У контакта 922 это единственная сделка, а «Місто» во «Франче» заполнено только у неё.
       deals.set(1022, { ...deals.get(1022), custom_fields: { [CITY_KEY]: 'Львів' } })
+      // У контакта 926 во «Франче» остаётся вторая сделка: прежней версии 1026 есть куда
+      // записаться, и осталась бы она там в корзине.
+      deals.set(1076, deal(76, { person_id: 926, products_count: 0 }))
       // Контакт 924 — «Франча»; лиды — в ALPI.
       leads.set(moved, lead(moved, { person_id: 924 }))
     })
@@ -302,7 +314,9 @@ describe('записи, которые пропали бы из списков �
     const { leads } = fake.state
     const client = changing(base, (path, n) => {
       if (path === '/api/v2/deals/archived' && n === 1) {
-        fake.change('deals', 1022, { pipeline_id: 1, stage_id: 11, update_time: DURING })
+        for (const id of [1022, 1026]) {
+          fake.change('deals', id, { pipeline_id: 1, stage_id: 11, update_time: DURING })
+        }
       }
       if (path === '/v1/leads' && n === 2) {
         leads.set(moved, { ...leads.get(moved), person_id: 911, update_time: DURING })
@@ -318,13 +332,14 @@ describe('записи, которые пропали бы из списков �
     const { rows } = await sql<{ type: string; code: string }>`
       select l.entity_type as type, p.code from external_link l
       join project p on p.id = l.project_id
-      where (l.entity_type, l.external_id) in (('deal', '1022'), ('contact', '922'),
-        ('contact', '924'), ('field', ${CITY_KEY}), ('note', '4003'))
+      where (l.entity_type, l.external_id) in (('deal', '1022'), ('deal', '1026'),
+        ('contact', '922'), ('contact', '924'), ('field', ${CITY_KEY}), ('note', '4003'))
       order by 1, 2
     `.execute(base.owner)
     expect(rows).toEqual([
       { type: 'contact', code: 'alpi' },
       { type: 'contact', code: 'franch' },
+      { type: 'deal', code: 'alpi' },
       { type: 'deal', code: 'alpi' },
       { type: 'field', code: 'alpi' },
       { type: 'note', code: 'franch' },
@@ -344,6 +359,41 @@ describe('записи, которые пропали бы из списков �
     expect(await alive(base, 'deal')).toContain('1002')
     expect(await alive(base, 'note')).toContain('4002')
     expect(await alive(base, 'note')).not.toContain('4004')
+  })
+
+  it('сделка вышла из воронки «не переносить», но не записалась: её заметка ждёт, а не пропущена', async () => {
+    const base = await openBase('unskipped_blocked', () => {})
+    await setSettings(base, { routes: { 1: ['alpi'] }, skipped: [2] })
+    const { fake } = base
+    // Контакта 999 нет и в Pipedrive.
+    const patch = { pipeline_id: 1, stage_id: 11, person_id: 999, update_time: DURING }
+    const client = changing(base, (path, n) => {
+      if (path === '/api/v2/deals/archived' && n === 1) fake.change('deals', 1002, patch)
+    })
+    await loaded(base, { client })
+    expect(await alive(base, 'deal')).not.toContain('1002')
+    const { rows } = await sql<{ code: string }>`
+      select code from pipedrive_issue
+      where entity = 'note' and pipedrive_id = '4002' and resolved_at is null
+    `.execute(base.owner)
+    expect(rows).toEqual([{ code: 'PENDING_LINK' }])
+  })
+
+  it('итог советует повторить загрузку, если в Pipedrive работали: это справка, при --dry-run её нет', async () => {
+    const base = await openBase('repeat_advice', () => {})
+    const advice = /^.*во время загрузки в Pipedrive что-то меняли.*$/gm
+    const said = (result: Awaited<ReturnType<typeof loaded>>) => [
+      loadSummary(result).join('\n').match(advice) ?? [],
+      renderLoadReport(result).match(advice) ?? [],
+    ]
+    expect(said(await loaded(base, { dryRun: true }))).toEqual([[], []])
+    const result = await loaded(base)
+    const [[line = '', ...more] = [], report] = said(result)
+    expect([more, report]).toEqual([[], [line]])
+    expect(line).toContain('на стенде — pnpm stand load, на сервере — ')
+    const args = base.projects.map((p) => `--project ${p.code}=${p.id}`).join(' ')
+    expect(line).toContain(`pnpm --filter @alpi/api pipedrive-sync load ${args}`)
+    expect([loadFailures(result), loadReviews(result)]).toEqual([[], []])
   })
 
   it('выгрузку оборвали на второй странице, а список тем временем сдвинулся: новый запуск читает его с начала', async () => {
