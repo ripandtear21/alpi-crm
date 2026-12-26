@@ -664,6 +664,9 @@ export function volumeFake(
       })
     if (url.host !== 'api.pipedrive.com') throw new Error('фейк: чужой адрес')
     const source = paged[url.pathname]
+    // Второе чтение ради вернувшихся из архива (withReturned, entities.ts): записи все давние.
+    const again = url.searchParams.has('updated_since') && /\/(deals|leads)$/.test(url.pathname)
+    if (again) return json([], { next_cursor: null })
     if (source) {
       const start = Number(url.searchParams.get('cursor') ?? url.searchParams.get('start') ?? 0)
       const limit = Math.min(page, Number(url.searchParams.get('limit') ?? 500))

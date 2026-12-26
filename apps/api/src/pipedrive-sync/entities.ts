@@ -291,6 +291,8 @@ export interface LoadContext {
    * нельзя судить, что у записи нет сделок: указатель помечен неполным.
    */
   complete: boolean
+  /** Начало прохода: с него ищутся записи, возвращённые из архива во время чтения (withReturned). */
+  startedAt: Date
   /** id записей CRM, которых Pipedrive не отдал ни в списке, ни по id: он отказал (unlistedRecords). */
   unread: Record<'contact' | 'deal', Set<number>>
   /** Список целиком (пустой, если его нет); у загрузки и сверки — только короткий (LONG_LISTS). */
@@ -364,6 +366,7 @@ export function createLoadContext(
   db: Kysely<Database>,
   projects: ReadonlySet<string>,
   source: ListSource | ListSource['read'],
+  startedAt = new Date(),
 ): LoadContext {
   const archive = typeof source === 'function' ? null : source
   const read = typeof source === 'function' ? source : source.read
@@ -459,6 +462,7 @@ export function createLoadContext(
     fresh: false,
     confirmed: { organization: new Set(), contact: new Set(), deal: new Set() },
     complete: archive !== null,
+    startedAt,
     unread: { contact: new Set(), deal: new Set() },
     list,
     items,
@@ -619,9 +623,38 @@ export async function fetchFieldLists(client: LoadClient, taskFields = fetchTask
 }
 
 /** Страницы списка v1; клиент без них — весь список одной страницей. */
-async function* v1Pages(client: LoadClient, path: string): AsyncGenerator<unknown[]> {
-  if (client.getAllPages) yield* client.getAllPages(path)
-  else yield await client.getAll(path)
+async function* v1Pages(
+  client: LoadClient,
+  path: string,
+  query?: Query,
+): AsyncGenerator<unknown[]> {
+  if (client.getAllPages) yield* client.getAllPages(path, query)
+  else yield await client.getAll(path, query)
+}
+
+/** Запас на разницу часов с Pipedrive. */
+const CLOCK_GAP_MS = 5 * 60_000
+
+/**
+ * Страницы `pages`, а за ними — записи второго чтения, которых там не было. Сделку или лид могут
+ * вернуть из архива, пока списки читаются: среди неархивных место записи уже позади, и в списках
+ * её нет (тикет crm-pipedrive-sync/49). `again` — неархивные, изменённые с начала прохода.
+ */
+async function* withReturned(
+  pages: AsyncIterable<unknown[]>,
+  ctx: LoadContext,
+  again: (since: Query) => AsyncIterable<unknown[]>,
+): AsyncGenerator<unknown[]> {
+  const idOf = (raw: unknown) => (raw as { id?: unknown } | null)?.id
+  const seen = new Set<unknown>()
+  for await (const page of pages) {
+    for (const raw of page) seen.add(idOf(raw))
+    yield page
+  }
+  for await (const page of again(v2Since(new Date(ctx.startedAt.getTime() - CLOCK_GAP_MS)))) {
+    const returned = page.filter((raw) => !seen.has(idOf(raw)))
+    if (returned.length > 0) yield returned
+  }
 }
 
 type ListPages = Partial<
@@ -953,7 +986,12 @@ export const ENTITIES: readonly EntityDef[] = [
     cursorList: 'deals',
     issueEntity: 'deal',
     ...fetchBoth({
-      deals: (client) => dealPages(client, { include_fields: DEAL_INCLUDE_FIELDS }),
+      deals: (client, ctx) => {
+        const query = { include_fields: DEAL_INCLUDE_FIELDS }
+        return withReturned(dealPages(client, query), ctx, (since) =>
+          client.getAllCursor('/api/v2/deals', { ...query, ...since }),
+        )
+      },
     }),
     fetchChanged: async (client, since) => ({
       deals: await fetchDeals(client, {
@@ -1001,15 +1039,20 @@ export const ENTITIES: readonly EntityDef[] = [
   {
     name: 'lead',
     linkTypes: ['lead'],
-    lists: ['leads', 'archived_leads'],
+    // Архивные — первыми: лид, который вернули из архива после них, найдётся среди активных
+    // (withReturned). Лид, который тем временем ушёл в архив, CRM не переносит.
+    lists: ['archived_leads', 'leads'],
     needs: ['users', 'deal_fields', 'leads', 'archived_leads'],
     cursorList: 'leads',
     // Досвязывание (load.ts) ведёт записи по числовым id, а id лида — uuid: первичная загрузка
     // пишет лиды после него, а лид, ждущий контакт, допишет опрос или сверка (тикет 16).
     issueEntity: null,
     ...fetchBoth({
-      leads: (client) => v1Pages(client, LEADS_PATH),
       archived_leads: (client) => v1Pages(client, ARCHIVED_LEADS_PATH),
+      leads: (client, ctx) =>
+        withReturned(v1Pages(client, LEADS_PATH), ctx, (since) =>
+          v1Pages(client, LEADS_PATH, since),
+        ),
     }),
     // Архивные — без updated_since: их опрос не читает, лид, ушедший в архив, догоняет сверка
     // (полный список, тикет 16).

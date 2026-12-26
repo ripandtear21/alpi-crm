@@ -393,7 +393,7 @@ export async function prepareContext(
   projects: ReadonlySet<string>,
   source: ListSource | ListSource['read'] = async () => null,
 ): Promise<{ ctx: LoadContext; writeFields: (() => Promise<EntityResult>) | null }> {
-  const ctx = createLoadContext(opts.db, projects, source)
+  const ctx = createLoadContext(opts.db, projects, source, opts.now())
   ctx.fresh = true
   const put = (lists: Partial<Record<ArchiveList, unknown[]>>) => {
     for (const [list, items] of Object.entries(lists)) ctx.setList(list as ArchiveList, items ?? [])

@@ -270,28 +270,120 @@ describe('createPipedriveClient', () => {
     expect(error).not.toBeInstanceOf(PipedriveUnavailable)
   })
 
-  it('getAll идёт по страницам start/limit до more_items_in_collection = false', async () => {
+  /**
+   * Список v1 `ids`, страницы по `size`; `change` правит его перед ответом на запрос № n. Возвращает
+   * прочитанные номера и `start` каждого запроса.
+   */
+  async function readChanging(
+    ids: number[],
+    size: number,
+    change: (ids: number[], n: number) => void = () => {},
+  ) {
+    const { fetch, calls } = fakeFetch((url, n) => {
+      change(ids, n)
+      const start = Number(url.searchParams.get('start'))
+      const next = start + size
+      return json({
+        success: true,
+        data: ids.slice(start, next).map((id) => ({ id })),
+        additional_data: {
+          pagination: { more_items_in_collection: next < ids.length, next_start: next },
+        },
+      })
+    })
+    const client = createPipedriveClient({ token: TOKEN, fetch, maxPages: 50, ...fakeClock() })
+    const items = (await client.getAll('/v1/notes')) as { id: number }[]
+    const starts = calls.map((c) => Number(new URL(c.url).searchParams.get('start')))
+    return { read: items.map((item) => item.id), starts, urls: calls.map((c) => c.url) }
+  }
+  /** Убрать из списка записи `gone` перед ответом на запрос № `at`. */
+  const removing = (at: number, gone: number[]) => (ids: number[], n: number) => {
+    if (n !== at) return
+    for (const id of gone) ids.splice(ids.indexOf(id), 1)
+  }
+
+  it('getAll идёт по страницам start/limit до more_items_in_collection = false, каждая — с последней записи прошлой', async () => {
+    const { read, urls } = await readChanging([1, 2, 3, 4], 2)
+    expect(read).toEqual([1, 2, 3, 4])
+    expect(urls).toEqual([
+      `${PIPEDRIVE_ORIGIN}/v1/notes?start=0&limit=500`,
+      `${PIPEDRIVE_ORIGIN}/v1/notes?start=1&limit=500`,
+      `${PIPEDRIVE_ORIGIN}/v1/notes?start=2&limit=500`,
+    ])
+  })
+
+  it('список в одну страницу — один запрос', async () => {
+    expect(await readChanging([1, 2, 3], 3)).toMatchObject({ read: [1, 2, 3], starts: [0] })
+    expect(await readChanging([], 3)).toMatchObject({ read: [], starts: [0] })
+  })
+
+  it.each([
+    ['первую запись', [1]],
+    ['последнюю прочитанную', [4]],
+    ['три прочитанных', [1, 2, 3]],
+    ['всю прочитанную страницу', [1, 2, 3, 4]],
+    ['прочитанную и ещё не прочитанную', [2, 6]],
+  ])('во время чтения удалили %s: остальные прочитаны все, по одному разу', async (_, gone) => {
+    const all = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+    const { read } = await readChanging([...all], 4, removing(2, gone))
+    const left = all.filter((id) => !gone.includes(id) || id <= 4)
+    expect(read).toEqual(left)
+  })
+
+  it('удалили столько, что список кончился раньше следующей страницы: хвост дочитан', async () => {
+    // Осталось [3, 4, 5]: с третьего места, где ждали четвёртую запись, ответ пуст.
+    const { read, starts } = await readChanging([1, 2, 3, 4, 5], 4, removing(2, [1, 2]))
+    expect(read).toEqual([1, 2, 3, 4, 5])
+    expect(starts).toEqual([0, 3, 0])
+  })
+
+  it('удаляют при каждом запросе: чтение кончается, живые записи прочитаны все', async () => {
+    const all = Array.from({ length: 40 }, (_, i) => i + 1)
+    const gone: number[] = []
+    const { read } = await readChanging([...all], 5, (ids, n) => {
+      if (n > 1 && ids.length > 20) gone.push(...ids.splice(0, 1))
+    })
+    expect(gone.length).toBeGreaterThan(5)
+    expect(all.filter((id) => !gone.includes(id) && !read.includes(id))).toEqual([])
+    expect(new Set(read).size).toBe(read.length)
+  })
+
+  it('записи добавили в начало списка: прочитаны и они, повторов нет', async () => {
+    const { read } = await readChanging([1, 2, 3, 4, 5, 6, 7], 3, (ids, n) => {
+      if (n === 2) ids.unshift(101, 102, 103)
+    })
+    expect(read).toEqual([1, 2, 3, 101, 102, 103, 4, 5, 6, 7])
+  })
+
+  it('Pipedrive двигает начало на одну запись при двух на странице: чтение не ходит по кругу', async () => {
+    const { fetch } = fakeFetch((url) => {
+      const start = Number(url.searchParams.get('start'))
+      return json({
+        success: true,
+        data: [{ id: start + 1 }, { id: start + 2 }],
+        additional_data: {
+          pagination: { more_items_in_collection: start < 3, next_start: start + 1 },
+        },
+      })
+    })
+    const client = createPipedriveClient({ token: TOKEN, fetch, maxPages: 20, ...fakeClock() })
+    const read = (await client.getAll('/v1/notes')) as { id: number }[]
+    expect(read.map((item) => item.id)).toEqual([1, 2, 3, 4, 5])
+  })
+
+  it('длинный список: лишних запросов меньше процента', async () => {
+    const ids = Array.from({ length: 100_000 }, (_, i) => i + 1)
     const { fetch, calls } = fakeFetch((url) => {
       const start = Number(url.searchParams.get('start'))
-      return start === 0
-        ? json({
-            success: true,
-            data: [{ id: 1 }, { id: 2 }],
-            additional_data: { pagination: { more_items_in_collection: true, next_start: 2 } },
-          })
-        : json({
-            success: true,
-            data: [{ id: 3 }],
-            additional_data: { pagination: { more_items_in_collection: false } },
-          })
+      return json({
+        success: true,
+        data: ids.slice(start, start + 500).map((id) => ({ id })),
+        additional_data: { pagination: { more_items_in_collection: start + 500 < ids.length } },
+      })
     })
     const client = createPipedriveClient({ token: TOKEN, fetch, ...fakeClock() })
-
-    expect(await client.getAll('/dealFields')).toEqual([{ id: 1 }, { id: 2 }, { id: 3 }])
-    expect(calls.map((c) => c.url)).toEqual([
-      `${PIPEDRIVE_API_URL}/dealFields?start=0&limit=500`,
-      `${PIPEDRIVE_API_URL}/dealFields?start=2&limit=500`,
-    ])
+    expect(await client.getAll('/v1/notes')).toHaveLength(ids.length)
+    expect(calls).toHaveLength(201)
   })
 
   it('getAll: data = null — пустой список; не массив — ошибка', async () => {

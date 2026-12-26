@@ -67,6 +67,7 @@ import {
   type LineCheck,
   type ListCheck,
   type LoadCheck,
+  type PdAmount,
   type PipelineCheck,
   type PriorityCheck,
   reasonOf,
@@ -1463,7 +1464,7 @@ export async function runLoad(options: LoadOptions): Promise<LoadResult> {
   }
 
   const archive = loadArchive(root, run, options.secret)
-  const ctx = createLoadContext(db, new Set(ids), archive)
+  const ctx = createLoadContext(db, new Set(ids), archive, startedAt)
 
   // Шаг 1 — архив: недостающие списки, нужные выбранным сущностям.
   const needed = new Set<ArchiveList>()
@@ -1797,9 +1798,21 @@ const casesOf = (result: LoadResult, level: CaseLevel) =>
 const caseIds = ({ ids, count }: CheckCase) =>
   `${ids.join(', ')}${count > ids.length ? ` и ещё ${count - ids.length}` : ''}`
 
+const amountText = ({ amount, currency }: PdAmount) =>
+  `${amount}${currency === null ? '' : ` ${cell(currency)}`}`
+
+/** Номера случая для вывода: у суммы вне пределов — с самой суммой, а весь их список — в файле. */
+function caseRecords(c: CheckCase): string {
+  if (!c.amounts) return caseIds(c)
+  const first = c.amounts.slice(0, c.ids.length)
+  const text = first.map((a) => `${a.id}: ${amountText(a)}`).join(', ')
+  const rest = c.count - first.length
+  return rest > 0 ? `${text} и ещё ${rest}, все — в файле итога, раздел «Что проверить»` : text
+}
+
 const caseLine = (c: CheckCase & { list: ArchiveList }) => {
   const { fix, retry } = reasonOf(c.reason)
-  return `${c.list}: ${c.reason} — ${c.count} (id ${caseIds(c)}). ${fix}. Исправит ли сама новая загрузка: ${retry}`
+  return `${c.list}: ${c.reason} — ${c.count} (id ${caseRecords(c)}). ${fix}. Исправит ли сама новая загрузка: ${retry}`
 }
 
 const unroutedLine = (p: PipelineCheck) =>
@@ -1885,6 +1898,17 @@ function caseTable(result: LoadResult): string[] {
       const { fix, retry } = reasonOf(c.reason)
       lines.push(
         `| ${c.list} | ${c.reason} | ${LEVELS[c.level]} | ${c.count} | ${caseIds(c)} | ${retry} | ${fix} |`,
+      )
+    }
+    const outside = cases.flatMap((c) => (c.amounts ?? []).map((a) => ({ list: c.list, ...a })))
+    if (outside.length > 0) {
+      lines.push(
+        '',
+        `Все записи с суммой вне пределов CRM: ${outside.length}. В CRM у них сумма 0.`,
+        '',
+        '| Список | id Pipedrive | Сумма в Pipedrive |',
+        '|---|---|---:|',
+        ...outside.map((a) => `| ${a.list} | ${a.id} | ${amountText(a)} |`),
       )
     }
   }
@@ -1999,8 +2023,8 @@ export function ungroupedSummary({ ungrouped }: LoadResult): string[] {
 }
 
 /**
- * Итог `load-<папка>.md`: только числа, коды, id воронок и этапов Pipedrive, коды проектов и
- * названия вариантов важности — без имён, других названий, телефонов и email.
+ * Итог `load-<папка>.md`: только числа, коды, id Pipedrive, коды проектов, названия вариантов
+ * важности и суммы, которых CRM не хранит, — без имён, других названий, телефонов и email.
  */
 export function renderLoadReport(result: LoadResult): string {
   const lines: string[] = [
