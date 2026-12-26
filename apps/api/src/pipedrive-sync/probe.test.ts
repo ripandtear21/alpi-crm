@@ -65,7 +65,7 @@ describe('пробный прогон', () => {
     expect(result.persons).toMatchObject({ total: 3, deleted: 1 })
     expect(result.organizations).toMatchObject({ total: 1 })
     expect(result.activities).toEqual({ done: 3, undone: 1, deleted: 1 })
-    expect(result.leads).toEqual({ active: 2, archived: 1 })
+    expect(result.leads).toMatchObject({ active: 2, archived: 1 })
     expect(result.files).toEqual({ total: 2, totalBytes: 3048, withNote: 1, inline: 1 })
     expect(result.notes?.total).toBe(4)
     expect(result.users).toEqual({ active: 1, disabled: 1 })
@@ -248,7 +248,7 @@ describe('пробный прогон', () => {
       path === '/v1/leads/archived' ? new Response('{}', { status: 404 }) : undefined,
     )
     expect(result.stopped).toBeNull()
-    expect(result.leads).toEqual({ active: 2, archived: null })
+    expect(result.leads).toMatchObject({ active: 2, archived: null })
     expect(result.skipped).toEqual([
       { stage: 'архивные лиды', reason: 'Pipedrive ответил 404 на GET /v1/leads/archived' },
     ])
@@ -308,7 +308,7 @@ describe('пробный прогон', () => {
     expect(paths).toContain('/api/v2/activities')
     expect(paths.some((p) => p.startsWith('/v1/leads') || p === '/v1/files')).toBe(false)
     expect(paths.includes('/v1/notes')).toBe(false)
-    expect(result.leads).toEqual({ active: null, archived: null })
+    expect(result.leads).toEqual({ active: null, archived: null, amounts: null })
     expect(report).toMatch(/- остановлено: .*дневной лимит/)
   })
 
@@ -569,6 +569,91 @@ describe('что CRM переносит с изменениями', () => {
     )
     const unknown = await withLabels(({ label_ids: _, ...d }) => d)
     expect(unknown.summary).toContain('Сделки, у которых больше 100 меток: не посчитано')
+  })
+
+  /** Строки итога о суммах; они же — в разделе отчёта. */
+  const amountLines = ({ summary, report }: Awaited<ReturnType<typeof probe>>) => {
+    const found = summary.filter((line) => line.includes(' с суммой '))
+    for (const line of found) expect(report).toContain(`- ${line}`)
+    return found
+  }
+  const OVER = 1_000_000_000_000
+  const LIMIT = 999_999_999_999.99
+
+  it('суммы вне пределов CRM: меньше 0 и больше предела — отдельно, у сделок и лидов; 0 и сам предел — нет', async () => {
+    const values: Record<string, unknown> = {
+      1001: -150,
+      1002: OVER,
+      1003: 0,
+      1004: LIMIT,
+      1005: -0.01,
+      // Удалённая: в CRM не попадёт.
+      1006: -1,
+      1007: OVER,
+      // Загрузка округляет до копейки: это 0.
+      1008: -0.001,
+      a1: { amount: -20, currency: 'EUR' },
+      a2: { amount: OVER, currency: 'UAH' },
+      a4: { amount: LIMIT, currency: 'UAH' },
+      a5: { amount: 0, currency: 'UAH' },
+      a6: null,
+    }
+    const leadOf = (id: string) => ({ id, value: values[id] })
+    const priced = await probeWith(async (path, real) => {
+      if (path === '/v1/leads') return v1List(['a1', 'a2', 'a4', 'a5', 'a6'].map(leadOf))
+      // Архивные лиды в CRM не переносятся.
+      if (path === '/v1/leads/archived') return v1List([{ id: 'a3', value: { amount: -5 } }])
+      if (path !== '/api/v2/deals' && path !== '/api/v2/deals/archived') return undefined
+      return editData(await real(), (deals) =>
+        deals.map((d) => ({ ...d, value: values[String(d.id)] })),
+      )
+    })
+    expect(amountLines(priced)).toEqual([
+      'Сделки с суммой меньше 0: 2',
+      'Сделки с суммой больше 999999999999.99: 2',
+      'Лиды с суммой меньше 0: 1',
+      'Лиды с суммой больше 999999999999.99: 1',
+    ])
+    expect(priced.report).toContain(
+      'у сделки и лида с суммой меньше 0 или больше предела — сумма 0',
+    )
+    // Лишних запросов нет: те же, что у обычного прогона, кроме подменённых лидов.
+    const paths = (run: Awaited<ReturnType<typeof probe>>) =>
+      run.fake.requests.map((r) => r.url.pathname).filter((path) => !path.startsWith('/v1/leads'))
+    expect(paths(priced)).toEqual(paths(await probe()))
+  })
+
+  it('сделка в обоих списках — одна сумма вне пределов; обычные суммы — нули', async () => {
+    const both = await probeWith(async (path, real) => {
+      if (path === '/api/v2/deals/archived') {
+        return editData(await real(), (deals) => [{ ...deals[0], id: 1001, value: -5 }, ...deals])
+      }
+      if (path !== '/api/v2/deals') return undefined
+      return editData(await real(), (deals) =>
+        deals.map((d) => (d.id === 1001 ? { ...d, value: -5 } : d)),
+      )
+    })
+    expect(amountLines(both)[0]).toBe('Сделки с суммой меньше 0: 1')
+    expect(amountLines(await probe())).toEqual([
+      'Сделки с суммой меньше 0: 0',
+      'Сделки с суммой больше 999999999999.99: 0',
+      'Лиды с суммой меньше 0: 0',
+      'Лиды с суммой больше 999999999999.99: 0',
+    ])
+  })
+
+  it.each([
+    ['/api/v2/deals/archived', 'Сделки', 'Лиды'],
+    ['/v1/leads', 'Лиды', 'Сделки'],
+  ])('шаг %s не прошёл — суммы «не посчитано», а не ноль', async (failed, unknown, known) => {
+    const lines = amountLines(
+      await probeWith(async (path) =>
+        path === failed ? new Response('{}', { status: 404 }) : undefined,
+      ),
+    )
+    expect(lines).toContain(`${unknown} с суммой меньше 0: не посчитано`)
+    expect(lines).toContain(`${unknown} с суммой больше 999999999999.99: не посчитано`)
+    expect(lines).toContain(`${known} с суммой меньше 0: 0`)
   })
 
   it('результат, важность и язык задач — по вариантам справочника; чужое — id или «вне справочника»', async () => {

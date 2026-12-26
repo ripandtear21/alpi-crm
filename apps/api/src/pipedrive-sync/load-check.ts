@@ -10,7 +10,7 @@ import {
   participantsSettled,
 } from './deal-participants.ts'
 import { checkLineSum, lineLeftovers, lineRemovedInCrm, toDealProduct } from './deal-products.ts'
-import { isOpenDeal, NO_ROUTE, UNKNOWN_CURRENCY } from './deals.ts'
+import { crmAmount, isOpenDeal, NO_ROUTE, UNKNOWN_CURRENCY } from './deals.ts'
 import {
   type EntityResult,
   entityDef,
@@ -18,6 +18,7 @@ import {
   LOAD_ENTITIES,
   type LoadContext,
   type LoadEntity,
+  leadsInBoth,
   ownerOf,
   recordId,
 } from './entities.ts'
@@ -49,14 +50,17 @@ import { trashedBySync } from './trash-links.ts'
 //   Причина, которой в списке нет, — тоже: новая проблема не должна пройти молча.
 // - Записанная с открытой PENDING_LINK (связанной записи нет) — записана и отдельно посчитана в
 //   `waiting`; не записанная из-за связи — `skipped` с этим кодом. Отложенного без следа нет.
-// - Повтор id в списке — та же запись: считается в `repeated`, а не второй раз.
+// - Повтор id в списке — та же запись: судят самую новую, остальные — в `repeated`. Лид из обоих
+//   списков — тоже одна запись (leadsInBoth).
 // - Поле Pipedrive записывается, только когда у него есть значения (entities.ts, filledByProject).
 // - Тем же проходом считаются записанные задачи по вариантам важности (тикет 38) и записанные поля,
 //   которым не нашлась группа в таблице (тикет 34), и записанные строки товаров — чего в них CRM не
 //   хранит и сошлась ли их сумма с Pipedrive (тикет 36).
 // - Участники (тикет 36): строка списка — сделка. Записана, когда участники её копии такие, какими их
 //   записала бы загрузка; спрашивать участников у сделки с одним контактом незачем (NO_PARTICIPANTS).
-// - Итог — числа и id Pipedrive, без данных записей.
+// - Сделка или лид с суммой, которой CRM не хранит (crmAmount), — записаны, но с суммой 0:
+//   AMOUNT_OUTSIDE называет каждую вместе с исходной суммой.
+// - Итог — числа и id Pipedrive, без остальных данных записей.
 
 /** Номеров записей в итоге на список и причину. */
 const MAX_IDS = 20
@@ -83,6 +87,8 @@ export const PIPELINE_SKIPPED = 'воронку решено не перенос
 export const STUB_LEFT = 'контакт-заглушка прежней загрузки остался'
 export const NO_PRODUCT_LINES = 'товаров сделки нет в архиве'
 export const NO_PARTICIPANTS = 'других участников нет'
+/** Меньше 0 или больше MAX_AMOUNT: сделка или лид записаны с суммой 0 (тикет 49). */
+export const AMOUNT_OUTSIDE = 'сумма вне пределов CRM, записан 0'
 const DEAL_GONE = 'сделки уже нет в Pipedrive'
 const DEAL_DELETED = 'сделка удалена в Pipedrive'
 const SKIPPED_LIVE = 'воронку решено не переносить, а сделка уже в CRM'
@@ -178,6 +184,12 @@ export const REASONS: Record<string, Reason> = {
     NO,
     'контакт, организацию, сделку и лид вернёт ночная сверка; задачу и заметку верните из корзины CRM',
   ),
+  [AMOUNT_OUTSIDE]: reason(
+    'review',
+    'review',
+    NO,
+    'CRM хранит сумму от 0 до 999 999 999 999,99: исправьте её в Pipedrive и повторите загрузку, или впишите верную в CRM, когда зеркало снимут',
+  ),
   [USER_DELETED]: reason('note', 'note', NO, 'загрузка её не возвращает'),
   [PARENT_DELETED]: reason('note', 'note', NO, 'сначала верните запись из корзины CRM'),
   [STUB_LEFT]: reason(
@@ -214,6 +226,15 @@ export interface CheckCase {
   count: number
   /** Первые MAX_IDS номеров; `reason` NO_PRODUCT_LINES — номера сделок. */
   ids: string[]
+  /** Только у AMOUNT_OUTSIDE: все записи с суммой Pipedrive, без предела числа. */
+  amounts?: PdAmount[]
+}
+
+/** Сумма записи `id` в Pipedrive. */
+export interface PdAmount {
+  id: string
+  amount: number
+  currency: string | null
 }
 
 export interface ListCheck {
@@ -462,6 +483,33 @@ async function newerThanArchive(
     `.execute(trx),
   )
   return version !== null && rows[0] !== undefined && isNewer(rows[0].updated_at, version)
+}
+
+/** Сумма сделки или лида в Pipedrive, если CRM такую не хранит; иначе null. */
+function outsideAmount(list: ArchiveList, raw: Raw): Omit<PdAmount, 'id'> | null {
+  if (list !== 'deals' && list !== 'leads') return null
+  const { amount, currency } =
+    list === 'deals'
+      ? { amount: raw.value, currency: raw.currency }
+      : ((raw.value ?? {}) as { amount?: unknown; currency?: unknown })
+  if (typeof amount !== 'number' || crmAmount(amount).outside === null) return null
+  return { amount, currency: typeof currency === 'string' ? currency : null }
+}
+
+/** У живой копии записи в CRM всё ещё сумма 0: верную туда никто не вписал. */
+async function amountIsZero(ctx: LoadContext, link: 'deal' | 'lead', id: string): Promise<boolean> {
+  for (const projectId of ctx.projects) {
+    const { rows } = await withProject(ctx.db, projectId, (trx) =>
+      sql`
+        select 1 from external_link l
+        join ${sql.table(TABLES[link])} d on d.id = l.entity_id::uuid
+        where l.source = ${PIPEDRIVE_SOURCE} and l.entity_type = ${link} and l.external_id = ${id}
+          and d.deleted_at is null and d.amount = 0
+      `.execute(trx),
+    )
+    if (rows.length > 0) return true
+  }
+  return false
 }
 
 interface OpenIssue {
@@ -811,6 +859,21 @@ export async function checkLists(
   }
   let asked = 0
 
+  const both = state.written.has('lead') ? await leadsInBoth(ctx) : new Map<string, ArchiveList>()
+  /** Записи списка; `repeat` — о том же номере судят по другой записи. */
+  async function* entries(list: ArchiveList) {
+    const isOld = await ctx.outdated(list)
+    const seen = new Set<string | number>()
+    for await (const item of ctx.items(list)) {
+      const raw = (typeof item === 'object' && item !== null ? item : {}) as Raw
+      const id = String(raw.id ?? raw.key ?? raw.field_code ?? 0)
+      const key = idKey(id)
+      const repeat = isOld(raw) || seen.has(key) || (both.get(id) ?? list) !== list
+      if (!repeat && id !== '0') seen.add(key)
+      yield { raw, id, repeat }
+    }
+  }
+
   async function check(list: ArchiveList, entity: LoadEntity): Promise<ListCheck> {
     const out: ListCheck = {
       list,
@@ -824,7 +887,7 @@ export async function checkLists(
       missingIds: [],
       cases: [],
     }
-    const addCase = (name: string, open: boolean, id: string) => {
+    const addCase = (name: string, open: boolean, id: string, amount?: Omit<PdAmount, 'id'>) => {
       const level = reasonOf(name)[open ? 'open' : 'other']
       if (level === null) return
       const known = out.cases.find((c) => c.reason === name && c.level === level)
@@ -832,6 +895,10 @@ export async function checkLists(
       if (!known) out.cases.push(found)
       found.count += 1
       if (found.ids.length < MAX_IDS) found.ids.push(id)
+      if (amount) {
+        found.amounts ??= []
+        found.amounts.push({ id, ...amount })
+      }
     }
     const result = state.results.get(entity)
     // Отказ справочнику меток сделок — под ключом `label`; такой же ключ у поля меток контактов не о нём.
@@ -840,20 +907,15 @@ export async function checkLists(
     const verdictOf = await judge(list)
     const waits = (id: string) =>
       has(RECORDS, list) && issues.get(`${RECORDS[list].issue}:${id}`)?.has(PENDING_LINK) === true
-    const seen = new Set<string | number>()
-    for await (const item of ctx.items(list)) {
-      const raw = (typeof item === 'object' && item !== null ? item : {}) as Raw
-      note(list, raw)
+    for await (const { raw, id, repeat } of entries(list)) {
       if (list === 'deal_products') withoutLines.delete(idField(raw, 'deal_id') ?? 0)
       if (list === 'deal_participants' && raw.asked === true) asked += 1
       out.records += 1
-      const id = String(raw.id ?? raw.key ?? raw.field_code ?? 0)
-      const key = idKey(id)
-      if (id !== '0' && seen.has(key)) {
+      if (repeat) {
         out.repeated += 1
         continue
       }
-      seen.add(key)
+      note(list, raw)
       // Ошибка строки товара — под номером её сделки; справочника меток — под одним ключом, а поле
       // меток Pipedrive называет и `label`, и `label_ids` (LABEL_FIELD_CODES, labels.ts).
       const recordKey = list === 'deal_labels' ? LABEL_FIELD_KEY : id
@@ -865,6 +927,10 @@ export async function checkLists(
         continue
       }
       out[verdict] += 1
+      const outside = verdict === 'written' ? outsideAmount(list, raw) : null
+      if (outside && (await amountIsZero(ctx, list === 'deals' ? 'deal' : 'lead', id))) {
+        addCase(AMOUNT_OUTSIDE, ofOpenDeal(list, raw), id, outside)
+      }
       if (verdict === 'written' && list === 'activities') countPriority(raw.priority)
       if (verdict === 'written' && list === 'deal_products') checkLine(raw)
       if (verdict === 'written' && has(FIELD_ISSUES, list)) {
@@ -915,7 +981,7 @@ export async function checkLists(
     const entity = entityOf.get(list)
     if (entity !== undefined && !checks.has(list)) checks.set(list, await check(list, entity))
     else if (entity === undefined && wanted.delete(list)) {
-      for await (const raw of ctx.items(list)) note(list, (raw ?? {}) as Raw)
+      for await (const { raw, repeat } of entries(list)) if (!repeat) note(list, raw)
     }
   }
   return {

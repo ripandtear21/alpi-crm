@@ -39,6 +39,9 @@ function client(pages: unknown[][], requests: URL[] = []) {
   })
 }
 
+/** Проход начался в 09:00: со второго чтения — запас 5 минут на разницу часов. */
+const STARTED = { startedAt: new Date('2026-12-14T09:00:00Z') }
+
 async function readAll(c: ReturnType<typeof client>) {
   const items: unknown[] = []
   for await (const page of guardRepeatedPages(c).getAllCursor('/api/v2/deals')) items.push(...page)
@@ -90,12 +93,61 @@ describe('реестр сущностей', () => {
   it('лиды: после сделок, ссылка lead, оба списка в архив', async () => {
     const lead = entityDef('lead')
     expect(lead.linkTypes).toEqual(['lead'])
-    expect(lead.lists).toEqual(['leads', 'archived_leads'])
+    // Архивные — первыми: лид, который вернули из архива, есть среди активных (тикет 49).
+    expect(lead.lists).toEqual(['archived_leads', 'leads'])
     expect(lead.cursorList).toBe('leads')
     const requests: URL[] = []
-    const lists = await lead.fetchAll(client([[{ id: 'a1' }]], requests), {} as never)
-    expect(requests.map((r) => r.pathname)).toEqual(['/v1/leads', '/v1/leads/archived'])
+    const lists = await lead.fetchAll(client([[{ id: 'a1' }]], requests), STARTED as never)
+    expect(requests.map((r) => r.pathname)).toEqual([
+      '/v1/leads/archived',
+      '/v1/leads',
+      '/v1/leads',
+    ])
+    expect(requests.map((r) => r.searchParams.get('updated_since'))).toEqual([
+      null,
+      null,
+      '2026-12-14T08:55:00Z',
+    ])
     expect(lists).toEqual({ leads: [{ id: 'a1' }], archived_leads: [{ id: 'a1' }] })
+  })
+
+  it('сделки целиком: обычные, архивные и обычные, изменённые с начала прохода; опрос третьего чтения не делает', async () => {
+    const requests: URL[] = []
+    const c = client([[{ id: 1 }]], requests)
+    expect(await entityDef('deal').fetchAll(c, STARTED as never)).toEqual({
+      deals: [{ id: 1 }, { id: 1 }],
+    })
+    const asked = () => requests.map((r) => [r.pathname, r.searchParams.get('updated_since')])
+    expect(asked()).toEqual([
+      ['/api/v2/deals', null],
+      ['/api/v2/deals/archived', null],
+      ['/api/v2/deals', '2026-12-14T08:55:00Z'],
+    ])
+    for (const { searchParams } of requests) {
+      expect(searchParams.get('include_fields')).toBe('products_count,participants_count')
+    }
+    requests.length = 0
+    await entityDef('deal').fetchChanged(c, STARTED.startedAt, STARTED as never)
+    expect(asked()).toEqual([
+      ['/api/v2/deals', '2026-12-14T09:00:00Z'],
+      ['/api/v2/deals/archived', '2026-12-14T09:00:00Z'],
+    ])
+  })
+})
+
+describe('заметки целиком', () => {
+  it('за ними — изменённые с начала прохода; опрос второго чтения не делает', async () => {
+    const requests: URL[] = []
+    const c = client([[{ id: 1 }]], requests)
+    expect(await entityDef('note').fetchAll(c, STARTED as never)).toEqual({ notes: [{ id: 1 }] })
+    const asked = () => requests.map((r) => [r.pathname, r.searchParams.get('updated_since')])
+    expect(asked()).toEqual([
+      ['/v1/notes', null],
+      ['/v1/notes', '2026-12-14 08:55:00'],
+    ])
+    requests.length = 0
+    await entityDef('note').fetchChanged(c, STARTED.startedAt, STARTED as never)
+    expect(asked()).toEqual([['/v1/notes', '2026-12-14 09:00:00']])
   })
 })
 

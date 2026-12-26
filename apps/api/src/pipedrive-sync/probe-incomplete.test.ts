@@ -256,18 +256,17 @@ describe('обрыв самого прогона', () => {
 describe('заметки читаются по странице', () => {
   it('числа складываются по страницам; заметка с двумя картинками одного вида — одна', async () => {
     const image = (n: number) => `<img src="https://cdn.example.org/photos/${n}/a.png">`
-    const pages = [
-      [
-        { id: 6001, content: `${image(1)}${image(2)}<img src="cid:a@mail">` },
-        { id: 6002, content: '' },
-      ],
-      [{ id: 6003, content: image(3) }],
+    const notes = [
+      { id: 6001, content: `${image(1)}${image(2)}<img src="cid:a@mail">` },
+      { id: 6002, content: '' },
+      { id: 6003, content: image(3) },
     ]
-    let page = 0
-    const { result } = await probeWith(async (path) => {
+    // Как у Pipedrive, страница — по `start`: клиент начинает её с прочитанной записи (тикет 49).
+    const { result } = await probeWith(async (path, _real, url) => {
       if (path !== '/v1/notes') return undefined
-      const data = pages[page++] ?? []
-      return v1List(data, page < pages.length ? page * 2 : undefined)
+      const start = Number(url.searchParams.get('start'))
+      const next = start + 2
+      return v1List(notes.slice(start, next), next < notes.length ? next : undefined)
     })
     expect(result.notes).toMatchObject({ total: 3, withImg: 2, withImgAndNoteFile: 1 })
     expect(result.notes?.images).toEqual([

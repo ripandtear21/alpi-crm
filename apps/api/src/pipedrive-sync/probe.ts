@@ -35,6 +35,7 @@ import {
   MAX_LABELS_PER_DEAL,
   type TaxMethod,
 } from '@alpi/shared'
+import { MAX_AMOUNT } from '../deals/store.ts'
 import {
   createPipedriveClient,
   isPipedriveHost,
@@ -54,7 +55,7 @@ import {
   sumDiff,
   toDealProduct,
 } from './deal-products.ts'
-import { isOpenDeal } from './deals.ts'
+import { crmAmount, isOpenDeal } from './deals.ts'
 import {
   FIELD_ENTITY_NAMES,
   FIELD_GROUPS,
@@ -239,6 +240,12 @@ export type ProbeRoutes =
   | { list: readonly PipedriveRoute[]; skipped: readonly number[] }
   | { unchecked: string }
 
+/** Записей с суммой меньше 0 и больше предела CRM (crmAmount): загрузка запишет им 0. */
+export interface AmountStat {
+  below: number
+  above: number
+}
+
 export interface ProbeResult {
   /** Начало прогона, UTC. */
   startedAt: Date
@@ -282,6 +289,8 @@ export interface ProbeResult {
      * у одной; `null` — не посчитано: Pipedrive прислал `label_ids` не у каждой сделки.
      */
     labels: { over: number; max: number } | null
+    /** Сделки (без удалённых) с суммой, которой CRM не хранит. */
+    amounts: AmountStat
   }
   /** Нет — шаг «сделки» не прошёл. */
   lines?: DealLineStat
@@ -298,7 +307,8 @@ export interface ProbeResult {
   persons?: { total: number; deleted: number; unknownOwners: number; customKeysSeen: number }
   organizations?: { total: number; deleted: number; unknownOwners: number; customKeysSeen: number }
   activities?: { done: number; undone: number; deleted: number }
-  leads?: { active: number | null; archived: number | null }
+  /** `amounts` — у активных: архивные лиды в CRM не переносятся. `null` — шаг не прошёл. */
+  leads?: { active: number | null; archived: number | null; amounts: AmountStat | null }
   files?: { total: number; totalBytes: number; withNote: number; inline: number }
   notes?: {
     total: number
@@ -565,6 +575,7 @@ async function collect(
       if (d.label_ids === undefined) missing.label_ids++
       const count = pdLabelIds(d.label_ids).length
       if (count > MAX_LABELS_PER_DEAL) labels.over++
+      countAmount(deals.amounts, d.value)
       labels.max = Math.max(labels.max, count)
     }
     if (dealId !== null && asksDealProducts({ deleted, productsCount: products })) {
@@ -832,10 +843,14 @@ async function collect(
     result.activities = stat
   })
 
-  result.leads = { active: null, archived: null }
+  result.leads = { active: null, archived: null, amounts: null }
   const leads = result.leads
   await stage('лиды', async () => {
-    leads.active = await countAll(client, '/v1/leads')
+    const amounts = { below: 0, above: 0 }
+    leads.active = await countAll(client, '/v1/leads', (lead) =>
+      countAmount(amounts, rec(lead.value).amount),
+    )
+    leads.amounts = amounts
   })
   await stage('архивные лиды', async () => {
     leads.archived = await countAll(client, '/v1/leads/archived')
@@ -908,10 +923,23 @@ async function collect(
 }
 
 /** Число записей списка v1: читается по странице. */
-async function countAll(client: PipedriveSyncClient, path: string): Promise<number> {
+async function countAll(
+  client: PipedriveSyncClient,
+  path: string,
+  each?: (item: Rec) => void,
+): Promise<number> {
   let total = 0
-  for await (const page of client.getAllPages(path)) total += page.length
+  for await (const page of client.getAllPages(path)) {
+    total += page.length
+    if (each) for (const item of list(page)) each(item)
+  }
   return total
+}
+
+/** Сумма сделки или лида — тем же правилом, что у загрузки. */
+function countAmount(stat: AmountStat, value: unknown): void {
+  const { outside } = crmAmount(numberOrNull(value))
+  if (outside) stat[outside]++
 }
 
 /** Контакты или организации: число, удалённые, неизвестные ответственные, заполненность полей. */
@@ -995,6 +1023,7 @@ function newDealStats(): NonNullable<ProbeResult['deals']> {
     missing: { products_count: 0, participants_count: 0, followers_count: 0, label_ids: 0 },
     customKeysSeen: 0,
     labels: null,
+    amounts: { below: 0, above: 0 },
   }
 }
 
@@ -1489,6 +1518,15 @@ function changedCounts(result: ProbeResult): string[] {
       ? `Сделки, у которых больше ${MAX_LABELS_PER_DEAL} меток: ${labels.over}; самое большее меток у одной сделки — ${labels.max}`
       : `Сделки, у которых больше ${MAX_LABELS_PER_DEAL} меток: не посчитано`,
   )
+  for (const [who, stat] of [
+    ['Сделки', result.deals?.amounts],
+    ['Лиды', result.leads?.amounts],
+  ] as const) {
+    out.push(
+      `${who} с суммой меньше 0: ${counted(stat?.below ?? null)}`,
+      `${who} с суммой больше ${MAX_AMOUNT}: ${counted(stat?.above ?? null)}`,
+    )
+  }
   if (!tasks) {
     out.push('Задачи с результатом, важностью и языком, которых CRM не знает: не посчитано')
     return out
@@ -1534,7 +1572,7 @@ function changedSection(result: ProbeResult): string[] {
     '',
     ...changedCounts(result).map((line) => `- ${line}`),
     '',
-    `Что будет в CRM: у строки со скидкой — цена до скидки и сама скидка, а сумма строки — по правилу CRM (таблица ниже); у строки с отрицательной ценой — цена 0; у сделки — первые ${MAX_LABELS_PER_DEAL} меток по порядку справочника; результат и язык задачи загрузка не читает, поэтому CRM не знает ни одного их варианта; важность CRM подбирает по названию варианта, а вариант, который она не знает, у задачи останется пустым — загрузка назовёт его в своём отчёте.`,
+    `Что будет в CRM: у строки со скидкой — цена до скидки и сама скидка, а сумма строки — по правилу CRM (таблица ниже); у строки с отрицательной ценой — цена 0; у сделки и лида с суммой меньше 0 или больше предела — сумма 0, и загрузка назовёт каждую такую запись, которую перенесла, в разделе «Что проверить» (воронки без маршрута и «не переносить» здесь посчитаны, а она их сделки не переносит и не называет); у сделки — первые ${MAX_LABELS_PER_DEAL} меток по порядку справочника; результат и язык задачи загрузка не читает, поэтому CRM не знает ни одного их варианта; важность CRM подбирает по названию варианта, а вариант, который она не знает, у задачи останется пустым — загрузка назовёт его в своём отчёте.`,
     '',
   ]
   const stat = result.lines

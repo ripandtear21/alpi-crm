@@ -192,6 +192,20 @@ export function calendarDate(value: string | null | undefined): string | null {
   return isCalendarDay(date) ? date : null
 }
 
+/**
+ * Сумма сделки или лида Pipedrive, как её хранит CRM: пусто — 0, копейки округляются, меньше 0 или
+ * больше MAX_AMOUNT — 0, а `outside` говорит, с какой стороны она вышла. Одно правило у записи
+ * (toDeal, toLead), истории, сверки загрузки (load-check.ts) и пробного прогона (probe.ts).
+ */
+export function crmAmount(value: number | null | undefined): {
+  amount: number
+  outside: 'below' | 'above' | null
+} {
+  const amount = Math.round((value ?? 0) * 100) / 100
+  if (amount < 0) return { amount: 0, outside: 'below' }
+  return amount <= MAX_AMOUNT ? { amount, outside: null } : { amount: 0, outside: 'above' }
+}
+
 /** Сделка Pipedrive v2 в вид CRM. */
 export function toDeal(raw: unknown): PdDeal {
   const pd = parse(dealSchema, ENTITY, raw)
@@ -205,11 +219,8 @@ export function toDeal(raw: unknown): PdDeal {
     title = cutText(title, MAX_TITLE_LENGTH).trimEnd()
   }
 
-  let amount = Math.round((pd.value ?? 0) * 100) / 100
-  if (!Number.isFinite(amount) || amount < 0 || amount > MAX_AMOUNT) {
-    unmapped.value = pd.value
-    amount = 0
-  }
+  const { amount, outside } = crmAmount(pd.value)
+  if (outside) unmapped.value = pd.value
 
   const expectedCloseDate = calendarDate(pd.expected_close_date)
   if (pd.expected_close_date && expectedCloseDate === null) {
