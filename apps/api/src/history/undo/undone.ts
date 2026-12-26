@@ -112,6 +112,17 @@ const placeOf = (undoId: string, entityId: string, field: string) =>
 
 const pairOf = (row: HistoryRow) => placeOf(row.undo_id, row.entity_id, row.field)
 
+/** Отчёт отмены об одной записи. */
+const reportOf = (undoId: string, entityId: string) => `${undoId}/${entityId}`
+
+/** Прочитанные отчёты отмен. */
+interface Reports {
+  /** О каких записях прочитаны (reportOf). */
+  read: ReadonlySet<string>
+  /** Поля, о которых они говорят «повернуто» (placeOf). */
+  reverted: ReadonlySet<string>
+}
+
 /** Строки (по порядку) по записям и именам полей `nameOf`; поле без имени пропускается. */
 function historiesOf(
   rows: readonly HistoryRow[],
@@ -176,11 +187,12 @@ async function findUndone(db: Kysely<Database>, query: UndoneQuery): Promise<Und
   `.execute(db)
 
   const late = new Set(rows.flatMap((row) => (row.late && !row.own ? [pairOf(row)] : [])))
-  const reverted = await revertedPlaces(
+  const reports = await readReports(
     db,
     type,
     rows.filter((row) => row.undone && !row.own && late.has(pairOf(row))),
   )
+  const { reverted } = reports
   if (reverted.size === 0) return nothingUndone()
 
   const places = historiesOf(rows, (field) => field)
@@ -214,16 +226,20 @@ async function findUndone(db: Kysely<Database>, query: UndoneQuery): Promise<Und
   }
   // Группы — те же, что у движка в этой отмене (planGroup).
   const bulk = rows.some((row) => row.own && row.bulk)
-  return { rows: undone, stale: staleFields(rows, reverted, bulk ? groups : linked) }
+  return { rows: undone, stale: staleFields(rows, reports, bulk ? groups : linked) }
 }
 
-/** Поля записей, о которых отчёты отмен строк `rows` говорят «повернуто» (placeOf). */
-async function revertedPlaces(
+/**
+ * Отчёты отмен строк `rows`. Запрос читает все эти отмены у всех этих записей, а в ответе — только
+ * отмены строк самой записи: иначе он зависел бы от того, какие записи попали в порцию вместе с ней.
+ */
+async function readReports(
   db: Kysely<Database>,
   type: string,
   rows: readonly HistoryRow[],
-): Promise<Set<string>> {
-  if (rows.length === 0) return new Set()
+): Promise<Reports> {
+  const read = new Set(rows.map((row) => reportOf(row.undo_id, row.entity_id)))
+  if (rows.length === 0) return { read, reverted: new Set() }
   const undoIds = [...new Set(rows.map((row) => row.undo_id))]
   const entityIds = [...new Set(rows.map((row) => row.entity_id))]
   const items = await sql<{ undo_id: string; entity_id: string; field: string }>`
@@ -231,32 +247,43 @@ async function revertedPlaces(
     where undo_id = any(${undoIds}::uuid[]) and entity_type = ${type}
       and entity_id = any(${entityIds}::uuid[]) and field is not null and outcome = 'reverted'
   `.execute(db)
-  return new Set(items.rows.map((item) => placeOf(item.undo_id, item.entity_id, item.field)))
+  const own = items.rows.filter((item) => read.has(reportOf(item.undo_id, item.entity_id)))
+  return {
+    read,
+    reverted: new Set(own.map((item) => placeOf(item.undo_id, item.entity_id, item.field))),
+  }
 }
 
-/** Вернула ли отмена поле: `pair` — строки пары «операция и её отмена» в этом поле записи. */
-function isReturned(pair: readonly HistoryRow[], reverted: ReadonlySet<string>): boolean {
+/** Вернула ли отмена `undoId` поле, у которого до отменяемых операций строки `earlier`. */
+function isReturned(
+  undoId: string,
+  earlier: readonly HistoryRow[],
+  { read, reverted }: Reports,
+): boolean {
+  const pair = earlier.filter((row) => row.undo_id === undoId)
   const [first] = pair
-  if (!first) return false
-  return (
-    reverted.has(pairOf(first)) ||
-    // Отчёт отмены, законченной до отменяемых операций, не читается: о ней говорит её строка, а если
-    // операция вернула значение сама, строки нет.
-    pair.some((row) => !row.undone) ||
-    sameValue(first.field, pair.at(-1)?.after, first.before)
-  )
+  const last = pair.at(-1)
+  if (!first || !last) return false
+  if (read.has(reportOf(undoId, first.entity_id))) return reverted.has(pairOf(first))
+  // Отчёт отмены, законченной до отменяемых операций, не читается: о ней говорит её строка. Строки
+  // нет, если операция вернула значение сама; правил поле между её строками кто-то ещё — отмена его
+  // пропустила.
+  if (pair.some((row) => !row.undone)) return true
+  const between = earlier.slice(earlier.indexOf(first), earlier.indexOf(last))
+  return sameValue(first.field, last.after, first.before) && between.every((row) => row.paired)
 }
 
 /**
  * Поля групп (`groups`), которым отмена вернула бы значение операции, которую саму уже отменили: «запись/
  * поле». Сравниваются два значения на момент первой правки группы отменяемыми операциями (как `base` в
  * engine.ts): каким поле было и каким было бы без операций, которые отменили и вернули. Второе — в
- * последней оставшейся строке, а нет её — «было» самой первой. Разошлись, и нынешнее поставила такая
- * операция — возвращать его нельзя; не она — его записали мимо истории, и оно возвращается.
+ * последней оставшейся строке, а нет её — «было» самой первой. Разошлись, и нынешнее последней поставила
+ * операция, о которой отчёт отмены говорит «повернуто», — возвращать его нельзя. Не она — значение
+ * записали мимо истории или вернула остановленная отмена, и оно возвращается.
  */
 function staleFields(
   rows: readonly HistoryRow[],
-  reverted: ReadonlySet<string>,
+  reports: Reports,
   groups: ReadonlyMap<string, string>,
 ): Set<string> {
   const stale = new Set<string>()
@@ -269,16 +296,16 @@ function staleFields(
       const earlier = history.slice(0, start).filter((row) => row.field === field)
       const [first] = earlier
       if (!base || !first) continue
-      const returned = new Set<HistoryRow>()
-      for (const undoId of new Set(earlier.flatMap((row) => (row.paired ? [row.undo_id] : [])))) {
-        const pair = earlier.filter((row) => row.undo_id === undoId)
-        if (isReturned(pair, reverted)) for (const row of pair) returned.add(row)
-      }
-      const last = earlier.findLast((row) => !returned.has(row))
+      const undoIds = new Set(earlier.flatMap((row) => (row.paired ? [row.undo_id] : [])))
+      const returned = new Set([...undoIds].filter((id) => isReturned(id, earlier, reports)))
+      const left = earlier.filter((row) => !returned.has(row.undo_id))
+      const last = left.at(-1)
       if (sameValue(field, base.before, last ? last.after : first.before)) continue
-      if ([...returned].some((row) => row.undone && sameValue(field, row.after, base.before))) {
-        stale.add(`${base.entity_id}/${field}`)
-      }
+      const isStale = (row: HistoryRow) => row.undone && reports.reverted.has(pairOf(row))
+      const source = earlier.findLast(
+        (row) => sameValue(field, row.after, base.before) && (left.includes(row) || isStale(row)),
+      )
+      if (source && isStale(source)) stale.add(`${base.entity_id}/${field}`)
     }
   }
   return stale
